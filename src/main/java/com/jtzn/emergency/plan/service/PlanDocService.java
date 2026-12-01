@@ -404,7 +404,8 @@ public class PlanDocService {
         List<PlanDoc> sameType = published.stream()
                 .filter(item -> Objects.equals(item.getEventType(), event.getCategory()))
                 .toList();
-        List<PlanDoc> pool = sameType.isEmpty() ? published : sameType;
+        // 指定事件类别时只返回同类别预案，避免把无关预案当作匹配结果。
+        List<PlanDoc> pool = StringUtils.hasText(event.getCategory()) ? sameType : published;
         List<Map<String, Object>> rows = new ArrayList<>();
         for (PlanDoc plan : pool) {
             int score = 0;
