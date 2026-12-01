@@ -76,7 +76,7 @@ public class PlanTemplateService {
         if (request.getTemplateId() == null) {
             request.setOrgId(support.currentOrgId());
             request.setTemplateCode(StringUtils.hasText(request.getTemplateCode()) ? request.getTemplateCode()
-                    : support.nextNo("MB", templateMapper.selectCount(new LambdaQueryWrapper<>())));
+                    : support.nextNoByMaxId("MB", maxTemplateId()));
             request.setVersion(StringUtils.hasText(request.getVersion()) ? request.getVersion() : "V1.0");
             request.setStatus("DRAFT");
             request.setUsageCount(0);
@@ -261,6 +261,13 @@ public class PlanTemplateService {
             throw new ServiceException("模板不存在");
         }
         return template;
+    }
+
+    private Long maxTemplateId() {
+        List<PlanTemplate> last = templateMapper.selectList(new LambdaQueryWrapper<PlanTemplate>()
+                .orderByDesc(PlanTemplate::getTemplateId)
+                .last("LIMIT 1"));
+        return last.isEmpty() ? null : last.get(0).getTemplateId();
     }
 
     private PlanTemplate requireLocal(Long id) {

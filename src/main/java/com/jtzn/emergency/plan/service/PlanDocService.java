@@ -94,7 +94,7 @@ public class PlanDocService {
         fillJson(request);
         if (request.getPlanId() == null) {
             request.setOrgId(support.currentOrgId());
-            request.setPlanCode(support.nextNo("YA", planMapper.selectCount(new LambdaQueryWrapper<>())));
+            request.setPlanCode(support.nextNoByMaxId("YA", maxPlanId()));
             request.setVersion(StringUtils.hasText(request.getVersion()) ? request.getVersion() : "V1.0");
             request.setStatus("DRAFT");
             request.setOwnerName(support.userName());
@@ -614,6 +614,13 @@ public class PlanDocService {
         } catch (NumberFormatException ex) {
             return null;
         }
+    }
+
+    private Long maxPlanId() {
+        List<PlanDoc> last = planMapper.selectList(new LambdaQueryWrapper<PlanDoc>()
+                .orderByDesc(PlanDoc::getPlanId)
+                .last("LIMIT 1"));
+        return last.isEmpty() ? null : last.get(0).getPlanId();
     }
 
     private String statusText(String status) {

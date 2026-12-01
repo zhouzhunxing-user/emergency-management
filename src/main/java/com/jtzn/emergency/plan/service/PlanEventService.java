@@ -229,7 +229,7 @@ public class PlanEventService {
         }
         PlanDisposal disposal = new PlanDisposal();
         disposal.setOrgId(event.getOrgId());
-        disposal.setDisposalNo(support.nextNo("DZ", disposalMapper.selectCount(new LambdaQueryWrapper<>())));
+        disposal.setDisposalNo(support.nextNoByMaxId("DZ", maxDisposalId()));
         disposal.setEventId(eventId);
         disposal.setTemplateId(template.getTemplateId());
         disposal.setPlanId(plan == null ? null : plan.getPlanId());
@@ -777,6 +777,13 @@ public class PlanEventService {
             throw new ServiceException("处置方案不存在");
         }
         return disposal;
+    }
+
+    private Long maxDisposalId() {
+        List<PlanDisposal> last = disposalMapper.selectList(new LambdaQueryWrapper<PlanDisposal>()
+                .orderByDesc(PlanDisposal::getDisposalId)
+                .last("LIMIT 1"));
+        return last.isEmpty() ? null : last.get(0).getDisposalId();
     }
 
     private PlanEvent require(Long id) {

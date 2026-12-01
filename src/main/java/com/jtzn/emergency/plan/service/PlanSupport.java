@@ -231,6 +231,15 @@ public class PlanSupport {
     }
 
     /**
+     * 按已有最大主键生成业务编号，避免删除后按数量生成造成重号。
+     */
+    public String nextNoByMaxId(String prefix, Long maxId) {
+        String date = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+        long next = maxId == null ? 1 : maxId + 1;
+        return "%s-%s-%03d".formatted(prefix, date, next);
+    }
+
+    /**
      * 组装通知变量。
      */
     public Map<String, String> vars(String... pairs) {
