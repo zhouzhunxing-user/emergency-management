@@ -26,6 +26,9 @@ public class DutyHandoverItem {
     /** 台账记录ID，手工补充为空 */
     private Long recordId;
 
+    /** 来源对象ID：待办巡查任务进交接单时为巡查任务ID，其余为空 */
+    private Long sourceRefId;
+
     /** UNCLOSED/FOCUS/MANUAL */
     private String itemGroup;
 

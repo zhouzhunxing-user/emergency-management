@@ -24,6 +24,7 @@ import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleCellVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleIssueVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleMetaVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyShiftContextVO;
 import com.jtzn.emergency.duty.service.DutyScheduleService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
@@ -37,7 +38,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -48,6 +52,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * 值班安排服务实现，班组和排班均按当前机构隔离。
@@ -440,6 +445,163 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
                         .lt(DutyAttendanceApplication::getStartTime, next.plusDays(1).atStartOfDay())
                         .gt(DutyAttendanceApplication::getEndTime, start.atStartOfDay()));
         return DutyScheduleChecks.check(month, shiftIds, shiftMap, cells, adjacent, groups, users, leave);
+    }
+
+    @Override
+    public DutyShiftContextVO shiftContext() {
+        Long orgId = currentOrgId();
+        LocalDateTime now = LocalDateTime.now();
+        DutyShiftContextVO vo = new DutyShiftContextVO();
+        DutySchedule schedule = monthSchedule(orgId, YearMonth.from(now));
+        if (schedule == null) {
+            vo.setHint("本月排班尚未生成，发布后才能按排班带出交接双方");
+            return vo;
+        }
+        if (!STATUS_PUBLISHED.equals(schedule.getStatus())) {
+            vo.setHint("本月排班仍是草稿，发布后才能按排班带出交接双方");
+            return vo;
+        }
+        List<DutyShift> shifts = monthShifts(schedule);
+        if (shifts.isEmpty()) {
+            vo.setHint("本月排班未配置班次，无法按排班带出交接双方");
+            return vo;
+        }
+        LocalTime time = now.toLocalTime();
+        DutyShift current = shifts.stream().filter(shift -> covers(shift, time)).findFirst().orElse(null);
+        if (current == null) {
+            vo.setHint("当前时刻不在已发布班次内，无法按排班带出交接双方");
+            return vo;
+        }
+        LocalDate dutyDate = now.toLocalDate();
+        if (Integer.valueOf(1).equals(current.getCrossDay()) && time.isBefore(current.getEndTime())) {
+            dutyDate = dutyDate.minusDays(1);
+        }
+        return buildShiftContext(schedule, dutyDate, current);
+    }
+
+    @Override
+    public DutyShiftContextVO shiftContext(LocalDate dutyDate, Long shiftId) {
+        DutyShiftContextVO vo = new DutyShiftContextVO();
+        DutySchedule schedule = monthSchedule(currentOrgId(), YearMonth.from(dutyDate));
+        if (schedule == null) {
+            vo.setHint("交接单所在月份没有排班，无法按排班带出接班人");
+            return vo;
+        }
+        DutyShift current = monthShifts(schedule).stream()
+                .filter(shift -> Objects.equals(shift.getShiftId(), shiftId)).findFirst().orElse(null);
+        if (current == null) {
+            vo.setHint("交接单班次不在当月排班中，无法按排班带出接班人");
+            return vo;
+        }
+        return buildShiftContext(schedule, dutyDate, current);
+    }
+
+    /**
+     * 填充交出班次与下一班次的班组值班长；下一班次日历日可能落入下月，下月排班未发布时视为未排班。
+     *
+     * @param schedule 交出班次所在月度排班
+     * @param dutyDate 交出班次值班日期
+     * @param current  交出班次
+     * @return 班次上下文
+     */
+    private DutyShiftContextVO buildShiftContext(DutySchedule schedule, LocalDate dutyDate, DutyShift current) {
+        List<DutyShift> shifts = monthShifts(schedule);
+        int index = 0;
+        for (int i = 0; i < shifts.size(); i++) {
+            if (Objects.equals(shifts.get(i).getShiftId(), current.getShiftId())) {
+                index = i;
+                break;
+            }
+        }
+        DutyShift next = shifts.get(DutyShiftSequence.nextIndex(shifts.size(), index));
+        LocalDate nextDutyDate = DutyShiftSequence.nextDutyDate(dutyDate, current, next);
+
+        DutyShiftContextVO vo = new DutyShiftContextVO();
+        vo.setReady(true);
+        vo.setShiftId(current.getShiftId());
+        vo.setShiftName(current.getShiftName());
+        vo.setShiftTime(shiftTime(current));
+        vo.setDutyDate(dutyDate);
+        vo.setNextShiftId(next.getShiftId());
+        vo.setNextShiftName(next.getShiftName());
+        vo.setNextShiftTime(shiftTime(next));
+        vo.setNextDutyDate(nextDutyDate);
+
+        Long leaderId = groupLeaderId(cellGroupId(schedule, dutyDate, current.getShiftId()));
+        vo.setLeaderId(leaderId);
+        Long nextGroupId = cellGroupId(schedule, nextDutyDate, next.getShiftId());
+        Long nextLeaderId = groupLeaderId(nextGroupId);
+        if (nextLeaderId == null) {
+            vo.setNextHint(nextGroupId == null ? "下一班次尚未安排班组" : "下一班次班组未设置组长");
+        }
+        vo.setNextLeaderId(nextLeaderId);
+
+        List<Long> nameIds = Stream.of(leaderId, nextLeaderId).filter(Objects::nonNull).toList();
+        if (!nameIds.isEmpty()) {
+            Map<Long, String> names = userMapper.selectBatchIds(nameIds).stream()
+                    .collect(HashMap::new, (map, user) -> map.put(user.getUserId(), user.getNickName()), HashMap::putAll);
+            vo.setLeaderName(names.get(leaderId));
+            vo.setNextLeaderName(names.get(nextLeaderId));
+        }
+        return vo;
+    }
+
+    /** 排班单元格对应的班组ID；跨月时要求目标月份排班已发布。 */
+    private Long cellGroupId(DutySchedule schedule, LocalDate dutyDate, Long shiftId) {
+        DutySchedule target = schedule;
+        if (!YearMonth.from(dutyDate).toString().equals(schedule.getScheduleMonth())) {
+            target = monthSchedule(schedule.getOrgId(), YearMonth.from(dutyDate));
+            if (target == null || !STATUS_PUBLISHED.equals(target.getStatus())) {
+                return null;
+            }
+        }
+        DutyScheduleCell cell = scheduleCellMapper.selectOne(new LambdaQueryWrapper<DutyScheduleCell>()
+                .eq(DutyScheduleCell::getScheduleId, target.getScheduleId())
+                .eq(DutyScheduleCell::getDutyDate, dutyDate)
+                .eq(DutyScheduleCell::getShiftId, shiftId)
+                .last("LIMIT 1"));
+        return cell == null ? null : cell.getGroupId();
+    }
+
+    private Long groupLeaderId(Long groupId) {
+        if (groupId == null) {
+            return null;
+        }
+        DutyGroup group = groupMapper.selectById(groupId);
+        return group == null ? null : group.getLeaderId();
+    }
+
+    private DutySchedule monthSchedule(Long orgId, YearMonth month) {
+        return scheduleMapper.selectOne(new LambdaQueryWrapper<DutySchedule>()
+                .eq(DutySchedule::getOrgId, orgId)
+                .eq(DutySchedule::getScheduleMonth, month.toString())
+                .last("LIMIT 1"));
+    }
+
+    /** 月度排班中实际存在的班次，按排班顺序。 */
+    private List<DutyShift> monthShifts(DutySchedule schedule) {
+        List<Long> shiftIds = scheduleShiftIds(schedule);
+        if (shiftIds.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, DutyShift> shiftMap = shiftMapper.selectBatchIds(shiftIds).stream()
+                .collect(Collectors.toMap(DutyShift::getShiftId, Function.identity()));
+        return shiftIds.stream().map(shiftMap::get).filter(Objects::nonNull).toList();
+    }
+
+    private boolean covers(DutyShift shift, LocalTime time) {
+        if (shift.getStartTime() == null || shift.getEndTime() == null) {
+            return false;
+        }
+        if (Integer.valueOf(1).equals(shift.getCrossDay())) {
+            return !time.isBefore(shift.getStartTime()) || time.isBefore(shift.getEndTime());
+        }
+        return !time.isBefore(shift.getStartTime()) && time.isBefore(shift.getEndTime());
+    }
+
+    private String shiftTime(DutyShift shift) {
+        DateTimeFormatter format = DateTimeFormatter.ofPattern("HH:mm");
+        return shift.getStartTime().format(format) + "-" + shift.getEndTime().format(format);
     }
 
     private List<DutyShift> activeShifts(Long orgId) {

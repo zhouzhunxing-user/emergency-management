@@ -15,6 +15,9 @@ public class DutyHandoverItemVO {
 
     private Long recordId;
 
+    /** 待办巡查任务ID，其余为空 */
+    private Long sourceRefId;
+
     private String itemGroup;
 
     private Boolean manualFlag;

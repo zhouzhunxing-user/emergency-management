@@ -3,12 +3,14 @@ package com.jtzn.emergency.duty.service;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverConfirmRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverDraftRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverItemAddRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverQueryRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverSubmitRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverAttachmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverTrackVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyShiftContextVO;
 import com.jtzn.emergency.system.pojo.response.UserOption;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ResponseEntity;
@@ -43,9 +45,17 @@ public interface DutyHandoverService {
     DutyHandoverVO detail(Long handoverId);
 
     /**
-     * 发起交接：汇总本单位未闭环事项，生成草稿
+     * 当前时刻的当班与下一班值班长，供前端展示并判断是否需要代为发起
      */
-    DutyHandoverVO createDraft();
+    DutyShiftContextVO shiftContext();
+
+    /**
+     * 发起交接：汇总本单位未闭环事项，生成草稿。
+     *
+     * @param request 发起参数，当班值班长发起时可为空；非当班人员代为发起须 proxy=true
+     * @return 交接单
+     */
+    DutyHandoverVO createDraft(DutyHandoverDraftRequest request);
 
     /**
      * 交班补充手工事项
@@ -70,6 +80,14 @@ public interface DutyHandoverService {
 
     /** 审核或接班核对不通过，退回交班人补正。 */
     DutyHandoverVO returnForCorrection(Long handoverId, String opinion);
+
+    /**
+     * 交班人撤回审核中的交接单，回到草稿
+     *
+     * @param handoverId 交接单ID
+     * @return 交接单
+     */
+    DutyHandoverVO withdraw(Long handoverId);
 
     /**
      * 接班值班长签字归档
@@ -97,7 +115,10 @@ public interface DutyHandoverService {
     void deleteDraft(Long handoverId);
 
     /**
-     * 接班值班长候选
+     * 接班值班长候选；排班就绪时只返回下一班次值班长
+     *
+     * @param handoverId 交接单ID，为空时按当前时刻的下一班次解析
+     * @return 候选值班长
      */
-    List<UserOption> leaderCandidates();
+    List<UserOption> leaderCandidates(Long handoverId);
 }

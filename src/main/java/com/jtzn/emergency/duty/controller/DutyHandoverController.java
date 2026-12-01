@@ -5,12 +5,14 @@ import com.jtzn.emergency.common.ApiResult;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverConfirmRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverDecisionRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverDraftRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverItemAddRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverQueryRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverSubmitRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverAttachmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverTrackVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyShiftContextVO;
 import com.jtzn.emergency.duty.service.DutyHandoverService;
 import com.jtzn.emergency.system.pojo.response.UserOption;
 import jakarta.annotation.Resource;
@@ -72,8 +74,17 @@ public class DutyHandoverController {
 
     @PostMapping("/draft")
     @PreAuthorize("hasAuthority('emg:duty:handover:create')")
-    public ApiResult<DutyHandoverVO> createDraft() {
-        return ApiResult.ok(handoverService.createDraft());
+    public ApiResult<DutyHandoverVO> createDraft(@RequestBody(required = false) DutyHandoverDraftRequest request) {
+        return ApiResult.ok(handoverService.createDraft(request));
+    }
+
+    /**
+     * 当前时刻的当班与下一班值班长，用于发起交接前展示与代为发起来源判断。
+     */
+    @GetMapping("/shift-context")
+    @PreAuthorize("hasAuthority('emg:duty:handover:list')")
+    public ApiResult<DutyShiftContextVO> shiftContext() {
+        return ApiResult.ok(handoverService.shiftContext());
     }
 
     @PostMapping("/{id}/items")
@@ -108,6 +119,12 @@ public class DutyHandoverController {
     public ApiResult<DutyHandoverVO> returnForCorrection(@PathVariable Long id,
                                                         @RequestBody @Valid DutyHandoverDecisionRequest request) {
         return ApiResult.ok(handoverService.returnForCorrection(id, request.getOpinion()));
+    }
+
+    @PostMapping("/{id}/withdraw")
+    @PreAuthorize("hasAuthority('emg:duty:handover:create')")
+    public ApiResult<DutyHandoverVO> withdraw(@PathVariable Long id) {
+        return ApiResult.ok(handoverService.withdraw(id));
     }
 
     @PostMapping("/{id}/confirm")
@@ -147,7 +164,7 @@ public class DutyHandoverController {
 
     @GetMapping("/leader-candidates")
     @PreAuthorize("hasAuthority('emg:duty:handover:list')")
-    public ApiResult<List<UserOption>> leaderCandidates() {
-        return ApiResult.ok(handoverService.leaderCandidates());
+    public ApiResult<List<UserOption>> leaderCandidates(@RequestParam(required = false) Long handoverId) {
+        return ApiResult.ok(handoverService.leaderCandidates(handoverId));
     }
 }

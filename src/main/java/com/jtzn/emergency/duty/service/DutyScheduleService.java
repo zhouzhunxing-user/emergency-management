@@ -8,7 +8,9 @@ import com.jtzn.emergency.duty.pojo.request.dutySchedule.DutyScheduleGenerateReq
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyLeaderCandidateVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleMetaVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyShiftContextVO;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -39,4 +41,20 @@ public interface DutyScheduleService {
     void publish(Long scheduleId);
 
     void withdraw(Long scheduleId);
+
+    /**
+     * 按当前时刻解析已发布排班中的当班与下一班及其班组值班长。
+     *
+     * @return 班次上下文，未就绪时 ready=false 并带提示
+     */
+    DutyShiftContextVO shiftContext();
+
+    /**
+     * 按交接单的班次快照解析下一班及其班组值班长，用于补正、重新提交时带出接班人。
+     *
+     * @param dutyDate 交出班次值班日期
+     * @param shiftId  交出班次ID
+     * @return 班次上下文，未就绪时 ready=false 并带提示
+     */
+    DutyShiftContextVO shiftContext(LocalDate dutyDate, Long shiftId);
 }
