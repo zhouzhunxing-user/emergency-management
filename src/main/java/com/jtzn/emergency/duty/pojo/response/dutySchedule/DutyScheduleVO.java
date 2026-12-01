@@ -1,0 +1,42 @@
+package com.jtzn.emergency.duty.pojo.response.dutySchedule;
+
+import lombok.Data;
+
+import java.util.List;
+
+/**
+ * 月度排班响应。
+ */
+@Data
+public class DutyScheduleVO {
+
+    /** 排班ID */
+    private Long scheduleId;
+
+    /** 排班月份 */
+    private String scheduleMonth;
+
+    /** 状态：DRAFT草稿，PUBLISHED已发布 */
+    private String status;
+
+    /** 是否已发布 */
+    private boolean published;
+
+    /** 本月参与班次ID，按显示顺序 */
+    private List<Long> shiftIds;
+
+    /** 应排岗位数 */
+    private int requiredSlots;
+
+    /** 已排岗位数 */
+    private int assignedSlots;
+
+    /** 覆盖率 */
+    private int coveragePercent;
+
+    /** 排班单元格 */
+    private List<DutyScheduleCellVO> cells;
+
+    /** 问题列表 */
+    private List<DutyScheduleIssueVO> issues;
+}

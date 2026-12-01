@@ -1,0 +1,120 @@
+package com.jtzn.emergency.duty.controller;
+
+import com.jtzn.emergency.common.ApiResult;
+import com.jtzn.emergency.duty.entity.DutyPatrolReviewLog;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolReviewRequest;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolCameraVO;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolAssignRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolCompleteRequest;
+import org.springframework.format.annotation.DateTimeFormat;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolCreateRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolQueryRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolReportRequest;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolTaskVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
+import com.jtzn.emergency.duty.service.DutyPatrolService;
+import jakarta.annotation.Resource;
+import jakarta.validation.Valid;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.LocalDate;
+import java.util.List;
+
+/**
+ * 日常巡查接口
+ */
+@RestController
+@RequestMapping("/emgDutyPatrol")
+public class DutyPatrolController {
+
+    @Resource
+    private DutyPatrolService dutyPatrolService;
+
+    /**
+     * 查询当前单位巡查任务
+     *
+     * @param date       日期
+     * @param taskStatus 状态
+     * @return 巡查任务列表
+     */
+    @GetMapping("/list")
+    @PreAuthorize("hasAuthority('emg:duty:patrol:list')")
+    public ApiResult<List<DutyPatrolTaskVO>> list(@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+                                                  @RequestParam(required = false) String taskStatus) {
+        DutyPatrolQueryRequest param = new DutyPatrolQueryRequest();
+        param.setDate(date);
+        param.setTaskStatus(taskStatus);
+        return ApiResult.ok(dutyPatrolService.list(param));
+    }
+
+    /**
+     * 新建巡查任务
+     *
+     * @param request 新建参数
+     * @return 巡查任务
+     */
+    @PostMapping
+    @PreAuthorize("hasAuthority('emg:duty:patrol:create')")
+    public ApiResult<DutyPatrolTaskVO> create(@RequestBody @Valid DutyPatrolCreateRequest request) {
+        return ApiResult.ok(dutyPatrolService.create(request));
+    }
+
+    /**
+     * 分配巡查任务
+     *
+     * @param taskId  任务ID
+     * @param request 分配参数
+     * @return 巡查任务
+     */
+    @PostMapping("/{taskId}/assign")
+    @PreAuthorize("hasAuthority('emg:duty:patrol:assign')")
+    public ApiResult<DutyPatrolTaskVO> assign(@PathVariable Long taskId,
+                                              @RequestBody @Valid DutyPatrolAssignRequest request) {
+        return ApiResult.ok(dutyPatrolService.assign(taskId, request));
+    }
+
+    /**
+     * 上报巡查异常并同步生成信息记录
+     *
+     * @param taskId  巡查任务ID
+     * @param request 上报参数
+     * @return 台账记录
+     */
+    @PostMapping("/{taskId}/report")
+    @PreAuthorize("hasAuthority('emg:duty:patrol:report')")
+    public ApiResult<DutyRecordVO> report(@PathVariable Long taskId,
+                                          @RequestBody @Valid DutyPatrolReportRequest request) {
+        return ApiResult.ok(dutyPatrolService.report(taskId, request));
+    }
+    @GetMapping("/cameras")
+    @PreAuthorize("hasAuthority('emg:duty:patrol:list')")
+    public ApiResult<List<DutyPatrolCameraVO>> cameras() {
+        return ApiResult.ok(dutyPatrolService.cameras());
+    }
+
+    @GetMapping("/{taskId}/reviews")
+    @PreAuthorize("hasAuthority('emg:duty:patrol:list')")
+    public ApiResult<List<DutyPatrolReviewLog>> reviewHistory(@PathVariable Long taskId) {
+        return ApiResult.ok(dutyPatrolService.reviewHistory(taskId));
+    }
+
+    @PostMapping("/{taskId}/review")
+    @PreAuthorize("#request.action() == 'SUBMIT' ? hasAuthority('emg:duty:patrol:create') : hasAuthority('emg:duty:patrol:review')")
+    public ApiResult<DutyPatrolTaskVO> review(@PathVariable Long taskId, @RequestBody @Valid DutyPatrolReviewRequest request) {
+        return ApiResult.ok(dutyPatrolService.review(taskId, request));
+    }
+
+    @PostMapping("/{taskId}/complete")
+    @PreAuthorize("hasAuthority('emg:duty:patrol:report')")
+    public ApiResult<DutyPatrolTaskVO> complete(@PathVariable Long taskId,
+                                                @RequestBody @Valid DutyPatrolCompleteRequest request) {
+        return ApiResult.ok(dutyPatrolService.complete(taskId, request));
+    }
+}

@@ -1,0 +1,293 @@
+package com.jtzn.emergency.duty.service.impl;
+
+import static com.jtzn.emergency.duty.support.DutyTime.BUSINESS_ZONE;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.jtzn.emergency.common.page.PageResult;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallManualRequest;
+import com.jtzn.emergency.system.service.OrgScopeService;
+import com.jtzn.emergency.duty.entity.DutyCall;
+import com.jtzn.emergency.duty.entity.DutyRecord;
+import com.jtzn.emergency.duty.mapper.DutyCallMapper;
+import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallQueryRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallRegisterRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordSourceCommand;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyCallVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyVoiceStatsVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
+import com.jtzn.emergency.duty.service.DutyCallService;
+import com.jtzn.emergency.duty.service.DutyComplaintService;
+import com.jtzn.emergency.duty.service.DutyRecordService;
+import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.security.SecurityUtils;
+import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.mapper.SysUserMapper;
+import com.jtzn.emergency.system.mapper.SysUserRoleMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * 通信受理服务实现：受理和登记在这一页完成，登记后同步生成台账记录。
+ */
+@Service
+@RequiredArgsConstructor
+public class DutyCallServiceImpl implements DutyCallService {
+
+    private static final Set<String> REGISTER_ROLES = Set.of("DUTY_LEADER", "DUTY_OPERATOR", "SYS_ADMIN", "BUSINESS_ADMIN");
+
+    private final DutyCallMapper callMapper;
+    private final DutyRecordMapper recordMapper;
+    private final DutyRecordService recordService;
+    private final DutyComplaintService complaintService;
+    private final SysUserMapper userMapper;
+    private final SysUserRoleMapper userRoleMapper;
+    private final OrgScopeService orgScopeService;
+
+    @Override
+    public PageResult<DutyCallVO> list(DutyCallQueryRequest param, int page, int size) {
+        LocalDate date = param.getDate() == null ? LocalDate.now(BUSINESS_ZONE) : param.getDate();
+        LocalDate end = param.getEndDate() == null ? date : param.getEndDate();
+        validateCallRange(date, end, 1);
+        String number = validateContactNumber(param.getContactNumber());
+        if (param.isMissingNumber() && number != null) throw new ServiceException("号码与无号码条件不能同时使用");
+        String keyword = blankToNull(param.getKeyword());
+        if (keyword != null && keyword.length() > 100) throw new ServiceException("关键词不能超过100字");
+        LambdaQueryWrapper<DutyCall> wrapper = new LambdaQueryWrapper<DutyCall>()
+                .in(DutyCall::getOrgId, readableOrgIds())
+                .ge(DutyCall::getCallTime, date.atStartOfDay())
+                .lt(DutyCall::getCallTime, end.plusDays(1).atStartOfDay())
+                .eq(StringUtils.hasText(param.getChannel()), DutyCall::getChannel, param.getChannel())
+                .eq(StringUtils.hasText(param.getCallStatus()), DutyCall::getCallStatus, param.getCallStatus());
+        if (number != null) wrapper.apply("TRIM(contact_number) = {0}", number);
+        if (param.isMissingNumber()) wrapper.apply("NULLIF(TRIM(contact_number), '') IS NULL");
+        if (keyword != null) {
+            wrapper.apply("(INSTR(contact_number, {0}) > 0 OR INSTR(work_order_no, {0}) > 0 OR INSTR(caller_name, {0}) > 0)", keyword);
+        }
+        wrapper.orderByDesc(DutyCall::getCallTime).orderByDesc(DutyCall::getCallId);
+        Page<DutyCall> result = callMapper.selectPage(new Page<>(Math.max(1, page), Math.max(1, Math.min(100, size))), wrapper);
+        Map<Long, DutyRecord> records = loadRecords(result.getRecords());
+        return new PageResult<>(result.getRecords().stream()
+                .map(call -> toVO(call, records.get(call.getRecordId()))).toList(), result.getTotal());
+    }
+
+    @Override
+    public PageResult<DutyVoiceStatsVO> voiceStats(LocalDate date, LocalDate endDate, String granularity,
+                                                  boolean byNumber, String number, int page, int size) {
+        if (!Set.of("DAY", "MONTH", "YEAR").contains(granularity)) throw new ServiceException("不支持的统计粒度");
+        validateCallRange(date, endDate, byNumber || !"YEAR".equals(granularity) ? 1 : 5);
+        return PageResult.of(callMapper.selectVoiceStats(new Page<>(Math.max(1, page), Math.max(1, Math.min(100, size))),
+                readableOrgIds(), date.atStartOfDay(), endDate.plusDays(1).atStartOfDay(), granularity,
+                byNumber, validateContactNumber(number)));
+    }
+
+    private void validateCallRange(LocalDate date, LocalDate end, int years) {
+        if (date.getYear() < 1000 || end.getYear() >= 9999 || end.isBefore(date)
+                || end.isAfter(date.plusYears(years).minusDays(1))) {
+            throw new ServiceException("请选择有效的查询日期范围（最多" + years + "年）");
+        }
+    }
+
+    private String validateContactNumber(String value) {
+        String number = blankToNull(value);
+        if (number != null && number.length() > 50) throw new ServiceException("号码不能超过50个字符");
+        return number;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyRecordVO register(Long callId, DutyCallRegisterRequest request) {
+        Long userId = requireRegistrar();
+        DutyCall call = callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
+                .eq(DutyCall::getOrgId, requireCurrentOrgId()).eq(DutyCall::getCallId, callId).last("FOR UPDATE"));
+        if (call == null) throw new ServiceException("本级来电不存在或已被删除");
+        if (!"WAITING".equals(call.getCallStatus())) {
+            throw new ServiceException("该来电已登记，请到信息记录中处理");
+        }
+        return registerCall(call, userId, request);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyRecordVO recordManually(DutyCallManualRequest request) {
+        Long userId = requireRegistrar();
+        if (request.callTime().isAfter(LocalDateTime.now(BUSINESS_ZONE))) {
+            throw new ServiceException("来电时间不能晚于当前北京时间");
+        }
+        String number = blankToNull(request.contactNumber());
+        String order = blankToNull(request.workOrderNo());
+        if (number == null && (order == null || !"CUSTOMER".equals(request.channel()))) {
+            throw new ServiceException("请填写来电号码，客服转办也可用工单编号");
+        }
+        DutyCall call = new DutyCall();
+        call.setOrgId(requireCurrentOrgId());
+        call.setChannel(request.channel());
+        call.setCallTime(request.callTime());
+        call.setCallerName(blankToNull(request.callerName()));
+        call.setContactNumber(number);
+        call.setWorkOrderNo("CUSTOMER".equals(request.channel()) ? order : null);
+        call.setIntakeMode("MANUAL");
+        call.setCallStatus("WAITING");
+        call.setDurationSeconds(0);
+        callMapper.insert(call);
+        return registerCall(call, userId, request.registration());
+    }
+
+    private Long requireRegistrar() {
+        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
+            throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再操作");
+        }
+        Long userId = requireUserId();
+        if (currentRoles(userId).stream().noneMatch(REGISTER_ROLES::contains)) {
+            throw new AccessDeniedException("当前角色不能登记来电");
+        }
+        return userId;
+    }
+
+    private Set<Long> readableOrgIds() {
+        Long org = requireCurrentOrgId();
+        if (!SecurityUtils.getCurrentIncludeChildren().orElse(false)) return Set.of(org);
+        Set<Long> ids = orgScopeService.getOrgAndDescendantIds(org);
+        return ids.isEmpty() ? Set.of(org) : ids;
+    }
+
+    private DutyRecordVO registerCall(DutyCall call, Long userId, DutyCallRegisterRequest request) {
+        String category = request.getEventCategory() == null ? "OTHER" : request.getEventCategory();
+        String summary = request.getCallSummary().trim();
+        DutyRecordSourceCommand command = new DutyRecordSourceCommand();
+        command.setRecordType("PHONE");
+        command.setRecordTitle(titleOf(call, summary));
+        command.setRecordContent(summary);
+        command.setSource(call.getChannel());
+        command.setSourceNo(StringUtils.hasText(call.getWorkOrderNo())
+                ? call.getWorkOrderNo() : call.getContactNumber());
+        command.setSourceSummary(sourceSummaryOf(call));
+        command.setSourceRefId(call.getCallId());
+        command.setHappenTime(call.getCallTime());
+        command.setContactName(call.getCallerName());
+        command.setContactPhone(call.getContactNumber());
+        command.setAssigneeId(request.getAssigneeId());
+        command.setFocusFlag(request.getFocusFlag());
+        command.setExtraFields(Map.of(
+                "callerName", nullToEmpty(call.getCallerName()),
+                "callerPhone", nullToEmpty(call.getContactNumber()),
+                "callSummary", summary,
+                "来电分类", categoryLabel(category)));
+        DutyRecordVO record = recordService.createFromSource(command);
+
+        SysUser receiver = userMapper.selectById(userId);
+        call.setCallSummary(summary);
+        call.setEventCategory(category);
+        call.setReceiverId(userId);
+        call.setReceiverName(receiver == null ? null : receiver.getNickName());
+        call.setCallStatus("REGISTERED");
+        call.setRecordId(record.getRecordId());
+        callMapper.updateById(call);
+        if ("COMPLAINT".equals(category)) complaintService.createFromCall(call, userId);
+        return record;
+    }
+
+    private String titleOf(DutyCall call, String summary) {
+        String caller = StringUtils.hasText(call.getCallerName()) ? call.getCallerName() : "来电";
+        if ("CUSTOMER".equals(call.getChannel())) {
+            return "客服转办：" + abbreviate(summary, 40);
+        }
+        return caller + "来电";
+    }
+
+    private String sourceSummaryOf(DutyCall call) {
+        if ("DEMO".equals(call.getIntakeMode())) return "初始化来电，未接入语音网关或录音";
+        boolean manual = "MANUAL".equals(call.getIntakeMode());
+        if ("CUSTOMER".equals(call.getChannel())) {
+            return manual ? "客服转办手工补录，未同步外部工单" : "客服来电已登记";
+        }
+        return manual ? "监控员手工补录，未关联录音" : "来电摘要已登记";
+    }
+
+    private String categoryLabel(String category) {
+        return switch (category) {
+            case "CONSULTATION" -> "咨询";
+            case "COMPLAINT" -> "投诉";
+            case "ALERT" -> "事件报告";
+            case "COORDINATION" -> "工作协调";
+            case "FAX" -> "传真";
+            default -> "其他";
+        };
+    }
+
+    private String blankToNull(String value) {
+        return StringUtils.hasText(value) ? value.strip() : null;
+    }
+
+    private Map<Long, DutyRecord> loadRecords(List<DutyCall> calls) {
+        List<Long> recordIds = calls.stream().map(DutyCall::getRecordId)
+                .filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        if (recordIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        return recordMapper.selectBatchIds(recordIds).stream()
+                .collect(Collectors.toMap(DutyRecord::getRecordId, Function.identity(), (a, b) -> a));
+    }
+
+    private DutyCallVO toVO(DutyCall call, DutyRecord record) {
+        DutyCallVO vo = new DutyCallVO();
+        vo.setCallId(call.getCallId());
+        vo.setOrgId(call.getOrgId());
+        vo.setIntakeMode(call.getIntakeMode());
+        vo.setEventCategory(call.getEventCategory());
+        vo.setCreateTime(call.getCreateTime());
+        vo.setUpdateTime(call.getUpdateTime());
+        vo.setChannel(call.getChannel());
+        vo.setCallTime(call.getCallTime());
+        vo.setContactNumber(call.getContactNumber());
+        vo.setCallerName(call.getCallerName());
+        vo.setReceiverId(call.getReceiverId());
+        vo.setReceiverName(call.getReceiverName());
+        vo.setCallSummary(call.getCallSummary());
+        vo.setDurationSeconds(call.getDurationSeconds());
+        vo.setWorkOrderNo(call.getWorkOrderNo());
+        vo.setCallStatus(call.getCallStatus());
+        vo.setRecordId(call.getRecordId());
+        if (record != null && Objects.equals(record.getOrgId(), call.getOrgId())
+                && Objects.equals(record.getSourceRefId(), call.getCallId())
+                && Objects.equals(record.getSource(), call.getChannel())) {
+            vo.setRecordNo(record.getRecordNo());
+            vo.setRecordStatus(record.getRecordStatus());
+        }
+        return vo;
+    }
+
+    private List<String> currentRoles(Long userId) {
+        return userRoleMapper.selectRoleCodesByUserId(userId);
+    }
+
+    private Long requireUserId() {
+        return SecurityUtils.getCurrentUserId().orElseThrow(() -> new AccessDeniedException("登录已失效"));
+    }
+
+    private Long requireCurrentOrgId() {
+        return SecurityUtils.getCurrentOrgId().orElseThrow(() -> new AccessDeniedException("当前机构信息缺失"));
+    }
+
+    private String abbreviate(String value, int maxLength) {
+        return value.length() <= maxLength ? value : value.substring(0, maxLength) + "…";
+    }
+
+    private String nullToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+}

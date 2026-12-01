@@ -1,0 +1,21 @@
+spring:
+  datasource:
+    dynamic:
+      datasource:
+        master:
+          url: ${EMERGENCY_DB_URL:jdbc:mysql://127.0.0.1:3306/emergency?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
+          username: ${EMERGENCY_DB_USERNAME:root}
+          password: ${EMERGENCY_DB_PASSWORD:1qws!QWS}
+          driver-class-name: com.mysql.cj.jdbc.Driver
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 40MB
+
+emergency:
+  duty:
+    demo-enabled: ${EMERGENCY_DUTY_DEMO_ENABLED:true}
+  attendance:
+    push-token: ${EMERGENCY_ATTENDANCE_TOKEN:dev-attendance-token}
+  file:
+    upload-dir: ${EMERGENCY_UPLOAD_DIR:./uploads}

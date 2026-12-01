@@ -1,0 +1,139 @@
+package com.jtzn.emergency.duty.service;
+
+import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.security.AuthPrincipal;
+import com.jtzn.emergency.security.SecurityUtils;
+import com.jtzn.emergency.system.service.OrgScopeService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** 收发文登记、审批、传阅签收和归档闭环。 */
+@Service
+@RequiredArgsConstructor
+public class DutyDocumentService {
+    private final NamedParameterJdbcTemplate jdbc;
+    private final OrgScopeService orgScopeService;
+
+    public List<Map<String, Object>> list(String keyword, String type, String status, int page, int size) {
+        AuthPrincipal p = principal();
+        Set<Long> orgIds = p.includeChildren() ? orgScopeService.getOrgAndDescendantIds(p.orgId()) : java.util.Set.of(p.orgId());
+        if (orgIds.isEmpty()) return List.of();
+        var params = new MapSqlParameterSource().addValue("orgIds", orgIds)
+                .addValue("keyword", contains(keyword)).addValue("type", blankToNull(type)).addValue("status", blankToNull(status))
+                .addValue("offset", Math.max(0, page - 1) * Math.min(Math.max(size, 1), 100))
+                .addValue("limit", Math.min(Math.max(size, 1), 100));
+        return jdbc.queryForList("SELECT d.document_id documentId,d.document_no documentNo,d.document_type documentType,d.category,d.title,d.confidentiality,d.status,d.version,d.approved_at approvedAt,d.archived_at archivedAt,d.retention_until retentionUntil,d.create_by createBy,d.create_time createTime, (SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0) recipientCount, (SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0 AND r.received_at IS NOT NULL) receivedCount FROM emg_duty_document d WHERE d.deleted=0 AND d.org_id IN (:orgIds) AND (:type IS NULL OR d.document_type=:type) AND (:status IS NULL OR d.status=:status) AND (:keyword IS NULL OR d.document_no LIKE :keyword OR d.title LIKE :keyword OR d.content LIKE :keyword) ORDER BY d.create_time DESC,d.document_id DESC LIMIT :offset,:limit", params);
+    }
+
+    public Map<String, Object> detail(long id) {
+        AuthPrincipal p = principal();
+        Set<Long> orgIds = p.includeChildren() ? orgScopeService.getOrgAndDescendantIds(p.orgId()) : java.util.Set.of(p.orgId());
+        var params = new MapSqlParameterSource().addValue("id", id).addValue("orgIds", orgIds);
+        Map<String, Object> doc = jdbc.queryForMap("SELECT document_id documentId,org_id orgId,document_no documentNo,document_type documentType,category,title,content,confidentiality,status,version,approved_by approvedBy,approved_at approvedAt,archived_at archivedAt,retention_until retentionUntil,create_by createBy,create_time createTime,update_time updateTime FROM emg_duty_document WHERE document_id=:id AND org_id IN (:orgIds) AND deleted=0", params);
+        params.addValue("orgId", doc.get("orgId"));
+        doc.put("recipients", jdbc.queryForList("SELECT recipient_id recipientId,user_id userId,user_name userName,received_at receivedAt,receipt_remark receiptRemark FROM emg_duty_document_recipient WHERE document_id=:id AND org_id=:orgId AND deleted=0 ORDER BY user_name", params));
+        doc.put("timeline", jdbc.queryForList("SELECT action,actor_name actorName,remark,from_status fromStatus,to_status toStatus,create_time createTime FROM emg_duty_document_log WHERE document_id=:id AND org_id=:orgId AND deleted=0 ORDER BY log_id", params));
+        return doc;
+    }
+
+    public List<Map<String,Object>> candidates() {
+        AuthPrincipal p = principal();
+        if (p.includeChildren()) return List.of();
+        return jdbc.queryForList("SELECT user_id userId,nick_name nickName FROM sys_user WHERE org_id=:orgId AND status=1 AND deleted=0 ORDER BY nick_name", new MapSqlParameterSource("orgId", p.orgId()));
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> create(DocumentRequest req) {
+        AuthPrincipal p = writable(); validate(req);
+        var params = new MapSqlParameterSource().addValue("orgId", p.orgId()).addValue("no", req.documentNo().strip())
+                .addValue("type", req.documentType()).addValue("category", req.category().strip()).addValue("title", req.title().strip())
+                .addValue("content", req.content().strip()).addValue("level", req.confidentiality()).addValue("retention", req.retentionUntil())
+                .addValue("uid", p.userId());
+        jdbc.update("INSERT INTO emg_duty_document(org_id,document_no,document_type,category,title,content,confidentiality,retention_until,status,version,create_by,update_by) VALUES(:orgId,:no,:type,:category,:title,:content,:level,:retention,'DRAFT',0,:uid,:uid)", params);
+        Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", params, Long.class);
+        log(p, id, "CREATE", null, "DRAFT", "登记收发文");
+        return detail(id);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> submit(long id, int version) {
+        AuthPrincipal p = writable(); Map<String,Object> doc = owned(id,p);
+        String from = (String) doc.get("status"); requireState("DRAFT".equals(from) || "RETURNED".equals(from));
+        updateState(id,p,version,from,"PENDING_APPROVAL", "SUBMIT", "提交审批", false);
+        return detail(id);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> approve(long id, int version, boolean approved, String opinion) {
+        AuthPrincipal p = writable(); Map<String,Object> doc = detail(id);
+        requireState("PENDING_APPROVAL".equals(doc.get("status")));
+        if (number(doc.get("createBy")) == p.userId()) throw new AccessDeniedException("收发文发起人不能审批本人提交的文件");
+        if (!StringUtils.hasText(opinion)) throw new ServiceException("请填写审批意见");
+        String to = approved ? "APPROVED" : "RETURNED";
+        updateState(id,p,version,"PENDING_APPROVAL",to,approved?"APPROVE":"RETURN",opinion.strip(),approved);
+        return detail(id);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> distribute(long id, int version, List<Long> userIds) {
+        AuthPrincipal p = writable(); Map<String,Object> doc = owned(id,p);
+        requireState("APPROVED".equals(doc.get("status")));
+        if (userIds == null || userIds.isEmpty() || userIds.size()>100 || userIds.stream().distinct().count()!=userIds.size()) throw new ServiceException("请选择1至100位不重复的接收人");
+        List<Map<String,Object>> users = jdbc.queryForList("SELECT user_id userId,nick_name nickName FROM sys_user WHERE org_id=:orgId AND status=1 AND deleted=0 AND user_id IN (:ids)", new MapSqlParameterSource().addValue("orgId",p.orgId()).addValue("ids",userIds));
+        if (users.size()!=userIds.size()) throw new ServiceException("接收人须为本机构启用人员");
+        for (Map<String,Object> user: users) jdbc.update("INSERT INTO emg_duty_document_recipient(document_id,org_id,user_id,user_name,create_by,update_by) VALUES(:doc,:org,:uid,:name,:actor,:actor)",new MapSqlParameterSource().addValue("doc",id).addValue("org",p.orgId()).addValue("uid",user.get("userId")).addValue("name",user.get("nickName")).addValue("actor",p.userId()));
+        updateState(id,p,version,"APPROVED","DISTRIBUTED","DISTRIBUTE","完成文件分发",false);
+        return detail(id);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> acknowledge(long id, String remark) {
+        AuthPrincipal p = writable(); var args = new MapSqlParameterSource().addValue("id",id).addValue("org",p.orgId()).addValue("uid",p.userId()).addValue("remark",remark==null?null:remark.strip());
+        int n=jdbc.update("UPDATE emg_duty_document_recipient SET received_at=NOW(),receipt_remark=:remark,update_by=:uid,update_time=NOW() WHERE document_id=:id AND org_id=:org AND user_id=:uid AND deleted=0 AND received_at IS NULL",args);
+        if(n!=1) throw new ServiceException("未找到待签收文件，或文件已签收");
+        log(p,id,"ACKNOWLEDGE","DISTRIBUTED","DISTRIBUTED",StringUtils.hasText(remark)?remark.strip():"确认签收");
+        return detail(id);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> archive(long id, int version) {
+        AuthPrincipal p = writable(); Map<String,Object> doc=owned(id,p); String from=(String)doc.get("status");
+        requireState("DISTRIBUTED".equals(from) || "APPROVED".equals(from));
+        Integer pending=jdbc.queryForObject("SELECT COUNT(*) FROM emg_duty_document_recipient WHERE document_id=:id AND deleted=0 AND received_at IS NULL",new MapSqlParameterSource("id",id),Integer.class);
+        if(pending!=null && pending>0) throw new ServiceException("仍有未签收人员，暂不能归档");
+        updateState(id,p,version,from,"ARCHIVED","ARCHIVE","文件归档",false);
+        return detail(id);
+    }
+
+    private void updateState(long id,AuthPrincipal p,int version,String from,String to,String action,String remark,boolean approval){
+        var a=new MapSqlParameterSource().addValue("id",id).addValue("org",p.orgId()).addValue("uid",p.userId()).addValue("version",version).addValue("from",from).addValue("to",to).addValue("approved",approval);
+        int n=jdbc.update("UPDATE emg_duty_document SET status=:to,version=version+1,update_by=:uid,update_time=NOW(),approved_by=IF(:approved,:uid,approved_by),approved_at=IF(:approved,NOW(),approved_at),archived_at=IF(:to='ARCHIVED',NOW(),archived_at) WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0",a);
+        if(n!=1) throw new ServiceException("文件状态已变化，请刷新后重试"); log(p,id,action,from,to,remark);
+    }
+    private void log(AuthPrincipal p,long id,String action,String from,String to,String remark){
+        jdbc.update("INSERT INTO emg_duty_document_log(document_id,org_id,action,actor_id,actor_name,remark,from_status,to_status,create_by,update_by) VALUES(:id,:org,:action,:uid,(SELECT nick_name FROM sys_user WHERE user_id=:uid),:remark,:from,:to,:uid,:uid)",new MapSqlParameterSource().addValue("id",id).addValue("org",p.orgId()).addValue("action",action).addValue("uid",p.userId()).addValue("remark",remark).addValue("from",from).addValue("to",to));
+    }
+    private Map<String,Object> owned(long id,AuthPrincipal p){Map<String,Object> doc=detail(id);if(number(doc.get("createBy"))!=p.userId())throw new AccessDeniedException("仅收发文登记人可执行此操作");return doc;}
+    private void validate(DocumentRequest r){if(r==null||!StringUtils.hasText(r.documentNo())||!StringUtils.hasText(r.documentType())||!StringUtils.hasText(r.category())||!StringUtils.hasText(r.title())||!StringUtils.hasText(r.content()))throw new ServiceException("文号、类型、分类、主题和正文均为必填项");if(!List.of("INCOMING","OUTGOING").contains(r.documentType()))throw new ServiceException("收发文类型无效");if(!List.of("PUBLIC","INTERNAL","CONFIDENTIAL").contains(r.confidentiality()))throw new ServiceException("密级无效");}
+    private AuthPrincipal writable(){AuthPrincipal p=principal();if(p.includeChildren())throw new AccessDeniedException("监管视图只读");return p;}
+    private AuthPrincipal principal(){return SecurityUtils.getCurrentPrincipal().orElseThrow(()->new AccessDeniedException("登录已失效"));}
+    private static void requireState(boolean ok){if(!ok)throw new ServiceException("当前文件状态不支持此操作");}
+    private static long number(Object n){return ((Number)n).longValue();}
+    private static String blankToNull(String s){return s==null||s.isBlank()?null:s.strip();}
+    private static String contains(String s){return s==null||s.isBlank()?null:"%"+s.strip().replace("%","\\%").replace("_","\\_")+"%";}
+    public record DocumentRequest(String documentNo,String documentType,String category,String title,String content,String confidentiality,java.time.LocalDate retentionUntil){}
+}
+
+
+
+

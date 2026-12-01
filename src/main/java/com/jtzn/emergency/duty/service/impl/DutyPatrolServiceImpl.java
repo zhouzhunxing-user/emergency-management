@@ -1,0 +1,488 @@
+package com.jtzn.emergency.duty.service.impl;
+
+import static com.jtzn.emergency.duty.support.DutyTime.BUSINESS_ZONE;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.duty.entity.DutyPatrolTask;
+import com.jtzn.emergency.duty.entity.DutyPatrolCamera;
+import com.jtzn.emergency.duty.mapper.DutyPatrolCameraMapper;
+import com.jtzn.emergency.duty.mapper.DutyPatrolReviewLogMapper;
+import com.jtzn.emergency.duty.entity.DutyRecord;
+import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
+import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
+import com.jtzn.emergency.duty.entity.DutyPatrolReviewLog;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolReviewRequest;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolCameraVO;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolAssignRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolCompleteRequest;
+import com.jtzn.emergency.system.service.OrgScopeService;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolCreateRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolQueryRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolReportRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordSourceCommand;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolTaskVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
+import com.jtzn.emergency.duty.service.DutyPatrolService;
+import com.jtzn.emergency.duty.service.DutyRecordService;
+import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.security.SecurityUtils;
+import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.mapper.SysUserMapper;
+import com.jtzn.emergency.system.mapper.SysUserRoleMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * 日常巡查服务实现：巡查任务与异常上报在这一页完成，上报后同步生成台账记录。
+ */
+@Service
+@RequiredArgsConstructor
+public class DutyPatrolServiceImpl implements DutyPatrolService {
+
+    private static final Set<String> REPORT_ROLES = Set.of("DUTY_LEADER", "DUTY_OPERATOR", "SYS_ADMIN", "BUSINESS_ADMIN");
+    private static final Set<String> MANAGER_ROLES = Set.of("DUTY_LEADER", "SYS_ADMIN", "BUSINESS_ADMIN");
+    private static final DateTimeFormatter EXTRA_TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+    private static final Set<String> VIDEO_QUALITIES = Set.of("CLEAR", "BLURRY", "STUTTER", "OFFLINE");
+    private static final Set<String> VIDEO_ISSUES = Set.of("TRAFFIC", "CONGESTION", "ACCIDENT", "CAMERA", "OTHER");
+
+    private final DutyPatrolTaskMapper taskMapper;
+    private final DutyPatrolCameraMapper cameraMapper;
+    private final DutyPatrolReviewLogMapper reviewMapper;
+    private final DutyRecordMapper recordMapper;
+    private final DutyRecordService recordService;
+    private final SysUserRoleMapper userRoleMapper;
+    private final SysUserMapper userMapper;
+    private final OrgScopeService orgScopeService;
+
+    @Override
+    public List<DutyPatrolTaskVO> list(DutyPatrolQueryRequest param) {
+        DutyPatrolQueryRequest safeParam = param == null ? new DutyPatrolQueryRequest() : param;
+        LocalDate date = safeParam.getDate() == null ? LocalDate.now(BUSINESS_ZONE) : safeParam.getDate();
+        LambdaQueryWrapper<DutyPatrolTask> wrapper = new LambdaQueryWrapper<DutyPatrolTask>()
+                .in(DutyPatrolTask::getOrgId, readableOrgIds())
+                .ge(DutyPatrolTask::getPlanTime, date.atStartOfDay())
+                .lt(DutyPatrolTask::getPlanTime, date.plusDays(1).atStartOfDay())
+                .orderByAsc(DutyPatrolTask::getPlanTime)
+                .orderByAsc(DutyPatrolTask::getTaskId);
+        List<DutyPatrolTask> tasks = taskMapper.selectList(wrapper);
+        Map<Long, DutyRecord> records = loadRecords(tasks);
+        Long userId = requireUserId();
+        List<String> roles = currentRoles(userId);
+        return tasks.stream().map(task -> {
+                    DutyPatrolTaskVO vo = toVO(task, records.get(task.getRecordId()));
+                    vo.setExecutable("TODO".equals(task.getTaskStatus())
+                            && !SecurityUtils.getCurrentIncludeChildren().orElse(false)
+                            && approvedForExecution(task) && canExecute(task, userId, roles));
+                    vo.setReviewable("PENDING".equals(task.getPlanReviewStatus())
+                            && !SecurityUtils.getCurrentIncludeChildren().orElse(false)
+                            && !Objects.equals(task.getCreateBy(), userId)
+                            && !Objects.equals(task.getPlanReviewBy(), userId));
+                    return vo;
+                })
+                .filter(task -> !StringUtils.hasText(safeParam.getTaskStatus())
+                        || safeParam.getTaskStatus().equals(task.getTaskStatus()))
+                .toList();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyPatrolTaskVO create(DutyPatrolCreateRequest request) {
+        assertLocalView();
+        Long orgId = requireCurrentOrgId();
+        assertManager();
+        DutyPatrolTask task = new DutyPatrolTask();
+        task.setOrgId(orgId);
+        applyPlan(task, request);
+        task.setPlanReviewStatus("PENDING");
+        task.setTaskStatus("TODO");
+        taskMapper.insert(task);
+        appendReview(task, "SUBMIT", "创建任务并提交审批", requireUserId());
+        return toVO(task, null);
+    }
+
+    private void applyPlan(DutyPatrolTask task, DutyPatrolCreateRequest request) {
+        Long orgId = task.getOrgId();
+        SysUser owner = requireOwner(request.getOwnerId(), orgId);
+        DutyPatrolCamera camera = request.getCameraId() == null ? null : cameraMapper.selectOne(
+                new LambdaQueryWrapper<DutyPatrolCamera>().eq(DutyPatrolCamera::getCameraId, request.getCameraId())
+                        .eq(DutyPatrolCamera::getOrgId, orgId));
+        if (request.getCameraId() != null && camera == null) throw new ServiceException("摄像机不属于当前机构");
+        task.setPointName(camera == null ? request.getPointName().trim() : camera.getPointName());
+        task.setCameraCode(camera == null ? null : camera.getCameraCode());
+        task.setCameraName(camera == null ? null : camera.getCameraName());
+        task.setVideoSource(camera == null ? null : camera.getVideoSource());
+        task.setPlaybackPath(camera == null ? null : camera.getPlaybackPath());
+        task.setPatrolItem(request.getPatrolItem());
+        task.setPlanTime(request.getPlanTime());
+        task.setOwnerId(owner.getUserId());
+        task.setOwnerName(owner.getNickName());
+    }
+
+    @Override
+    public List<DutyPatrolCameraVO> cameras() {
+        return cameraMapper.selectList(new LambdaQueryWrapper<DutyPatrolCamera>()
+                .in(DutyPatrolCamera::getOrgId, readableOrgIds())
+                .orderByAsc(DutyPatrolCamera::getOrgId, DutyPatrolCamera::getCameraCode)).stream()
+                .map(c -> new DutyPatrolCameraVO(c.getCameraId(), c.getOrgId(), c.getCameraCode(), c.getCameraName(),
+                        c.getPointName(), c.getVideoSource(), safePlaybackPath(c.getPlaybackPath()),
+                        c.getConnectionStatus(), c.getCreateTime(), c.getUpdateTime())).toList();
+    }
+
+    @Override
+    public List<DutyPatrolReviewLog> reviewHistory(Long taskId) {
+        return reviewMapper.selectList(new LambdaQueryWrapper<DutyPatrolReviewLog>()
+                .eq(DutyPatrolReviewLog::getTaskId, taskId).in(DutyPatrolReviewLog::getOrgId, readableOrgIds())
+                .orderByAsc(DutyPatrolReviewLog::getLogId));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyPatrolTaskVO review(Long taskId, DutyPatrolReviewRequest request) {
+        DutyPatrolTask task = getRequiredTask(taskId);
+        assertManager();
+        if (!"TODO".equals(task.getTaskStatus())) throw new ServiceException("任务已执行");
+        Long actor = requireUserId();
+        String action = request.action();
+        String remark = request.remark() == null ? "" : request.remark().strip();
+        switch (action) {
+            case "SUBMIT" -> {
+                if (!"RETURNED".equals(task.getPlanReviewStatus())) throw new ServiceException("仅可重新提交已退回的任务");
+                if (request.revision() != null) applyPlan(task, request.revision());
+                task.setPlanReviewStatus("PENDING");
+            }
+            case "APPROVED", "RETURNED" -> {
+                if (!"PENDING".equals(task.getPlanReviewStatus())) throw new ServiceException("仅可审批待审核任务");
+                if (Objects.equals(task.getCreateBy(), actor) || Objects.equals(task.getPlanReviewBy(), actor)) throw new ServiceException("请由其他有审批权的人员审核");
+                if ("RETURNED".equals(action) && remark.isEmpty()) throw new ServiceException("请填写退回原因");
+                task.setPlanReviewStatus(action);
+            }
+            default -> throw new ServiceException("未知审批动作");
+        }
+        DutyPatrolReviewLog entry = appendReview(task, action, remark, actor);
+        task.setPlanReviewBy(actor);
+        task.setPlanReviewName(entry.getActorName());
+        task.setPlanReviewAt(LocalDateTime.now(BUSINESS_ZONE));
+        task.setPlanReviewRemark(remark);
+        taskMapper.updateById(task);
+        return toVO(task, null);
+    }
+
+    private DutyPatrolReviewLog appendReview(DutyPatrolTask task, String action, String remark, Long actor) {
+        SysUser user = userMapper.selectById(actor);
+        DutyPatrolReviewLog entry = new DutyPatrolReviewLog();
+        entry.setTaskId(task.getTaskId());
+        entry.setOrgId(task.getOrgId());
+        entry.setAction(action);
+        entry.setActorName(user == null || !StringUtils.hasText(user.getNickName()) ? "账号 " + actor : user.getNickName());
+        entry.setRemark(remark);
+        entry.setCreateBy(actor);
+        entry.setCreateTime(LocalDateTime.now(BUSINESS_ZONE));
+        reviewMapper.insert(entry);
+        return entry;
+    }
+
+    private static boolean approvedForExecution(DutyPatrolTask task) {
+        return task.getPlanReviewStatus() == null || "APPROVED".equals(task.getPlanReviewStatus());
+    }
+
+    private static String safePlaybackPath(String path) {
+        if (!StringUtils.hasText(path)) return null;
+        if (path.startsWith("/duty-media/") && !path.contains("..") && !path.contains("\\")) return path;
+        try {
+            java.net.URI uri = java.net.URI.create(path);
+            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null ? path : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static void captureQuality(DutyPatrolTask task, String value) {
+        if (task.getCameraCode() == null) return;
+        if (value == null || !VIDEO_QUALITIES.contains(value)) throw new ServiceException("请选择视频画质");
+        task.setVideoQuality(value);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyPatrolTaskVO assign(Long taskId, DutyPatrolAssignRequest request) {
+        DutyPatrolTask task = getRequiredTask(taskId);
+        assertManager();
+        if (!"TODO".equals(task.getTaskStatus())) {
+            throw new ServiceException("已上报的整改事项请在信息记录中转派");
+        }
+        SysUser owner = requireOwner(request.getOwnerId(), task.getOrgId());
+        task.setOwnerId(owner.getUserId());
+        task.setOwnerName(owner.getNickName());
+        taskMapper.updateById(task);
+        return toVO(task, null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyRecordVO report(Long taskId, DutyPatrolReportRequest request) {
+        DutyPatrolTask task = getRequiredTask(taskId);
+        Long userId = requireExecutable(task);
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        if (request.getDeadline() == null || !request.getDeadline().isAfter(now)) {
+            throw new ServiceException("请设置晚于当前时间的整改时限");
+        }
+        if (!Set.of("ROAD", "EQUIPMENT").contains(request.getIssueType())) throw new ServiceException("请选择有效的问题类别");
+        captureQuality(task, request.getVideoQuality());
+        if (task.getCameraCode() != null && (request.getVideoIssueType() == null || !VIDEO_ISSUES.contains(request.getVideoIssueType()))) {
+            throw new ServiceException("请选择视频异常类型");
+        }
+        String issue = request.getIssueDesc().trim();
+        DutyRecordSourceCommand command = new DutyRecordSourceCommand();
+        command.setRecordType(request.getIssueType());
+        command.setRecordTitle(task.getPointName() + "：" + abbreviate(issue, 60));
+        command.setRecordContent(issue);
+        command.setSource("PATROL");
+        command.setSourceNo("PATROL-" + now.format(DateTimeFormatter.BASIC_ISO_DATE)
+                + "-" + String.format("%03d", task.getTaskId()));
+        command.setSourceSummary(task.getCameraCode() == null ? "巡查发现现场异常，已登记"
+                : "视频巡查异常 · " + task.getCameraCode());
+        command.setSourceRefId(task.getTaskId());
+        command.setHappenTime(now);
+        command.setLocation(task.getPointName());
+        command.setAssigneeId(request.getAssigneeId());
+        command.setCorrectionDeadline(request.getDeadline());
+        command.setFocusFlag(request.getFocusFlag());
+        command.setExtraFields(buildExtraFields(task, request, now));
+        DutyRecordVO record = recordService.createFromSource(command);
+
+        task.setTaskStatus("RECTIFYING");
+        task.setIssueType(request.getIssueType());
+        task.setIssueDesc(issue);
+        task.setDeadline(request.getDeadline());
+        task.setRecordId(record.getRecordId());
+        stampExecution(task, userId, now);
+        taskMapper.updateById(task);
+        return record;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyPatrolTaskVO complete(Long taskId, DutyPatrolCompleteRequest request) {
+        DutyPatrolTask task = getRequiredTask(taskId);
+        Long userId = requireExecutable(task);
+        List<String> checklist = checklist(task);
+        Set<Integer> checked = request.checkedItems() == null ? Set.of() : request.checkedItems();
+        if (checked.size() != checklist.size()
+                || !java.util.stream.IntStream.range(0, checklist.size()).allMatch(checked::contains)) {
+            throw new ServiceException("请逐项确认检查标准；有异常时请选择异常上报");
+        }
+        String note = request.executionNote() == null ? "" : request.executionNote().strip();
+        captureQuality(task, request.videoQuality());
+        if (task.getCameraCode() != null && ("OFFLINE".equals(task.getVideoQuality())
+                || safePlaybackPath(task.getPlaybackPath()) == null || !cameraAvailableForNormal(task))) {
+            throw new ServiceException("点位离线、失效或无可播放画面，请走异常上报");
+        }
+        task.setTaskStatus("NORMAL");
+        task.setExecutionNote(note);
+        stampExecution(task, userId, LocalDateTime.now(BUSINESS_ZONE));
+        taskMapper.updateById(task);
+        return toVO(task, null);
+    }
+
+    private boolean cameraAvailableForNormal(DutyPatrolTask task) {
+        DutyPatrolCamera camera = cameraMapper.selectOne(new LambdaQueryWrapper<DutyPatrolCamera>()
+                .eq(DutyPatrolCamera::getOrgId, task.getOrgId()).eq(DutyPatrolCamera::getCameraCode, task.getCameraCode()));
+        return camera != null && !"OFFLINE".equals(camera.getConnectionStatus());
+    }
+
+    private Long requireExecutable(DutyPatrolTask task) {
+        if (!approvedForExecution(task)) throw new ServiceException("巡查任务尚未通过审批");
+        if (!"TODO".equals(task.getTaskStatus())) {
+            throw new ServiceException("该巡查任务已提交结果");
+        }
+        Long userId = requireUserId();
+        if (!canExecute(task, userId, currentRoles(userId))) {
+            throw new AccessDeniedException("仅巡查执行人、值班长或管理员可提交结果");
+        }
+        return userId;
+    }
+
+    private boolean canExecute(DutyPatrolTask task, Long userId, List<String> roles) {
+        return roles.stream().anyMatch(REPORT_ROLES::contains)
+                && (roles.stream().anyMatch(MANAGER_ROLES::contains) || userId.equals(task.getOwnerId()));
+    }
+
+    private void stampExecution(DutyPatrolTask task, Long userId, LocalDateTime when) {
+        SysUser user = userMapper.selectById(userId);
+        task.setExecutedBy(userId);
+        task.setExecutorName(user == null ? null : user.getNickName());
+        task.setExecutedAt(when);
+    }
+
+    private List<String> checklist(DutyPatrolTask task) {
+        return task.getChecklist() == null ? List.of() : task.getChecklist().lines().toList();
+    }
+
+    private Set<Long> readableOrgIds() {
+        Long org = requireCurrentOrgId();
+        return SecurityUtils.getCurrentIncludeChildren().orElse(false)
+                ? orgScopeService.getOrgAndDescendantIds(org) : Set.of(org);
+    }
+
+    private Map<String, String> buildExtraFields(DutyPatrolTask task, DutyPatrolReportRequest request,
+                                                 LocalDateTime now) {
+        Map<String, String> fields = new HashMap<>();
+        fields.put("巡查点位", task.getPointName());
+        if (task.getCameraCode() != null) {
+            fields.put("摄像机编号", task.getCameraCode());
+            fields.put("视频来源", "DEMO".equals(task.getVideoSource()) ? "站内样片" : "外部接入");
+            fields.put("画质评价", switch (task.getVideoQuality()) {
+                case "CLEAR" -> "清晰"; case "BLURRY" -> "模糊"; case "STUTTER" -> "卡顿"; default -> "离线";
+            });
+            fields.put("视频异常类型", switch (request.getVideoIssueType()) {
+                case "TRAFFIC" -> "车流过大"; case "CONGESTION" -> "拥堵"; case "ACCIDENT" -> "事故";
+                case "CAMERA" -> "设备或画面故障"; default -> "其他";
+            });
+        }
+        fields.put("巡查内容", nullToEmpty(task.getPatrolItem()));
+        if ("ROAD".equals(request.getIssueType())) {
+            fields.put("施工路段", task.getPointName());
+            fields.put("施工时间", now.format(EXTRA_TIME_FORMAT));
+        } else {
+            fields.put("设备名称", nullToEmpty(task.getPatrolItem()));
+            fields.put("维护时间", now.format(EXTRA_TIME_FORMAT));
+        }
+        return fields;
+    }
+
+    private Map<Long, DutyRecord> loadRecords(List<DutyPatrolTask> tasks) {
+        List<Long> recordIds = tasks.stream().map(DutyPatrolTask::getRecordId)
+                .filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        if (recordIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        return recordMapper.selectList(new LambdaQueryWrapper<DutyRecord>()
+                        .in(DutyRecord::getOrgId, readableOrgIds())
+                        .eq(DutyRecord::getSource, "PATROL")
+                        .in(DutyRecord::getRecordId, recordIds)).stream()
+                .collect(Collectors.toMap(DutyRecord::getRecordId, Function.identity(), (a, b) -> a));
+    }
+
+    private DutyPatrolTaskVO toVO(DutyPatrolTask task, DutyRecord record) {
+        DutyPatrolTaskVO vo = new DutyPatrolTaskVO();
+        vo.setTaskId(task.getTaskId());
+        vo.setOrgId(task.getOrgId());
+        vo.setCameraCode(task.getCameraCode());
+        vo.setCameraName(task.getCameraName());
+        vo.setVideoSource(task.getVideoSource());
+        vo.setPlaybackPath(safePlaybackPath(task.getPlaybackPath()));
+        vo.setVideoQuality(task.getVideoQuality());
+        vo.setPlanReviewStatus(task.getPlanReviewStatus());
+        vo.setPlanReviewName(task.getPlanReviewName());
+        vo.setPlanReviewAt(task.getPlanReviewAt());
+        vo.setPlanReviewRemark(task.getPlanReviewRemark());
+        vo.setPlanName(task.getPlanName());
+        vo.setChecklist(checklist(task));
+        vo.setExecutionNote(task.getExecutionNote());
+        vo.setExecutedAt(task.getExecutedAt());
+        vo.setExecutorName(task.getExecutorName());
+        vo.setCreateTime(task.getCreateTime());
+        vo.setUpdateTime(task.getUpdateTime());
+        vo.setPointName(task.getPointName());
+        vo.setPatrolItem(task.getPatrolItem());
+        vo.setPlanTime(task.getPlanTime());
+        vo.setOwnerId(task.getOwnerId());
+        vo.setOwnerName(task.getOwnerName());
+        vo.setTaskStatus(task.getTaskStatus());
+        vo.setIssueType(task.getIssueType());
+        vo.setIssueDesc(task.getIssueDesc());
+        vo.setRecordId(task.getRecordId());
+        vo.setAcceptedAt(task.getAcceptedAt());
+        if (record != null && Objects.equals(record.getOrgId(), task.getOrgId())
+                && Objects.equals(record.getSourceRefId(), task.getTaskId())) {
+            vo.setRecordNo(record.getRecordNo());
+            vo.setRecordStatus(record.getRecordStatus());
+            vo.setRectificationAssigneeName(record.getAssigneeName());
+            vo.setDeadline(record.getCorrectionDeadline());
+            if ("COMPLETED".equals(record.getRecordStatus()) || "ARCHIVED".equals(record.getRecordStatus())) {
+                vo.setTaskStatus("ACCEPTED");
+                vo.setAcceptedAt(record.getCompletedAt());
+            } else if ("PENDING_REVIEW".equals(record.getRecordStatus())) {
+                vo.setTaskStatus("PENDING_REVIEW");
+            } else if ("RETURNED".equals(record.getReviewStatus())) {
+                vo.setTaskStatus("RETURNED");
+            }
+        } else if (task.getRecordId() != null) {
+            vo.setTaskStatus("UNAVAILABLE");
+        }
+        return vo;
+    }
+
+    private DutyPatrolTask getRequiredTask(Long taskId) {
+        assertLocalView();
+        DutyPatrolTask task = taskMapper.selectOne(new LambdaQueryWrapper<DutyPatrolTask>()
+                .eq(DutyPatrolTask::getTaskId, taskId)
+                .eq(DutyPatrolTask::getOrgId, requireCurrentOrgId())
+                .last("FOR UPDATE"));
+        if (task == null) {
+            throw new ServiceException("巡查任务不存在或已被删除");
+        }
+        if (!Objects.equals(task.getOrgId(), requireCurrentOrgId())) {
+            throw new AccessDeniedException("无权处理其他单位的巡查任务");
+        }
+        return task;
+    }
+
+    private void assertLocalView() {
+        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
+            throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再操作");
+        }
+    }
+
+    private void assertManager() {
+        Long userId = requireUserId();
+        if (currentRoles(userId).stream().noneMatch(MANAGER_ROLES::contains)) {
+            throw new AccessDeniedException("仅值班长或管理员可以管理巡查任务");
+        }
+    }
+
+    private SysUser requireOwner(Long ownerId, Long orgId) {
+        SysUser owner = userMapper.selectById(ownerId);
+        if (owner == null || !Objects.equals(owner.getOrgId(), orgId)
+                || !Integer.valueOf(1).equals(owner.getStatus())) {
+            throw new ServiceException("责任人必须是当前单位的有效用户");
+        }
+        return owner;
+    }
+
+    private List<String> currentRoles(Long userId) {
+        return userRoleMapper.selectRoleCodesByUserId(userId);
+    }
+
+    private Long requireUserId() {
+        return SecurityUtils.getCurrentUserId().orElseThrow(() -> new AccessDeniedException("登录已失效"));
+    }
+
+    private Long requireCurrentOrgId() {
+        return SecurityUtils.getCurrentOrgId().orElseThrow(() -> new AccessDeniedException("当前机构信息缺失"));
+    }
+
+    private String abbreviate(String value, int maxLength) {
+        return value.length() <= maxLength ? value : value.substring(0, maxLength) + "…";
+    }
+
+    private String nullToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+}

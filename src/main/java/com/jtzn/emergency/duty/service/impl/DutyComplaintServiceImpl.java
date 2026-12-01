@@ -1,0 +1,258 @@
+package com.jtzn.emergency.duty.service.impl;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.jtzn.emergency.common.page.PageResult;
+import com.jtzn.emergency.duty.entity.DutyCall;
+import com.jtzn.emergency.duty.entity.DutyComplaint;
+import com.jtzn.emergency.duty.entity.DutyComplaintLog;
+import com.jtzn.emergency.duty.mapper.DutyCallMapper;
+import com.jtzn.emergency.duty.mapper.DutyComplaintLogMapper;
+import com.jtzn.emergency.duty.mapper.DutyComplaintMapper;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyComplaintActionRequest;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyComplaintVO;
+import com.jtzn.emergency.duty.service.DutyComplaintService;
+import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.security.SecurityUtils;
+import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.mapper.SysUserMapper;
+import com.jtzn.emergency.system.service.OrgScopeService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+
+@Service
+@RequiredArgsConstructor
+public class DutyComplaintServiceImpl implements DutyComplaintService {
+    private static final String ACCEPTED = "ACCEPTED";
+    private static final String ASSIGNED = "ASSIGNED";
+    private static final String INVESTIGATING = "INVESTIGATING";
+    private static final String RESOLVED = "RESOLVED";
+    private static final String CLOSED = "CLOSED";
+    private static final Set<String> STATUSES = Set.of(ACCEPTED, ASSIGNED, INVESTIGATING, RESOLVED, CLOSED);
+    private static final String WORK = "emg:duty:complaint:work";
+    private static final String DISPATCH = "emg:duty:complaint:dispatch";
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private final DutyComplaintMapper mapper;
+    private final DutyComplaintLogMapper logMapper;
+    private final DutyCallMapper callMapper;
+    private final SysUserMapper userMapper;
+    private final OrgScopeService orgScopeService;
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void createFromCall(DutyCall call, Long actorId) {
+        DutyComplaint ticket = new DutyComplaint();
+        ticket.setOrgId(call.getOrgId());
+        ticket.setCallId(call.getCallId());
+        ticket.setRecordId(call.getRecordId());
+        String id = UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase(Locale.ROOT);
+        ticket.setComplaintNo("TS-" + id);
+        ticket.setSourceOrderNo(call.getWorkOrderNo());
+        ticket.setComplaintTime(call.getCallTime());
+        String summary = call.getCallSummary().replaceAll("\\s+", " ");
+        ticket.setTitle(summary.length() > 76 ? summary.substring(0, 76) + "…" : summary);
+        ticket.setStatus(ACCEPTED);
+        ticket.setVersion(0);
+        try {
+            mapper.insert(ticket);
+        } catch (DuplicateKeyException ex) {
+            throw new ServiceException("该客服工单已受理，请在投诉工单中按原工单号查询");
+        }
+        append(ticket, "ACCEPT", actorId, "通信受理登记，同步信息台账");
+    }
+
+    @Override
+    public PageResult<DutyComplaint> list(String status, String keyword, boolean mine, int page, int size) {
+        if (StringUtils.hasText(status) && !STATUSES.contains(status)) throw new ServiceException("未知工单状态");
+        if (keyword != null && keyword.length() > 100) throw new ServiceException("关键词不能超过100字");
+        var query = new LambdaQueryWrapper<DutyComplaint>().in(DutyComplaint::getOrgId, readableOrgs())
+                .eq(StringUtils.hasText(status), DutyComplaint::getStatus, status)
+                .eq(mine, DutyComplaint::getAssigneeId, currentUser());
+        if (StringUtils.hasText(keyword)) {
+            query.apply("(INSTR(complaint_no,{0}) > 0 OR INSTR(title,{0}) > 0 OR INSTR(source_order_no,{0}) > 0)", keyword.trim());
+        }
+        query.orderByDesc(DutyComplaint::getComplaintTime, DutyComplaint::getComplaintId);
+        return PageResult.of(mapper.selectPage(new Page<>(Math.max(1, page), Math.max(1, Math.min(100, size))), query));
+    }
+
+    @Override
+    public DutyComplaintVO.Detail detail(Long id) {
+        DutyComplaint ticket = requireTicket(new LambdaQueryWrapper<DutyComplaint>()
+                .in(DutyComplaint::getOrgId, readableOrgs()).eq(DutyComplaint::getComplaintId, id));
+        DutyCall call = callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
+                .eq(DutyCall::getOrgId, ticket.getOrgId()).eq(DutyCall::getCallId, ticket.getCallId()));
+        var timeline = logMapper.selectList(new LambdaQueryWrapper<DutyComplaintLog>()
+                .eq(DutyComplaintLog::getOrgId, ticket.getOrgId()).eq(DutyComplaintLog::getComplaintId, id)
+                .orderByAsc(DutyComplaintLog::getLogId));
+        return new DutyComplaintVO.Detail(ticket, call == null ? ticket.getTitle() : call.getCallSummary(),
+                call == null ? null : call.getCallerName(), call == null ? null : call.getContactNumber(),
+                call == null ? null : call.getChannel(), call == null ? null : call.getIntakeMode(),
+                call == null ? null : call.getReceiverName(), timeline);
+    }
+
+    @Override
+    public List<DutyComplaintVO.Candidate> candidates() {
+        requireLocal();
+        requirePermission(DISPATCH);
+        return mapper.selectCandidates(currentOrg(), null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyComplaintVO.ActionResult act(Long id, DutyComplaintActionRequest request) {
+        requireLocal();
+        Long orgId = currentOrg();
+        Long actorId = currentUser();
+        boolean dispatchAction = switch (request.action()) {
+            case ASSIGN, FEEDBACK, ISSUE_LOOKUP -> true;
+            default -> false;
+        };
+        requirePermission(dispatchAction ? DISPATCH : WORK);
+        DutyComplaint ticket = requireTicket(new LambdaQueryWrapper<DutyComplaint>()
+                .eq(DutyComplaint::getOrgId, orgId).eq(DutyComplaint::getComplaintId, id).last("FOR UPDATE"));
+        if (!Objects.equals(ticket.getVersion(), request.version())) throw new ServiceException("工单已更新，请刷新后重试");
+        if (!dispatchAction && !Objects.equals(actorId, ticket.getAssigneeId())) {
+            throw new AccessDeniedException("仅当前承办人可以办理该工单");
+        }
+        String lookupCode = applyAction(ticket, request, orgId);
+        ticket.setVersion(ticket.getVersion() + 1);
+        mapper.updateById(ticket);
+        String remark = switch (request.action()) {
+            case ISSUE_LOOKUP -> null;
+            case FEEDBACK -> ticket.getPublicFeedback();
+            default -> request.note() == null ? null : request.note().strip();
+        };
+        append(ticket, request.action().name(), actorId, remark);
+        return new DutyComplaintVO.ActionResult(lookupCode);
+    }
+
+    private String applyAction(DutyComplaint ticket, DutyComplaintActionRequest request, Long orgId) {
+        String status = ticket.getStatus();
+        switch (request.action()) {
+            case ASSIGN -> {
+                requireState(Set.of(ACCEPTED, ASSIGNED, INVESTIGATING).contains(status));
+                if (request.assigneeId() == null) throw new ServiceException("请选择承办人");
+                if (!ACCEPTED.equals(status)) requiredText(request.note(), "改派原因");
+                var candidate = mapper.selectCandidates(orgId, request.assigneeId()).stream().findFirst()
+                        .orElseThrow(() -> new ServiceException("请选择本级具有办理权限的启用人员"));
+                if (Objects.equals(candidate.userId(), ticket.getAssigneeId())) throw new ServiceException("请选择不同的承办人");
+                ticket.setAssigneeId(candidate.userId());
+                ticket.setAssigneeName(candidate.nickName());
+                ticket.setStatus(ASSIGNED);
+            }
+            case START -> {
+                requireState(ASSIGNED.equals(status));
+                ticket.setStatus(INVESTIGATING);
+            }
+            case PROGRESS -> {
+                requireState(INVESTIGATING.equals(status));
+                requiredText(request.note(), "调查进展");
+            }
+            case RESOLVE -> {
+                requireState(INVESTIGATING.equals(status));
+                ticket.setResolution(requiredText(request.note(), "内部处理结果"));
+                ticket.setStatus(RESOLVED);
+            }
+            case FEEDBACK -> {
+                requireState(RESOLVED.equals(status));
+                ticket.setPublicFeedback(requiredText(request.publicFeedback(), "对投诉人的反馈"));
+                ticket.setStatus(CLOSED);
+            }
+            case ISSUE_LOOKUP -> {
+                byte[] bytes = new byte[24];
+                RANDOM.nextBytes(bytes);
+                String code = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+                ticket.setLookupHash(hash(code));
+                return code;
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public DutyComplaintVO.PublicProgress lookup(String code) {
+        var ticket = mapper.selectOne(new LambdaQueryWrapper<DutyComplaint>()
+                .eq(DutyComplaint::getLookupHash, hash(code.strip())));
+        if (ticket == null) throw new ServiceException("查询码无效或已换发");
+        return new DutyComplaintVO.PublicProgress(ticket.getComplaintNo(), ticket.getStatus(), ticket.getPublicFeedback());
+    }
+
+    private static String hash(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
+    private void append(DutyComplaint ticket, String action, Long actorId, String remark) {
+        SysUser actor = userMapper.selectById(actorId);
+        var entry = new DutyComplaintLog();
+        entry.setOrgId(ticket.getOrgId());
+        entry.setComplaintId(ticket.getComplaintId());
+        entry.setAction(action);
+        entry.setActorName(actor == null ? "未知用户" : actor.getNickName());
+        entry.setAssigneeName(ticket.getAssigneeName());
+        entry.setRemark(remark);
+        logMapper.insert(entry);
+    }
+
+    private DutyComplaint requireTicket(LambdaQueryWrapper<DutyComplaint> query) {
+        DutyComplaint ticket = mapper.selectOne(query);
+        if (ticket == null) throw new ServiceException("工单不存在或不在当前范围");
+        return ticket;
+    }
+
+    private Set<Long> readableOrgs() {
+        Long org = currentOrg();
+        if (!SecurityUtils.getCurrentIncludeChildren().orElse(false)) return Set.of(org);
+        Set<Long> ids = orgScopeService.getOrgAndDescendantIds(org);
+        return ids.isEmpty() ? Set.of(org) : ids;
+    }
+
+    private void requireLocal() {
+        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) throw new AccessDeniedException("含下级监管视图只读");
+    }
+
+    private void requirePermission(String permission) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || auth.getAuthorities().stream().noneMatch(a -> permission.equals(a.getAuthority()))) {
+            throw new AccessDeniedException("当前角色没有该工单操作权限");
+        }
+    }
+
+    private Long currentOrg() {
+        return SecurityUtils.getCurrentOrgId().orElseThrow(() -> new AccessDeniedException("当前机构信息缺失"));
+    }
+
+    private Long currentUser() {
+        return SecurityUtils.getCurrentUserId().orElseThrow(() -> new AccessDeniedException("登录已失效"));
+    }
+
+    private static String requiredText(String value, String label) {
+        if (!StringUtils.hasText(value)) throw new ServiceException("请填写" + label);
+        return value.strip();
+    }
+
+    private static void requireState(boolean allowed) {
+        if (!allowed) throw new ServiceException("当前状态不可执行此操作");
+    }
+}

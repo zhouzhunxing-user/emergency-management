@@ -1,0 +1,1039 @@
+package com.jtzn.emergency.duty.service.impl;
+
+import cn.hutool.core.bean.BeanUtil;
+import cn.hutool.core.bean.copier.CopyOptions;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jtzn.emergency.duty.entity.DutyGroupMember;
+import com.jtzn.emergency.duty.entity.DutyRecord;
+import com.jtzn.emergency.duty.entity.DutyRecordAttachment;
+import com.jtzn.emergency.duty.entity.DutyRecordLog;
+import com.jtzn.emergency.duty.entity.DutyShift;
+import com.jtzn.emergency.duty.mapper.DutyGroupMemberMapper;
+import com.jtzn.emergency.duty.mapper.DutyRecordAttachmentMapper;
+import com.jtzn.emergency.duty.mapper.DutyRecordLogMapper;
+import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
+import com.jtzn.emergency.duty.mapper.DutyShiftMapper;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordAddRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordAssignRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordEditRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordFocusRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordProcessRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordReviewRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordQueryRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordSourceCommand;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordAttachmentVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordLogVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordSummaryVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordTypeCountVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
+import com.jtzn.emergency.duty.service.DutyRecordService;
+import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.security.SecurityUtils;
+import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.mapper.SysUserMapper;
+import com.jtzn.emergency.system.mapper.SysUserRoleMapper;
+import com.jtzn.emergency.system.pojo.response.UserOption;
+import com.jtzn.emergency.system.service.OrgScopeService;
+import com.jtzn.emergency.utils.PageUtils;
+import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.InputStreamResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+/**
+ * 信息记录服务实现，统一按 JWT 当前机构过滤数据。
+ */
+@Service
+@RequiredArgsConstructor
+public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRecord> implements DutyRecordService {
+
+    private static final String STATUS_PENDING = "PENDING";
+    private static final String STATUS_PROCESSING = "PROCESSING";
+    private static final String STATUS_PENDING_REVIEW = "PENDING_REVIEW";
+    private static final String STATUS_COMPLETED = "COMPLETED";
+    private static final String STATUS_ARCHIVED = "ARCHIVED";
+    private static final String REVIEW_PENDING = "PENDING";
+    private static final String REVIEW_APPROVED = "APPROVED";
+    private static final String REVIEW_RETURNED = "RETURNED";
+    private static final String ROLE_LEADER = "DUTY_LEADER";
+    private static final String ROLE_OPERATOR = "DUTY_OPERATOR";
+    private static final Set<String> ADMIN_ROLES = Set.of("SYS_ADMIN", "BUSINESS_ADMIN");
+
+    private final SysUserRoleMapper userRoleMapper;
+    private final SysUserMapper userMapper;
+    private final DutyShiftMapper shiftMapper;
+    private final DutyGroupMemberMapper groupMemberMapper;
+    private final DutyRecordAttachmentMapper attachmentMapper;
+    private final DutyRecordLogMapper recordLogMapper;
+    private final OrgScopeService orgScopeService;
+    private final ObjectMapper objectMapper;
+
+    @Value("${emergency.file.upload-dir:./uploads}")
+    private String uploadDir;
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyRecordVO add(DutyRecordAddRequest param) {
+        assertLocalView();
+        Long userId = requireUserId();
+        List<String> roles = currentRoles(userId);
+        if (!roles.contains(ROLE_OPERATOR) && roles.stream().noneMatch(ADMIN_ROLES::contains)) {
+            throw new AccessDeniedException("当前角色不能登记信息记录");
+        }
+        LocalDateTime happenTime = param.getHappenTime() == null ? LocalDateTime.now() : param.getHappenTime();
+        DutyRecord entity = new DutyRecord();
+        entity.setRecordTitle(param.getRecordTitle().trim());
+        entity.setRecordType(param.getRecordType());
+        entity.setRecordContent(param.getRecordContent());
+        entity.setSource("MANUAL");
+        entity.setOwnerId(userId);
+        entity.setOwnerName(currentUserName(userId));
+        fillAssignee(entity, param.getAssigneeId());
+        entity.setOrgId(requireCurrentOrgId());
+        fillShift(entity, param.getShiftId(), happenTime);
+        entity.setRecordStatus(STATUS_PENDING);
+        entity.setFocusFlag(Boolean.TRUE.equals(param.getFocusFlag()));
+        entity.setHappenTime(happenTime);
+        entity.setLocation(param.getLocation());
+        entity.setInvolvedUnit(param.getInvolvedUnit());
+        entity.setContactName(param.getContactName());
+        entity.setContactPhone(param.getContactPhone());
+        entity.setExtraFields(writeExtraFields(param.getExtraFields()));
+        entity.setRemark(param.getRemark());
+        entity.setRecordNo(nextRecordNo(entity.getOrgId(), happenTime));
+        this.save(entity);
+        syncAttachments(entity.getRecordId(), param.getAttachmentIds());
+        addLog(entity.getRecordId(), "登记事项",
+                "来源：手工登记 · 所属班次：" + entity.getShiftName());
+        return findById(entity.getRecordId());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void edit(DutyRecordEditRequest param) {
+        DutyRecord entity = lockCurrentRecord(param.getRecordId());
+        assertWritableRecord(entity);
+        assertOpen(entity, "编辑");
+        entity.setRecordTitle(param.getRecordTitle().trim());
+        entity.setRecordType(param.getRecordType());
+        entity.setRecordContent(param.getRecordContent());
+        fillAssignee(entity, param.getAssigneeId());
+        if (param.getHappenTime() != null) {
+            entity.setHappenTime(param.getHappenTime());
+            fillShift(entity, param.getShiftId(), param.getHappenTime());
+        }
+        entity.setFocusFlag(Boolean.TRUE.equals(param.getFocusFlag()));
+        entity.setLocation(param.getLocation());
+        entity.setInvolvedUnit(param.getInvolvedUnit());
+        entity.setContactName(param.getContactName());
+        entity.setContactPhone(param.getContactPhone());
+        entity.setExtraFields(writeExtraFields(param.getExtraFields()));
+        entity.setRemark(param.getRemark());
+        this.updateById(entity);
+        syncAttachments(entity.getRecordId(), param.getAttachmentIds());
+        addLog(entity.getRecordId(), "编辑事项", "修改事项基本信息");
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteById(Long id) {
+        DutyRecord entity = lockCurrentRecord(id);
+        assertWritableRecord(entity);
+        assertOpen(entity, "删除");
+        if (entity.getSourceRefId() != null || REVIEW_RETURNED.equals(entity.getReviewStatus())) {
+            throw new ServiceException("已关联来源或已退回整改的事项不能删除");
+        }
+        removeAttachments(id, true);
+        recordLogMapper.delete(new LambdaQueryWrapper<DutyRecordLog>().eq(DutyRecordLog::getRecordId, id));
+        if (!this.removeById(id)) {
+            throw new ServiceException("记录不存在或已被删除");
+        }
+    }
+
+    @Override
+    public DutyRecordVO findById(Long id) {
+        DutyRecord entity = getRequired(id);
+        assertReadableRecord(entity);
+        return toVO(entity, true);
+    }
+
+    @Override
+    public IPage<DutyRecordVO> page(DutyRecordQueryRequest param) {
+        DutyRecordQueryRequest safeParam = param == null ? new DutyRecordQueryRequest() : param;
+        LambdaQueryWrapper<DutyRecord> wrapper = buildQueryWrapper(safeParam);
+        IPage<DutyRecord> pageResult = this.getBaseMapper().selectPage(
+                PageUtils.createPage(PageUtils.normalizePageNum(safeParam.getPageNum()),
+                        PageUtils.normalizePageSize(safeParam.getPageSize())), wrapper);
+        return convertPage(pageResult);
+    }
+
+    @Override
+    public List<DutyRecordVO> list(DutyRecordQueryRequest param) {
+        return this.list(buildQueryWrapper(param == null ? new DutyRecordQueryRequest() : param)).stream()
+                .map(entity -> toVO(entity, false)).collect(Collectors.toList());
+    }
+
+    @Override
+    public DutyRecordSummaryVO summary(LocalDate date) {
+        LocalDate statDate = date == null ? LocalDate.now() : date;
+        Long userId = requireUserId();
+        DutyRecordSummaryVO summary = new DutyRecordSummaryVO();
+        summary.setToday(countByWrapper(visibleWrapper(userId)
+                .ge(DutyRecord::getHappenTime, statDate.atStartOfDay())
+                .lt(DutyRecord::getHappenTime, statDate.plusDays(1).atStartOfDay())));
+        summary.setPending(countByWrapper(visibleWrapper(userId).eq(DutyRecord::getRecordStatus, STATUS_PENDING)));
+        summary.setMine(countByWrapper(visibleWrapper(userId).and(scope -> scope
+                .eq(DutyRecord::getOwnerId, userId).or().eq(DutyRecord::getAssigneeId, userId))));
+        summary.setUnclosed(countByWrapper(visibleWrapper(userId).in(DutyRecord::getRecordStatus,
+                List.of(STATUS_PENDING, STATUS_PROCESSING, STATUS_PENDING_REVIEW))));
+        summary.setFocus(countByWrapper(visibleWrapper(userId).eq(DutyRecord::getFocusFlag, true)));
+        return summary;
+    }
+
+    @Override
+    public DutyRecordTypeCountVO typeCounts() {
+        Long userId = requireUserId();
+        List<DutyRecord> rows = this.list(visibleWrapper(userId)
+                .select(DutyRecord::getRecordType, DutyRecord::getRecordStatus,
+                        DutyRecord::getReviewStatus, DutyRecord::getLastSubmitterId,
+                        DutyRecord::getFocusFlag));
+        DutyRecordTypeCountVO vo = new DutyRecordTypeCountVO();
+        vo.setTotal(rows.size());
+        for (DutyRecord row : rows) {
+            if (row.getRecordType() != null) {
+                vo.getCounts().merge(row.getRecordType(), 1L, Long::sum);
+            }
+            if (List.of(STATUS_PENDING, STATUS_PROCESSING, STATUS_PENDING_REVIEW)
+                    .contains(row.getRecordStatus())) {
+                vo.setOpen(vo.getOpen() + 1);
+            }
+            if (Boolean.TRUE.equals(row.getFocusFlag())) {
+                vo.setFocus(vo.getFocus() + 1);
+            }
+            if (STATUS_PENDING_REVIEW.equals(row.getRecordStatus())
+                    && REVIEW_PENDING.equals(row.getReviewStatus())
+                    && !userId.equals(row.getLastSubmitterId())) {
+                vo.setReviewPending(vo.getReviewPending() + 1);
+            }
+        }
+        return vo;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void process(DutyRecordProcessRequest param) {
+        DutyRecord entity = lockCurrentRecord(param.getRecordId());
+        assertProcessable(entity);
+        assertOpen(entity, "处理");
+        boolean complete = Boolean.TRUE.equals(param.getComplete());
+        LambdaUpdateWrapper<DutyRecord> update = recordUpdate(entity)
+                .set(DutyRecord::getProcessResult, param.getProcessResult())
+                .set(DutyRecord::getProcessFollowUp, param.getProcessFollowUp())
+                .set(DutyRecord::getRecordStatus, complete ? STATUS_PENDING_REVIEW : STATUS_PROCESSING)
+                .set(DutyRecord::getCompletedAt, null);
+        if (complete) {
+            update.set(DutyRecord::getReviewStatus, REVIEW_PENDING)
+                    .set(DutyRecord::getLastSubmitterId, requireUserId())
+                    .set(DutyRecord::getReviewComment, null)
+                    .set(DutyRecord::getReviewerId, null)
+                    .set(DutyRecord::getReviewedAt, null);
+        }
+        getBaseMapper().update(null, update);
+        addLog(entity.getRecordId(), complete ? "提交复核" : "更新处理进展",
+                abbreviate(param.getProcessResult(), 200));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void review(DutyRecordReviewRequest param) {
+        assertLeader();
+        DutyRecord entity = lockCurrentRecord(param.getRecordId());
+        if (!STATUS_PENDING_REVIEW.equals(entity.getRecordStatus()) || !REVIEW_PENDING.equals(entity.getReviewStatus())) {
+            throw new ServiceException("仅待复核事项可以复核");
+        }
+        Long userId = requireUserId();
+        Long submitterId = entity.getLastSubmitterId();
+        if (submitterId == null) {
+            DutyRecordLog submitLog = recordLogMapper.selectOne(new LambdaQueryWrapper<DutyRecordLog>()
+                    .eq(DutyRecordLog::getRecordId, entity.getRecordId())
+                    .eq(DutyRecordLog::getAction, "提交复核")
+                    .orderByDesc(DutyRecordLog::getLogId)
+                    .last("LIMIT 1"));
+            submitterId = submitLog == null ? null : submitLog.getOperatorId();
+        }
+        if (userId.equals(submitterId)) {
+            throw new ServiceException("处理人不能复核自己提交的事项，请由其他值班长复核");
+        }
+        boolean approved = Boolean.TRUE.equals(param.getApproved());
+        if (!approved && !StringUtils.hasText(param.getComment())) {
+            throw new ServiceException("退回整改时必须填写整改意见");
+        }
+        if (!approved && param.getCorrectionDeadline() == null) {
+            throw new ServiceException("退回整改时必须设置整改期限");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (!approved && !param.getCorrectionDeadline().isAfter(now)) {
+            throw new ServiceException("整改期限必须晚于当前时间");
+        }
+        String comment = StringUtils.hasText(param.getComment()) ? param.getComment().trim() : null;
+        LambdaUpdateWrapper<DutyRecord> update = recordUpdate(entity)
+                .set(DutyRecord::getReviewStatus, approved ? REVIEW_APPROVED : REVIEW_RETURNED)
+                .set(DutyRecord::getReviewComment, comment)
+                .set(DutyRecord::getReviewerId, userId)
+                .set(DutyRecord::getReviewedAt, now)
+                .set(DutyRecord::getCorrectionDeadline, approved ? null : param.getCorrectionDeadline())
+                .set(DutyRecord::getRecordStatus, approved ? STATUS_COMPLETED : STATUS_PROCESSING)
+                .set(DutyRecord::getCompletedAt, approved ? now : null);
+        if (!approved && entity.getAssigneeId() == null) {
+            update.set(DutyRecord::getAssigneeId, entity.getOwnerId())
+                    .set(DutyRecord::getAssigneeName, entity.getOwnerName());
+        }
+        getBaseMapper().update(null, update);
+        String action = approved ? "复核通过" : "退回整改";
+        String remark = approved ? comment : comment + "；整改期限：" + param.getCorrectionDeadline();
+        addLog(entity.getRecordId(), action, remark);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void assign(DutyRecordAssignRequest param) {
+        DutyRecord entity = lockCurrentRecord(param.getRecordId());
+        assertProcessable(entity);
+        assertOpen(entity, "转派");
+        SysUser assignee = userMapper.selectById(param.getAssigneeId());
+        if (assignee == null || !Objects.equals(assignee.getOrgId(), requireCurrentOrgId())
+                || !Integer.valueOf(1).equals(assignee.getStatus())) {
+            throw new ServiceException("责任人必须是当前单位的有效用户");
+        }
+        entity.setAssigneeId(assignee.getUserId());
+        entity.setAssigneeName(assignee.getNickName());
+        this.updateById(entity);
+        addLog(entity.getRecordId(), "转派事项",
+                "转派给 " + assignee.getNickName()
+                        + (StringUtils.hasText(param.getRemark()) ? " · " + param.getRemark() : ""));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void focus(DutyRecordFocusRequest param) {
+        DutyRecord entity = lockCurrentRecord(param.getRecordId());
+        assertLeader();
+        if (STATUS_ARCHIVED.equals(entity.getRecordStatus())) {
+            throw new ServiceException("已归档事项不能调整关注标记");
+        }
+        entity.setFocusFlag(Boolean.TRUE.equals(param.getFocusFlag()));
+        this.updateById(entity);
+        addLog(entity.getRecordId(), entity.getFocusFlag() ? "标记重点关注" : "取消重点关注", null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void archive(Long id) {
+        DutyRecord entity = lockCurrentRecord(id);
+        assertLeader();
+        if (!STATUS_COMPLETED.equals(entity.getRecordStatus())) {
+            throw new ServiceException("只有已办结事项才能归档");
+        }
+        if (REVIEW_PENDING.equals(entity.getReviewStatus())) {
+            throw new ServiceException("事项尚未复核，不能归档");
+        }
+        if (REVIEW_RETURNED.equals(entity.getReviewStatus())) {
+            throw new ServiceException("退回整改事项不能归档");
+        }
+        entity.setRecordStatus(STATUS_ARCHIVED);
+        entity.setArchivedAt(LocalDateTime.now());
+        this.updateById(entity);
+        addLog(id, "归档事项", "事项归档，后续只读");
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyRecordVO createFromSource(DutyRecordSourceCommand command) {
+        assertLocalView();
+        Long userId = requireUserId();
+        List<String> roles = currentRoles(userId);
+        if (!roles.contains(ROLE_OPERATOR) && !roles.contains(ROLE_LEADER)
+                && roles.stream().noneMatch(ADMIN_ROLES::contains)) {
+            throw new AccessDeniedException("当前角色不能登记信息记录");
+        }
+        LocalDateTime happenTime = command.getHappenTime() == null ? LocalDateTime.now() : command.getHappenTime();
+        DutyRecord entity = new DutyRecord();
+        entity.setRecordTitle(command.getRecordTitle());
+        entity.setRecordType(command.getRecordType());
+        entity.setRecordContent(command.getRecordContent());
+        entity.setSource(command.getSource());
+        entity.setSourceNo(command.getSourceNo());
+        entity.setSourceSummary(command.getSourceSummary());
+        entity.setSourceRefId(command.getSourceRefId());
+        entity.setOwnerId(userId);
+        entity.setOwnerName(currentUserName(userId));
+        fillAssignee(entity, command.getAssigneeId());
+        entity.setOrgId(requireCurrentOrgId());
+        fillShift(entity, null, happenTime);
+        entity.setRecordStatus(STATUS_PENDING);
+        entity.setFocusFlag(Boolean.TRUE.equals(command.getFocusFlag()));
+        entity.setHappenTime(happenTime);
+        entity.setLocation(command.getLocation());
+        entity.setInvolvedUnit(command.getInvolvedUnit());
+        entity.setContactName(command.getContactName());
+        entity.setContactPhone(command.getContactPhone());
+        entity.setExtraFields(writeExtraFields(command.getExtraFields()));
+        entity.setCorrectionDeadline(command.getCorrectionDeadline());
+        entity.setRecordNo(nextRecordNo(entity.getOrgId(), happenTime));
+        this.save(entity);
+        addLog(entity.getRecordId(), "登记事项",
+                "来源：" + sourceName(command.getSource()) + " · 所属班次："
+                        + entity.getShiftName() + " · 已同步至信息记录");
+        return findById(entity.getRecordId());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyRecordAttachmentVO uploadAttachment(MultipartFile file) {
+        assertLocalView();
+        if (file == null || file.isEmpty()) {
+            throw new ServiceException("请选择要上传的附件");
+        }
+        String originalName = StringUtils.hasText(file.getOriginalFilename())
+                ? Paths.get(file.getOriginalFilename()).getFileName().toString() : "附件";
+        originalName = originalName.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
+        if (originalName.length() > 120) {
+            originalName = originalName.substring(originalName.length() - 120);
+        }
+        String suffix = "";
+        int dot = originalName.lastIndexOf('.');
+        if (dot >= 0) {
+            suffix = originalName.substring(dot);
+        }
+        String storedName = UUID.randomUUID().toString().replace("-", "") + suffix;
+        Path root = attachmentRoot();
+        try {
+            Files.createDirectories(root);
+            try (InputStream inputStream = file.getInputStream()) {
+                Files.copy(inputStream, root.resolve(storedName), StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            throw new ServiceException("附件保存失败");
+        }
+        DutyRecordAttachment attachment = new DutyRecordAttachment();
+        attachment.setFileName(originalName);
+        attachment.setStoredName(storedName);
+        attachment.setFileSize(file.getSize());
+        attachment.setContentType(file.getContentType());
+        attachment.setUploadedBy(requireUserId());
+        attachment.setCreateTime(LocalDateTime.now());
+        attachmentMapper.insert(attachment);
+        return toAttachmentVO(attachment);
+    }
+
+    @Override
+    public ResponseEntity<Resource> downloadAttachment(Long attachmentId) {
+        DutyRecordAttachment attachment = attachmentMapper.selectById(attachmentId);
+        if (attachment == null || attachment.getRecordId() == null) {
+            throw new ServiceException("附件不存在");
+        }
+        assertReadableRecord(getRequired(attachment.getRecordId()));
+        Path file = attachmentRoot().resolve(attachment.getStoredName()).normalize();
+        if (!file.startsWith(attachmentRoot()) || !Files.exists(file)) {
+            throw new ServiceException("附件文件不存在");
+        }
+        try {
+            InputStream inputStream = Files.newInputStream(file);
+            String encodedName = URLEncoder.encode(attachment.getFileName(), StandardCharsets.UTF_8)
+                    .replace("+", "%20");
+            MediaType mediaType = StringUtils.hasText(attachment.getContentType())
+                    ? MediaType.parseMediaType(attachment.getContentType()) : MediaType.APPLICATION_OCTET_STREAM;
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION,
+                            "attachment; filename*=UTF-8''" + encodedName)
+                    .contentType(mediaType)
+                    .body(new InputStreamResource(inputStream));
+        } catch (IOException e) {
+            throw new ServiceException("附件读取失败");
+        }
+    }
+
+    @Override
+    public List<UserOption> assigneeOptions() {
+        Long orgId = requireCurrentOrgId();
+        return userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                        .eq(SysUser::getOrgId, orgId)
+                        .eq(SysUser::getStatus, 1)
+                        .orderByAsc(SysUser::getUserId))
+                .stream().map(user -> {
+                    UserOption option = new UserOption();
+                    option.setUserId(user.getUserId());
+                    option.setNickName(user.getNickName());
+                    option.setOrgId(user.getOrgId());
+                    option.setDeptId(user.getDeptId());
+                    return option;
+                }).collect(Collectors.toList());
+    }
+
+    @Override
+    public Map<Long, DutyRecordVO> batchQueryAsMap(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return new HashMap<>();
+        }
+        LambdaQueryWrapper<DutyRecord> wrapper = buildQueryWrapper(new DutyRecordQueryRequest())
+                .in(DutyRecord::getRecordId, ids);
+        return this.list(wrapper).stream()
+                .collect(Collectors.toMap(DutyRecord::getRecordId,
+                        entity -> toVO(entity, false), (a, b) -> a));
+    }
+
+    /**
+     * 构建带机构范围与筛选条件的查询。
+     *
+     * @param param 查询参数
+     * @return 查询条件
+     */
+    private LambdaQueryWrapper<DutyRecord> buildQueryWrapper(DutyRecordQueryRequest param) {
+        Long userId = requireUserId();
+        LambdaQueryWrapper<DutyRecord> wrapper = visibleWrapper(userId, Boolean.TRUE.equals(param.getGroupView()));
+        if (Boolean.TRUE.equals(param.getTodo())) {
+            wrapper.eq(DutyRecord::getAssigneeId, userId)
+                    .in(DutyRecord::getRecordStatus, List.of(STATUS_PENDING, STATUS_PROCESSING));
+        } else if (Boolean.TRUE.equals(param.getMine())) {
+            wrapper.and(scope -> scope.eq(DutyRecord::getOwnerId, userId)
+                    .or().eq(DutyRecord::getAssigneeId, userId));
+        }
+        if (StringUtils.hasText(param.getKeyword())) {
+            String keyword = param.getKeyword().trim();
+            wrapper.and(scope -> scope.like(DutyRecord::getRecordNo, keyword)
+                    .or().like(DutyRecord::getRecordTitle, keyword)
+                    .or().like(DutyRecord::getRecordContent, keyword)
+                    .or().like(DutyRecord::getOwnerName, keyword)
+                    .or().like(DutyRecord::getAssigneeName, keyword));
+        }
+        wrapper.eq(StringUtils.hasText(param.getRecordType()), DutyRecord::getRecordType, param.getRecordType());
+        wrapper.eq(StringUtils.hasText(param.getSource()), DutyRecord::getSource, param.getSource());
+        wrapper.eq(StringUtils.hasText(param.getRecordStatus()), DutyRecord::getRecordStatus, param.getRecordStatus());
+        wrapper.eq(StringUtils.hasText(param.getReviewStatus()), DutyRecord::getReviewStatus, param.getReviewStatus());
+        if (Boolean.TRUE.equals(param.getOpenOnly())) {
+            wrapper.in(DutyRecord::getRecordStatus,
+                    List.of(STATUS_PENDING, STATUS_PROCESSING, STATUS_PENDING_REVIEW));
+        }
+        wrapper.eq(param.getShiftDate() != null, DutyRecord::getShiftDate, param.getShiftDate());
+        wrapper.eq(param.getFocusFlag() != null, DutyRecord::getFocusFlag, param.getFocusFlag());
+        wrapper.eq(param.getOwnerId() != null, DutyRecord::getOwnerId, param.getOwnerId());
+        wrapper.eq(param.getAssigneeId() != null, DutyRecord::getAssigneeId, param.getAssigneeId());
+        wrapper.orderByDesc(DutyRecord::getHappenTime).orderByDesc(DutyRecord::getRecordId);
+        return wrapper;
+    }
+
+    /**
+     * 构建当前用户可见范围的条件：机构范围 + 值班员本人/被指派。
+     *
+     * @param userId 当前用户
+     * @return 查询条件
+     */
+    private LambdaQueryWrapper<DutyRecord> visibleWrapper(Long userId) {
+        return visibleWrapper(userId, false);
+    }
+
+    /**
+     * 构建当前用户可见范围的条件：机构范围 + 值班员本人/被指派，组视图放宽到本班组记录。
+     *
+     * @param userId    当前用户
+     * @param groupView 是否查看本班组全部（只读视图，不改写权限判断）
+     * @return 查询条件
+     */
+    private LambdaQueryWrapper<DutyRecord> visibleWrapper(Long userId, boolean groupView) {
+        LambdaQueryWrapper<DutyRecord> wrapper = buildScopeWrapper(userId);
+        List<String> roles = currentRoles(userId);
+        boolean privileged = roles.contains(ROLE_LEADER) || roles.stream().anyMatch(ADMIN_ROLES::contains);
+        if (!roles.contains(ROLE_OPERATOR) || privileged) {
+            return wrapper;
+        }
+        if (!groupView) {
+            wrapper.and(scope -> scope.eq(DutyRecord::getOwnerId, userId)
+                    .or().eq(DutyRecord::getAssigneeId, userId));
+            return wrapper;
+        }
+        Set<Long> memberIds = groupMemberIds(userId);
+        if (memberIds.isEmpty()) {
+            wrapper.apply("1 = 0");
+            return wrapper;
+        }
+        wrapper.and(scope -> scope.in(DutyRecord::getOwnerId, memberIds)
+                .or().eq(DutyRecord::getAssigneeId, userId));
+        return wrapper;
+    }
+
+    /**
+     * 查询当前用户所在班组的全部成员ID，含本人。
+     *
+     * @param userId 当前用户
+     * @return 班组成员ID集合，未加入班组时为空
+     */
+    private Set<Long> groupMemberIds(Long userId) {
+        List<DutyGroupMember> mine = groupMemberMapper.selectList(new LambdaQueryWrapper<DutyGroupMember>()
+                .eq(DutyGroupMember::getUserId, userId));
+        if (mine.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<Long> groupIds = mine.stream().map(DutyGroupMember::getGroupId).collect(Collectors.toSet());
+        return groupMemberMapper.selectList(new LambdaQueryWrapper<DutyGroupMember>()
+                        .in(DutyGroupMember::getGroupId, groupIds))
+                .stream().map(DutyGroupMember::getUserId).collect(Collectors.toSet());
+    }
+
+    /**
+     * 构建仅含机构范围的条件。
+     *
+     * @param userId 当前用户
+     * @return 查询条件
+     */
+    private LambdaQueryWrapper<DutyRecord> buildScopeWrapper(Long userId) {
+        Long currentOrgId = requireCurrentOrgId();
+        Set<Long> orgIds = new LinkedHashSet<>();
+        orgIds.add(currentOrgId);
+        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
+            orgIds.addAll(orgScopeService.getOrgAndDescendantIds(currentOrgId));
+        }
+        return new LambdaQueryWrapper<DutyRecord>().in(DutyRecord::getOrgId, orgIds);
+    }
+
+    /**
+     * 获取记录或抛出业务异常。
+     *
+     * @param id 记录ID
+     * @return 记录
+     */
+    private DutyRecord getRequired(Long id) {
+        DutyRecord entity = this.getBaseMapper().selectById(id);
+        if (entity == null) {
+            throw new ServiceException("记录不存在或已被删除");
+        }
+        return entity;
+    }
+
+    /**
+     * 校验记录属于当前机构，含下级视图不允许直接操作下级记录。
+     *
+     * @param entity 记录
+     */
+    private void assertCurrentOrg(DutyRecord entity) {
+        if (!requireCurrentOrgId().equals(entity.getOrgId())) {
+            throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再操作");
+        }
+    }
+
+    private DutyRecord lockCurrentRecord(Long id) {
+        assertLocalView();
+        DutyRecord entity = getBaseMapper().selectOne(new LambdaQueryWrapper<DutyRecord>()
+                .eq(DutyRecord::getRecordId, id)
+                .eq(DutyRecord::getOrgId, requireCurrentOrgId())
+                .last("FOR UPDATE"));
+        if (entity == null) {
+            throw new ServiceException("事项不存在或不属于当前单位");
+        }
+        return entity;
+    }
+
+    private LambdaUpdateWrapper<DutyRecord> recordUpdate(DutyRecord entity) {
+        return new LambdaUpdateWrapper<DutyRecord>()
+                .eq(DutyRecord::getRecordId, entity.getRecordId())
+                .eq(DutyRecord::getOrgId, entity.getOrgId())
+                .set(DutyRecord::getUpdateBy, requireUserId())
+                .set(DutyRecord::getUpdateTime, LocalDateTime.now());
+    }
+
+    private void assertOpen(DutyRecord entity, String action) {
+        if (!STATUS_PENDING.equals(entity.getRecordStatus()) && !STATUS_PROCESSING.equals(entity.getRecordStatus())) {
+            throw new ServiceException("待复核、已办结或已归档事项不能" + action);
+        }
+    }
+
+    private void assertLocalView() {
+        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
+            throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再操作");
+        }
+    }
+
+    /**
+     * 校验记录可读：当前机构始终可读，含下级监管视图可读下级记录。
+     *
+     * @param entity 记录
+     */
+    private void assertReadableRecord(DutyRecord entity) {
+        boolean sameOrg = requireCurrentOrgId().equals(entity.getOrgId());
+        boolean includeChildren = SecurityUtils.getCurrentIncludeChildren().orElse(false);
+        boolean inScope = sameOrg || (includeChildren
+                && orgScopeService.getOrgAndDescendantIds(requireCurrentOrgId()).contains(entity.getOrgId()));
+        if (!inScope) {
+            throw new AccessDeniedException("无权访问其他机构的信息记录");
+        }
+        Long userId = requireUserId();
+        List<String> roles = currentRoles(userId);
+        boolean privileged = roles.contains(ROLE_LEADER) || roles.stream().anyMatch(ADMIN_ROLES::contains);
+        if (roles.contains(ROLE_OPERATOR) && !privileged
+                && !isOwnerOrAssignee(entity, userId)
+                && !groupMemberIds(userId).contains(entity.getOwnerId())) {
+            throw new AccessDeniedException("无权查看他人的信息记录");
+        }
+    }
+
+    /**
+     * 编辑、删除：仅当前机构，值班员只能写本人登记、被指派的记录；已转派后原记录人只读。
+     *
+     * @param entity 记录
+     */
+    private void assertWritableRecord(DutyRecord entity) {
+        assertCurrentOrg(entity);
+        Long userId = requireUserId();
+        List<String> roles = currentRoles(userId);
+        if (roles.stream().anyMatch(ADMIN_ROLES::contains)) {
+            return;
+        }
+        if (!roles.contains(ROLE_OPERATOR) || !canOperate(entity, userId)) {
+            throw new AccessDeniedException("当前角色或记录归属不允许执行该操作");
+        }
+    }
+
+    /**
+     * 处理、转派：值班员本人/被指派，或本级值班长；已转派后原记录人只读。
+     *
+     * @param entity 记录
+     */
+    private void assertProcessable(DutyRecord entity) {
+        assertCurrentOrg(entity);
+        Long userId = requireUserId();
+        List<String> roles = currentRoles(userId);
+        if (roles.contains(ROLE_LEADER) || roles.stream().anyMatch(ADMIN_ROLES::contains)) {
+            return;
+        }
+        if (!roles.contains(ROLE_OPERATOR) || !canOperate(entity, userId)) {
+            throw new AccessDeniedException("当前角色或记录归属不允许执行该操作");
+        }
+    }
+
+    /**
+     * 校验当前用户是值班长。
+     */
+    private void assertLeader() {
+        List<String> roles = currentRoles(requireUserId());
+        if (!roles.contains(ROLE_LEADER) && roles.stream().noneMatch(ADMIN_ROLES::contains)) {
+            throw new AccessDeniedException("仅值班长或管理员可以执行该操作");
+        }
+    }
+
+    private boolean isOwnerOrAssignee(DutyRecord entity, Long userId) {
+        return userId.equals(entity.getOwnerId()) || userId.equals(entity.getAssigneeId());
+    }
+
+    /**
+     * 值班员对记录是否可写：已转派给他人时仅责任人可写，未转派时记录人或责任人可写。
+     *
+     * @param entity 记录
+     * @param userId 当前用户
+     * @return 是否可写
+     */
+    private boolean canOperate(DutyRecord entity, Long userId) {
+        if (isTransferred(entity)) {
+            return userId.equals(entity.getAssigneeId());
+        }
+        return isOwnerOrAssignee(entity, userId);
+    }
+
+    /**
+     * 记录是否已转派给他人（责任人与记录人不一致）。
+     *
+     * @param entity 记录
+     * @return 是否已转派
+     */
+    private boolean isTransferred(DutyRecord entity) {
+        return entity.getAssigneeId() != null && !Objects.equals(entity.getAssigneeId(), entity.getOwnerId());
+    }
+
+    /**
+     * 填充责任人快照。
+     *
+     * @param entity     记录
+     * @param assigneeId 责任人ID
+     */
+    private void fillAssignee(DutyRecord entity, Long assigneeId) {
+        if (assigneeId == null) {
+            entity.setAssigneeId(null);
+            entity.setAssigneeName(null);
+            return;
+        }
+        SysUser assignee = userMapper.selectById(assigneeId);
+        if (assignee == null || !Objects.equals(assignee.getOrgId(), requireCurrentOrgId())
+                || !Integer.valueOf(1).equals(assignee.getStatus())) {
+            throw new ServiceException("责任人必须是当前单位的有效用户");
+        }
+        entity.setAssigneeId(assigneeId);
+        entity.setAssigneeName(assignee.getNickName());
+    }
+
+    /**
+     * 填充班次快照，优先使用显式班次，否则按发生时间匹配当前机构启用的班次。
+     *
+     * @param entity     记录
+     * @param shiftId    班次ID
+     * @param happenTime 发生时间
+     */
+    private void fillShift(DutyRecord entity, Long shiftId, LocalDateTime happenTime) {
+        DutyShift shift = null;
+        if (shiftId != null) {
+            DutyShift selected = shiftMapper.selectById(shiftId);
+            if (selected != null && Objects.equals(selected.getOrgId(), entity.getOrgId())) {
+                shift = selected;
+            }
+        }
+        if (shift == null) {
+            List<DutyShift> shifts = shiftMapper.selectList(new LambdaQueryWrapper<DutyShift>()
+                    .eq(DutyShift::getOrgId, entity.getOrgId())
+                    .eq(DutyShift::getStatus, 1)
+                    .orderByAsc(DutyShift::getSortOrder));
+            LocalTime time = happenTime.toLocalTime();
+            shift = shifts.stream().filter(item -> covers(item, time)).findFirst().orElse(null);
+        }
+        entity.setShiftId(shift == null ? null : shift.getShiftId());
+        entity.setShiftName(shift == null ? "未匹配班次" : shift.getShiftName());
+        entity.setShiftDate(happenTime.toLocalDate());
+    }
+
+    private boolean covers(DutyShift shift, LocalTime time) {
+        if (shift.getStartTime() == null || shift.getEndTime() == null) {
+            return false;
+        }
+        if (Integer.valueOf(1).equals(shift.getCrossDay())) {
+            return !time.isBefore(shift.getStartTime()) || time.isBefore(shift.getEndTime());
+        }
+        return !time.isBefore(shift.getStartTime()) && time.isBefore(shift.getEndTime());
+    }
+
+    /**
+     * 生成按机构、按日递增的事项编号。
+     *
+     * @param orgId      机构ID
+     * @param happenTime 发生时间
+     * @return 事项编号
+     */
+    private String nextRecordNo(Long orgId, LocalDateTime happenTime) {
+        String prefix = "XX-" + happenTime.format(DateTimeFormatter.BASIC_ISO_DATE) + "-";
+        String latest = this.getBaseMapper().selectMaxRecordNo(orgId, prefix);
+        int next = 1;
+        if (StringUtils.hasText(latest)) {
+            String suffix = latest.substring(latest.lastIndexOf('-') + 1);
+            try {
+                next = Integer.parseInt(suffix) + 1;
+            } catch (NumberFormatException ignored) {
+                next = 1;
+            }
+        }
+        return prefix + String.format("%03d", next);
+    }
+
+    private void syncAttachments(Long recordId, List<Long> attachmentIds) {
+        List<DutyRecordAttachment> existing = attachmentMapper.selectList(
+                new LambdaQueryWrapper<DutyRecordAttachment>().eq(DutyRecordAttachment::getRecordId, recordId));
+        Set<Long> wanted = attachmentIds == null ? Collections.emptySet() : new HashSet<>(attachmentIds);
+        for (DutyRecordAttachment attachment : existing) {
+            if (!wanted.contains(attachment.getAttachmentId())) {
+                deleteAttachmentFile(attachment);
+                attachmentMapper.deleteById(attachment.getAttachmentId());
+            }
+        }
+        if (wanted.isEmpty()) {
+            return;
+        }
+        Long userId = requireUserId();
+        List<DutyRecordAttachment> uploads = attachmentMapper.selectBatchIds(wanted);
+        for (DutyRecordAttachment upload : uploads) {
+            if (upload.getRecordId() == null && Objects.equals(upload.getUploadedBy(), userId)) {
+                upload.setRecordId(recordId);
+                attachmentMapper.updateById(upload);
+            }
+        }
+    }
+
+    private void removeAttachments(Long recordId, boolean deleteFiles) {
+        List<DutyRecordAttachment> attachments = attachmentMapper.selectList(
+                new LambdaQueryWrapper<DutyRecordAttachment>().eq(DutyRecordAttachment::getRecordId, recordId));
+        for (DutyRecordAttachment attachment : attachments) {
+            if (deleteFiles) {
+                deleteAttachmentFile(attachment);
+            }
+            attachmentMapper.deleteById(attachment.getAttachmentId());
+        }
+    }
+
+    private void deleteAttachmentFile(DutyRecordAttachment attachment) {
+        try {
+            Path file = attachmentRoot().resolve(attachment.getStoredName()).normalize();
+            if (file.startsWith(attachmentRoot())) {
+                Files.deleteIfExists(file);
+            }
+        } catch (IOException ignored) {
+            // 文件清理失败不阻断业务数据删除
+        }
+    }
+
+    private Path attachmentRoot() {
+        return Paths.get(uploadDir, "duty-record").toAbsolutePath().normalize();
+    }
+
+    private void addLog(Long recordId, String action, String remark) {
+        DutyRecordLog log = new DutyRecordLog();
+        log.setRecordId(recordId);
+        log.setAction(action);
+        Long userId = requireUserId();
+        log.setOperatorId(userId);
+        log.setOperatorName(currentUserName(userId));
+        log.setRemark(abbreviate(remark, 500));
+        log.setCreateTime(LocalDateTime.now());
+        recordLogMapper.insert(log);
+    }
+
+    private String writeExtraFields(Map<String, String> extraFields) {
+        if (extraFields == null || extraFields.isEmpty()) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(extraFields);
+        } catch (Exception e) {
+            throw new ServiceException("扩展字段格式不正确");
+        }
+    }
+
+    private Map<String, String> readExtraFields(String json) {
+        if (!StringUtils.hasText(json)) {
+            return Collections.emptyMap();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<Map<String, String>>() {
+            });
+        } catch (Exception e) {
+            return Collections.emptyMap();
+        }
+    }
+
+    private String abbreviate(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= maxLength ? value : value.substring(0, maxLength);
+    }
+
+    private String sourceName(String source) {
+        if ("VOICE".equals(source)) {
+            return "语音来电";
+        }
+        if ("CUSTOMER".equals(source)) {
+            return "客服工单";
+        }
+        if ("PATROL".equals(source)) {
+            return "巡查发现";
+        }
+        if ("SYSTEM".equals(source)) {
+            return "系统推送";
+        }
+        return "手工登记";
+    }
+
+    private List<String> currentRoles(Long userId) {
+        return userRoleMapper.selectRoleCodesByUserId(userId);
+    }
+
+    private String currentUserName(Long userId) {
+        SysUser user = userMapper.selectById(userId);
+        return user == null ? null : user.getNickName();
+    }
+
+    private Long requireUserId() {
+        return SecurityUtils.getCurrentUserId().orElseThrow(() -> new AccessDeniedException("登录已失效"));
+    }
+
+    private Long requireCurrentOrgId() {
+        return SecurityUtils.getCurrentOrgId().orElseThrow(() -> new AccessDeniedException("当前机构信息缺失"));
+    }
+
+    private long countByWrapper(LambdaQueryWrapper<DutyRecord> wrapper) {
+        return super.count(wrapper);
+    }
+
+    private DutyRecordVO toVO(DutyRecord entity, boolean detail) {
+        DutyRecordVO vo = new DutyRecordVO();
+        BeanUtil.copyProperties(entity, vo, CopyOptions.create().setIgnoreProperties("extraFields"));
+        vo.setExtraFields(readExtraFields(entity.getExtraFields()));
+        if (detail) {
+            vo.setAttachments(attachmentMapper.selectList(new LambdaQueryWrapper<DutyRecordAttachment>()
+                            .eq(DutyRecordAttachment::getRecordId, entity.getRecordId())
+                            .orderByAsc(DutyRecordAttachment::getAttachmentId))
+                    .stream().map(this::toAttachmentVO).collect(Collectors.toList()));
+            vo.setTimeline(recordLogMapper.selectList(new LambdaQueryWrapper<DutyRecordLog>()
+                            .eq(DutyRecordLog::getRecordId, entity.getRecordId())
+                            .orderByAsc(DutyRecordLog::getLogId))
+                    .stream().map(this::toLogVO).collect(Collectors.toList()));
+        }
+        return vo;
+    }
+
+    private DutyRecordAttachmentVO toAttachmentVO(DutyRecordAttachment attachment) {
+        DutyRecordAttachmentVO vo = new DutyRecordAttachmentVO();
+        vo.setAttachmentId(attachment.getAttachmentId());
+        vo.setFileName(attachment.getFileName());
+        vo.setFileSize(attachment.getFileSize());
+        vo.setContentType(attachment.getContentType());
+        return vo;
+    }
+
+    private DutyRecordLogVO toLogVO(DutyRecordLog log) {
+        DutyRecordLogVO vo = new DutyRecordLogVO();
+        vo.setLogId(log.getLogId());
+        vo.setAction(log.getAction());
+        vo.setOperatorName(log.getOperatorName());
+        vo.setRemark(log.getRemark());
+        vo.setCreateTime(log.getCreateTime());
+        return vo;
+    }
+
+    private IPage<DutyRecordVO> convertPage(IPage<DutyRecord> page) {
+        List<DutyRecordVO> voList = page.getRecords().stream()
+                .map(entity -> toVO(entity, false)).collect(Collectors.toList());
+        IPage<DutyRecordVO> voPage = new Page<>(page.getCurrent(), page.getSize(), page.getTotal());
+        voPage.setRecords(voList);
+        return voPage;
+    }
+}

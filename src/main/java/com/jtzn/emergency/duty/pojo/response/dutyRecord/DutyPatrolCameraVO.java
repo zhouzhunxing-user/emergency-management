@@ -1,0 +1,11 @@
+package com.jtzn.emergency.duty.pojo.response.dutyRecord;
+
+import com.fasterxml.jackson.annotation.JsonFormat;
+import java.time.LocalDateTime;
+
+/** 视频巡查点位目录；演示连接状态不表示实设备在线。 */
+public record DutyPatrolCameraVO(Long cameraId, Long orgId, String cameraCode, String cameraName,
+                                  String pointName, String videoSource, String playbackPath, String connectionStatus,
+                                  @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss") LocalDateTime createTime,
+                                  @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss") LocalDateTime updateTime) {
+}

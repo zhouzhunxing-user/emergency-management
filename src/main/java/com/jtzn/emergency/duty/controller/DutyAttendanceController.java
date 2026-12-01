@@ -1,0 +1,91 @@
+package com.jtzn.emergency.duty.controller;
+
+import com.jtzn.emergency.common.ApiResult;
+import com.jtzn.emergency.duty.entity.DutyAttendanceSyncLog;
+import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendanceHandleRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendancePushRequest;
+import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendancePushResultVO;
+import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceSummaryVO;
+import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceVO;
+import com.jtzn.emergency.duty.service.DutyAttendanceService;
+import jakarta.annotation.Resource;
+import jakarta.validation.Valid;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.util.StringUtils;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.LocalDate;
+import java.util.List;
+
+/**
+ * 考勤管理接口，以及供外部考勤系统推送数据的标准接口。
+ */
+@RestController
+public class DutyAttendanceController {
+
+    @Resource
+    private DutyAttendanceService attendanceService;
+
+    @Value("${emergency.attendance.push-token:}")
+    private String pushToken;
+
+    @GetMapping("/emgDutyAttendance/daily")
+    @PreAuthorize("hasAuthority('emg:duty:attendance:list')")
+    public ApiResult<DutyAttendanceSummaryVO> daily(@RequestParam String date) {
+        return ApiResult.ok(attendanceService.daily(LocalDate.parse(date)));
+    }
+
+    /** 仅在启用演示的环境生成本级已发布排班的测试数据。 */
+    @PostMapping("/emgDutyAttendance/demo/generate")
+    @PreAuthorize("hasAuthority('emg:duty:attendance:handle')")
+    public ApiResult<Integer> generateDemo(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        return ApiResult.ok(attendanceService.generateDemo(date));
+    }
+
+    @GetMapping("/emgDutyAttendance/list")
+    @PreAuthorize("hasAuthority('emg:duty:attendance:list')")
+    public ApiResult<List<DutyAttendanceVO>> list(@RequestParam String month,
+                                                  @RequestParam(required = false) Long userId,
+                                                  @RequestParam(required = false) String status) {
+        return ApiResult.ok(attendanceService.list(month, userId, status));
+    }
+
+    @GetMapping("/emgDutyAttendance/exceptions")
+    @PreAuthorize("hasAuthority('emg:duty:attendance:list')")
+    public ApiResult<List<DutyAttendanceVO>> exceptions(@RequestParam String month) {
+        return ApiResult.ok(attendanceService.exceptions(month));
+    }
+
+    @PostMapping("/emgDutyAttendance/{id}/handle")
+    @PreAuthorize("hasAuthority('emg:duty:attendance:handle')")
+    public ApiResult<Void> handle(@PathVariable Long id,
+                                  @RequestBody @Valid AttendanceHandleRequest request) {
+        attendanceService.handle(id, request);
+        return ApiResult.ok();
+    }
+
+    @GetMapping("/emgDutyAttendance/sync-logs")
+    @PreAuthorize("hasAuthority('emg:duty:attendance:sync-log')")
+    public ApiResult<List<DutyAttendanceSyncLog>> syncLogs() {
+        return ApiResult.ok(attendanceService.syncLogs());
+    }
+
+    @PostMapping("/open/attendance/push")
+    public ApiResult<AttendancePushResultVO> push(
+            @RequestHeader(value = "X-Attendance-Token", required = false) String token,
+            @RequestBody @Valid AttendancePushRequest request) {
+        if (!StringUtils.hasText(pushToken) || !pushToken.equals(token)) {
+            throw new AccessDeniedException("考勤推送令牌不正确");
+        }
+        return ApiResult.ok(attendanceService.ingest(request));
+    }
+}

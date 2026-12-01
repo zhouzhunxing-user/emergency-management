@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.jtzn.emergency.duty.mapper.DutyCallMapper">
+    <select id="selectVoiceStats" resultType="com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyVoiceStatsVO">
+        SELECT
+        <choose>
+            <when test="granularity == 'YEAR'">DATE_FORMAT(call_time, '%Y-01-01')</when>
+            <when test="granularity == 'MONTH'">DATE_FORMAT(call_time, '%Y-%m-01')</when>
+            <otherwise>DATE_FORMAT(call_time, '%Y-%m-%d')</otherwise>
+        </choose> AS periodStart,
+        <if test="byNumber">NULLIF(TRIM(contact_number), '') AS contactNumber,</if>
+        COUNT(*) AS callCount,
+        COUNT(CASE WHEN call_status = 'WAITING' THEN 1 END) AS waitingCount,
+        COUNT(CASE WHEN call_status = 'REGISTERED' THEN 1 END) AS registeredCount,
+        COUNT(CASE WHEN intake_mode = 'MANUAL' THEN 1 END) AS manualCount,
+        COUNT(CASE WHEN intake_mode = 'DEMO' THEN 1 END) AS demoCount
+        FROM emg_duty_call
+        WHERE deleted = 0 AND channel = 'VOICE'
+          AND org_id IN <foreach collection="orgIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+          AND call_time &gt;= #{from} AND call_time &lt; #{to}
+        <if test="number != null">AND TRIM(contact_number) = #{number}</if>
+        GROUP BY 1<if test="byNumber">, 2</if>
+        ORDER BY periodStart DESC<if test="byNumber">, callCount DESC, contactNumber ASC</if>
+    </select>
+</mapper>

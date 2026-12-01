@@ -1,0 +1,153 @@
+package com.jtzn.emergency.duty.controller;
+
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.jtzn.emergency.common.ApiResult;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverAssignRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverConfirmRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverDecisionRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverItemAddRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverQueryRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverSubmitRequest;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverAttachmentVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverTrackVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverVO;
+import com.jtzn.emergency.duty.service.DutyHandoverService;
+import com.jtzn.emergency.system.pojo.response.UserOption;
+import jakarta.annotation.Resource;
+import jakarta.validation.Valid;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.util.List;
+
+/**
+ * 交接班接口。
+ */
+@RestController
+@RequestMapping("/emgDutyHandover")
+public class DutyHandoverController {
+
+    @Resource
+    private DutyHandoverService handoverService;
+
+    @PostMapping("/page")
+    @PreAuthorize("hasAuthority('emg:duty:handover:list')")
+    public ApiResult<IPage<DutyHandoverVO>> page(@RequestBody DutyHandoverQueryRequest request) {
+        return ApiResult.ok(handoverService.page(request));
+    }
+
+    /**
+     * 已签字交接单的事项跟踪。
+     *
+     * @param status  open/closed，空为全部
+     * @param keyword 事项编号或标题
+     * @param page    页码
+     * @param size    每页大小
+     * @return 分页结果
+     */
+    @GetMapping("/tracking")
+    @PreAuthorize("hasAuthority('emg:duty:handover:list')")
+    public ApiResult<IPage<DutyHandoverTrackVO>> tracking(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        return ApiResult.ok(handoverService.tracking(status, keyword, page, size));
+    }
+
+    @GetMapping("/{id}")
+    @PreAuthorize("hasAuthority('emg:duty:handover:list')")
+    public ApiResult<DutyHandoverVO> detail(@PathVariable Long id) {
+        return ApiResult.ok(handoverService.detail(id));
+    }
+
+    @PostMapping("/draft")
+    @PreAuthorize("hasAuthority('emg:duty:handover:create')")
+    public ApiResult<DutyHandoverVO> createDraft() {
+        return ApiResult.ok(handoverService.createDraft());
+    }
+
+    @PostMapping("/{id}/items")
+    @PreAuthorize("hasAuthority('emg:duty:handover:create')")
+    public ApiResult<DutyHandoverVO> addItem(@PathVariable Long id,
+                                             @RequestBody @Valid DutyHandoverItemAddRequest request) {
+        return ApiResult.ok(handoverService.addItem(id, request));
+    }
+
+    @PostMapping("/{id}/resync")
+    @PreAuthorize("hasAuthority('emg:duty:handover:create')")
+    public ApiResult<DutyHandoverVO> resync(@PathVariable Long id) {
+        return ApiResult.ok(handoverService.resync(id));
+    }
+
+    @PostMapping("/{id}/submit")
+    @PreAuthorize("hasAuthority('emg:duty:handover:create')")
+    public ApiResult<DutyHandoverVO> submit(@PathVariable Long id,
+                                            @RequestBody @Valid DutyHandoverSubmitRequest request) {
+        return ApiResult.ok(handoverService.submit(id, request));
+    }
+
+    @PostMapping("/{id}/approve")
+    @PreAuthorize("hasAuthority('emg:duty:handover:review')")
+    public ApiResult<DutyHandoverVO> approve(@PathVariable Long id,
+                                            @RequestBody @Valid DutyHandoverDecisionRequest request) {
+        return ApiResult.ok(handoverService.approve(id, request.getOpinion()));
+    }
+
+    @PostMapping("/{id}/return")
+    @PreAuthorize("hasAnyAuthority('emg:duty:handover:review', 'emg:duty:handover:sign')")
+    public ApiResult<DutyHandoverVO> returnForCorrection(@PathVariable Long id,
+                                                        @RequestBody @Valid DutyHandoverDecisionRequest request) {
+        return ApiResult.ok(handoverService.returnForCorrection(id, request.getOpinion()));
+    }
+
+    @PostMapping("/{id}/confirm")
+    @PreAuthorize("hasAuthority('emg:duty:handover:sign')")
+    public ApiResult<DutyHandoverVO> confirm(@PathVariable Long id,
+                                             @RequestBody @Valid DutyHandoverConfirmRequest request) {
+        return ApiResult.ok(handoverService.confirm(id, request));
+    }
+
+    @PostMapping("/{id}/items/{itemId}/assign")
+    @PreAuthorize("hasAuthority('emg:duty:handover:assign')")
+    public ApiResult<DutyHandoverVO> assignItem(@PathVariable Long id,
+                                                @PathVariable Long itemId,
+                                                @RequestBody @Valid DutyHandoverAssignRequest request) {
+        return ApiResult.ok(handoverService.assignItem(id, itemId, request));
+    }
+
+    @PostMapping("/{id}/attachment")
+    @PreAuthorize("hasAuthority('emg:duty:handover:create')")
+    public ApiResult<DutyHandoverAttachmentVO> uploadAttachment(@PathVariable Long id,
+                                                                @RequestParam("file") MultipartFile file) {
+        return ApiResult.ok(handoverService.uploadAttachment(id, file));
+    }
+
+    @GetMapping("/attachment/{attachmentId}/download")
+    @PreAuthorize("hasAuthority('emg:duty:handover:list')")
+    public ResponseEntity<org.springframework.core.io.Resource> downloadAttachment(@PathVariable Long attachmentId) {
+        return handoverService.downloadAttachment(attachmentId);
+    }
+
+    @DeleteMapping("/{id}")
+    @PreAuthorize("hasAuthority('emg:duty:handover:delete')")
+    public ApiResult<Void> deleteDraft(@PathVariable Long id) {
+        handoverService.deleteDraft(id);
+        return ApiResult.ok();
+    }
+
+    @GetMapping("/leader-candidates")
+    @PreAuthorize("hasAuthority('emg:duty:handover:list')")
+    public ApiResult<List<UserOption>> leaderCandidates() {
+        return ApiResult.ok(handoverService.leaderCandidates());
+    }
+}
