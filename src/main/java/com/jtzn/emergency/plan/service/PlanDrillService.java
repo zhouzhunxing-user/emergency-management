@@ -1,0 +1,128 @@
+package com.jtzn.emergency.plan.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.plan.entity.PlanDoc;
+import com.jtzn.emergency.plan.entity.PlanDrill;
+import com.jtzn.emergency.plan.mapper.PlanDocMapper;
+import com.jtzn.emergency.plan.mapper.PlanDrillMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
+
+/**
+ * 预案演练与培训：计划、完成登记与提醒数据。
+ */
+@Service
+@RequiredArgsConstructor
+public class PlanDrillService {
+
+    private final PlanDrillMapper drillMapper;
+    private final PlanDocMapper planDocMapper;
+    private final PlanSupport support;
+
+    public List<PlanDrill> list(String status, Long planId) {
+        List<PlanDrill> list = drillMapper.selectList(new LambdaQueryWrapper<PlanDrill>()
+                .in(PlanDrill::getOrgId, support.readableOrgIds())
+                .eq(StringUtils.hasText(status), PlanDrill::getStatus, status)
+                .eq(planId != null, PlanDrill::getPlanId, planId)
+                .orderByAsc(PlanDrill::getPlannedDate)
+                .orderByDesc(PlanDrill::getDrillId));
+        Map<Long, String> plans = planDocMapper.selectList(new LambdaQueryWrapper<PlanDoc>()
+                        .in(PlanDoc::getOrgId, support.readableOrgIds())).stream()
+                .collect(Collectors.toMap(PlanDoc::getPlanId, PlanDoc::getPlanName, (a, b) -> a));
+        return list.stream().peek(item -> {
+            item.setPlanName(item.getPlanId() == null ? null : plans.get(item.getPlanId()));
+            item.setOrgName(support.orgName(item.getOrgId()));
+        }).toList();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Long save(PlanDrill request) {
+        support.assertLocalWrite();
+        if (!StringUtils.hasText(request.getDrillName())) {
+            throw new ServiceException("演练名称不能为空");
+        }
+        if (request.getPlannedDate() == null) {
+            throw new ServiceException("请填写计划日期");
+        }
+        if (request.getPlanId() != null) {
+            PlanDoc plan = planDocMapper.selectById(request.getPlanId());
+            if (plan == null || !Objects.equals(support.currentOrgId(), plan.getOrgId())) {
+                throw new ServiceException("关联预案不存在或不属于本机构");
+            }
+        }
+        request.setDrillType(StringUtils.hasText(request.getDrillType()) ? request.getDrillType() : "DRILL");
+        request.setStatus(StringUtils.hasText(request.getStatus()) ? request.getStatus() : "PLANNED");
+        if (request.getDrillId() == null) {
+            request.setOrgId(support.currentOrgId());
+            drillMapper.insert(request);
+            return request.getDrillId();
+        }
+        PlanDrill entity = drillMapper.selectById(request.getDrillId());
+        if (entity == null || !Objects.equals(support.currentOrgId(), entity.getOrgId())) {
+            throw new ServiceException("只能维护本机构的演练计划");
+        }
+        request.setOrgId(entity.getOrgId());
+        drillMapper.updateById(request);
+        return entity.getDrillId();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void finish(Long id, LocalDate actualDate, String result, String issues) {
+        support.assertLocalWrite();
+        PlanDrill drill = requireLocal(id);
+        if (!"PLANNED".equals(drill.getStatus())) {
+            throw new ServiceException("该演练计划已处理");
+        }
+        drill.setStatus("DONE");
+        drill.setActualDate(actualDate == null ? LocalDate.now() : actualDate);
+        drill.setResult(result);
+        drill.setIssues(issues);
+        drillMapper.updateById(drill);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void cancel(Long id) {
+        support.assertLocalWrite();
+        PlanDrill drill = requireLocal(id);
+        if (!"PLANNED".equals(drill.getStatus())) {
+            throw new ServiceException("该演练计划已处理");
+        }
+        drill.setStatus("CANCELED");
+        drillMapper.updateById(drill);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long id) {
+        support.assertLocalWrite();
+        requireLocal(id);
+        drillMapper.deleteById(id);
+    }
+
+    /**
+     * 计划日期在指定范围内的待办演练，供调度提醒。
+     */
+    public List<PlanDrill> upcoming(Long orgId, LocalDate from, LocalDate to) {
+        return drillMapper.selectList(new LambdaQueryWrapper<PlanDrill>()
+                .eq(PlanDrill::getOrgId, orgId)
+                .eq(PlanDrill::getStatus, "PLANNED")
+                .ge(PlanDrill::getPlannedDate, from)
+                .le(PlanDrill::getPlannedDate, to));
+    }
+
+    private PlanDrill requireLocal(Long id) {
+        PlanDrill drill = drillMapper.selectById(id);
+        if (drill == null || !Objects.equals(support.currentOrgId(), drill.getOrgId())) {
+            throw new ServiceException("演练计划不存在或无权操作");
+        }
+        return drill;
+    }
+}

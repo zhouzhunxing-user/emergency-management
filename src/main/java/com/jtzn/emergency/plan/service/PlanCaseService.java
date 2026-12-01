@@ -1,0 +1,108 @@
+package com.jtzn.emergency.plan.service;
+
+import cn.hutool.core.text.csv.CsvUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.plan.entity.PlanCase;
+import com.jtzn.emergency.plan.mapper.PlanCaseMapper;
+import com.jtzn.emergency.plan.pojo.PlanCaseStep;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.io.StringWriter;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * 历史案例库：维护与导出，供预案比对使用。
+ */
+@Service
+@RequiredArgsConstructor
+public class PlanCaseService {
+
+    private final PlanCaseMapper caseMapper;
+    private final PlanSupport support;
+
+    public List<PlanCase> list(String keyword, String eventType) {
+        String key = keyword == null ? "" : keyword.strip();
+        return caseMapper.selectList(new LambdaQueryWrapper<PlanCase>()
+                        .in(PlanCase::getOrgId, support.readableOrgIds())
+                        .eq(StringUtils.hasText(eventType), PlanCase::getEventType, eventType)
+                        .orderByDesc(PlanCase::getCaseDate)
+                        .orderByDesc(PlanCase::getCaseId)).stream()
+                .filter(item -> key.isEmpty() || contains(item.getTitle(), key) || contains(item.getLocation(), key)
+                        || contains(item.getKeywords(), key))
+                .peek(item -> item.setOrgName(support.orgName(item.getOrgId())))
+                .toList();
+    }
+
+    public PlanCase detail(Long id) {
+        PlanCase planCase = caseMapper.selectById(id);
+        if (planCase == null || !support.readableOrgIds().contains(planCase.getOrgId())) {
+            throw new ServiceException("案例不存在或无权查看");
+        }
+        planCase.setSteps(support.parseList(planCase.getStepsJson(), PlanCaseStep.class));
+        planCase.setOrgName(support.orgName(planCase.getOrgId()));
+        return planCase;
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Long save(PlanCase request) {
+        support.assertLocalWrite();
+        if (!StringUtils.hasText(request.getTitle())) {
+            throw new ServiceException("案例标题不能为空");
+        }
+        if (!StringUtils.hasText(request.getEventType())) {
+            throw new ServiceException("请选择事件类别");
+        }
+        request.setStepsJson(support.toJson(request.getSteps()));
+        if (request.getCaseId() == null) {
+            request.setOrgId(support.currentOrgId());
+            caseMapper.insert(request);
+            return request.getCaseId();
+        }
+        PlanCase entity = caseMapper.selectById(request.getCaseId());
+        if (entity == null || !Objects.equals(support.currentOrgId(), entity.getOrgId())) {
+            throw new ServiceException("只能维护本机构的案例");
+        }
+        request.setOrgId(entity.getOrgId());
+        caseMapper.updateById(request);
+        return entity.getCaseId();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long id) {
+        support.assertLocalWrite();
+        PlanCase entity = caseMapper.selectById(id);
+        if (entity == null || !Objects.equals(support.currentOrgId(), entity.getOrgId())) {
+            throw new ServiceException("只能删除本机构的案例");
+        }
+        caseMapper.deleteById(id);
+    }
+
+    public String exportCsv() {
+        List<PlanCase> list = list(null, null);
+        StringWriter output = new StringWriter();
+        try (var csv = CsvUtil.getWriter(output)) {
+            csv.writeLine("所属单位", "案例标题", "事件类别", "级别", "发生日期", "地点", "处置时长",
+                    "使用资源", "复盘结论");
+            for (PlanCase item : list) {
+                csv.writeLine(safe(item.getOrgName()), safe(item.getTitle()), safe(item.getEventType()),
+                        safe(item.getLevel()), item.getCaseDate() == null ? "" : item.getCaseDate().toString(),
+                        safe(item.getLocation()), safe(item.getDuration()), safe(item.getResources()),
+                        safe(item.getEvaluation()));
+            }
+        }
+        return output.toString();
+    }
+
+    private boolean contains(String source, String key) {
+        return source != null && source.contains(key);
+    }
+
+    private String safe(Object value) {
+        return value == null ? "" : String.valueOf(value);
+    }
+}

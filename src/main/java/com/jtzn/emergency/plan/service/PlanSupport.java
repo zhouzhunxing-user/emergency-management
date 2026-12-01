@@ -1,0 +1,243 @@
+package com.jtzn.emergency.plan.service;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jtzn.emergency.duty.service.DutyNoticeService;
+import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import com.jtzn.emergency.resource.service.ResourceSupport;
+import com.jtzn.emergency.resource.service.TemplateService;
+import com.jtzn.emergency.system.entity.SysOrg;
+import com.jtzn.emergency.system.mapper.SysOrgMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 应急预案模块的机构范围、操作人、JSON 与通知支撑。
+ */
+@Component
+@RequiredArgsConstructor
+public class PlanSupport {
+
+    private final ResourceSupport support;
+    private final ObjectMapper objectMapper;
+    private final DutyNoticeService noticeService;
+    private final TemplateService templateService;
+    private final SysOrgMapper orgMapper;
+
+    public Long currentOrgId() {
+        return support.currentOrgId();
+    }
+
+    public Set<Long> readableOrgIds() {
+        return support.readableOrgIds();
+    }
+
+    public boolean includeChildren() {
+        return support.includeChildren();
+    }
+
+    public void assertLocalWrite() {
+        support.assertLocalWrite();
+    }
+
+    public Long userId() {
+        return support.userId();
+    }
+
+    public String userName() {
+        return support.userName();
+    }
+
+    public String orgName(Long orgId) {
+        return support.orgName(orgId);
+    }
+
+    public boolean hasPermission(String permission) {
+        return support.hasPermission(permission);
+    }
+
+    /**
+     * 参考文件可见范围：本机构及上级机构（上级下发的预案与制度对本级可见）。
+     */
+    public Set<Long> visibleRefOrgIds() {
+        Long orgId = currentOrgId();
+        Set<Long> ids = new java.util.LinkedHashSet<>();
+        ids.add(orgId);
+        SysOrg org = orgMapper.selectById(orgId);
+        if (org != null && StringUtils.hasText(org.getOrgPath())) {
+            for (String part : org.getOrgPath().split("/")) {
+                if (!StringUtils.hasText(part)) {
+                    continue;
+                }
+                try {
+                    ids.add(Long.parseLong(part));
+                } catch (NumberFormatException ignored) {
+                    // 路径异常时忽略，仍保留本机构
+                }
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * 序列化为 JSON，空值返回 null。
+     */
+    public String toJson(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (Exception ex) {
+            throw new IllegalStateException("预案内容序列化失败", ex);
+        }
+    }
+
+    /**
+     * 反序列化列表，空值返回空列表。
+     */
+    public <T> List<T> parseList(String json, Class<T> clazz) {
+        if (!StringUtils.hasText(json)) {
+            return new ArrayList<>();
+        }
+        try {
+            return objectMapper.readValue(json, objectMapper.getTypeFactory()
+                    .constructCollectionType(List.class, clazz));
+        } catch (Exception ex) {
+            throw new IllegalStateException("预案内容解析失败", ex);
+        }
+    }
+
+    /**
+     * 反序列化 Map 列表，空值返回空列表。
+     */
+    public List<Map<String, Object>> parseMapList(String json) {
+        if (!StringUtils.hasText(json)) {
+            return new ArrayList<>();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<List<Map<String, Object>>>() {
+            });
+        } catch (Exception ex) {
+            throw new IllegalStateException("预案内容解析失败", ex);
+        }
+    }
+
+    /**
+     * 按权限定位接收人并投递站内通知。
+     *
+     * @param orgId      机构ID
+     * @param scene      场景编码
+     * @param permission 接收人权限码
+     * @param bizType    业务类型
+     * @param bizId      业务ID
+     * @param bizPath    前端跳转路径
+     * @param dedupKey   去重键
+     * @param vars       模板变量
+     */
+    public void notifyByPermission(Long orgId, String scene, String permission, String bizType, Long bizId,
+                                   String bizPath, String dedupKey, Map<String, String> vars) {
+        List<Long> receivers = noticeService.receiversByPermission(orgId, permission);
+        if (receivers == null || receivers.isEmpty()) {
+            return;
+        }
+        String title = templateService.title(orgId, scene, vars);
+        if (!StringUtils.hasText(title)) {
+            return;
+        }
+        noticeService.push(DutyNoticeMessage.builder()
+                .sceneCode(scene)
+                .orgId(orgId)
+                .bizType(bizType)
+                .bizId(bizId)
+                .bizPath(bizPath)
+                .title(title)
+                .content(templateService.content(orgId, scene, vars))
+                .dedupKey(dedupKey)
+                .receiverIds(receivers)
+                .build());
+    }
+
+    /**
+     * 向指定用户投递站内通知。
+     */
+    public void notifyToUser(Long orgId, Long userId, String scene, String bizType, Long bizId,
+                             String bizPath, String dedupKey, Map<String, String> vars) {
+        if (userId == null) {
+            return;
+        }
+        String title = templateService.title(orgId, scene, vars);
+        if (!StringUtils.hasText(title)) {
+            return;
+        }
+        noticeService.push(DutyNoticeMessage.builder()
+                .sceneCode(scene)
+                .orgId(orgId)
+                .bizType(bizType)
+                .bizId(bizId)
+                .bizPath(bizPath)
+                .title(title)
+                .content(templateService.content(orgId, scene, vars))
+                .dedupKey(dedupKey)
+                .receiverIds(List.of(userId))
+                .build());
+    }
+
+    /**
+     * 机构范围内所有具备某权限的用户，合并去重。
+     */
+    public List<Long> receiversByPermission(Long orgId, String permission) {
+        return noticeService.receiversByPermission(orgId, permission);
+    }
+
+    /**
+     * 逗号分隔文本转列表。
+     */
+    public List<String> split(String text) {
+        if (!StringUtils.hasText(text)) {
+            return new ArrayList<>();
+        }
+        List<String> list = new ArrayList<>();
+        for (String item : text.split(",")) {
+            if (StringUtils.hasText(item)) {
+                list.add(item.strip());
+            }
+        }
+        return list;
+    }
+
+    /**
+     * 列表转逗号分隔文本。
+     */
+    public String join(List<String> values) {
+        return values == null || values.isEmpty() ? null : String.join(",", values);
+    }
+
+    /**
+     * 生成业务编号，如 YA-20261201-003。
+     */
+    public String nextNo(String prefix, long count) {
+        String date = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+        return "%s-%s-%03d".formatted(prefix, date, count + 1);
+    }
+
+    /**
+     * 组装通知变量。
+     */
+    public Map<String, String> vars(String... pairs) {
+        Map<String, String> map = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < pairs.length; i += 2) {
+            map.put(pairs[i], pairs[i + 1] == null ? "" : pairs[i + 1]);
+        }
+        return map;
+    }
+}

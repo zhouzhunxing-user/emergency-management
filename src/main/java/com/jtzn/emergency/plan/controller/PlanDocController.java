@@ -1,0 +1,147 @@
+package com.jtzn.emergency.plan.controller;
+
+import com.jtzn.emergency.common.ApiResult;
+import com.jtzn.emergency.plan.entity.PlanDoc;
+import com.jtzn.emergency.plan.entity.PlanVersion;
+import com.jtzn.emergency.plan.service.PlanDocService;
+import jakarta.annotation.Resource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 应急预案：台账、编制、审核、发布、废止、版本与批量生成。
+ */
+@RestController
+@RequestMapping("/emgPlanDoc")
+public class PlanDocController {
+
+    @Resource
+    private PlanDocService planService;
+
+    public record AuditRequest(boolean approved, String remark) {
+    }
+
+    public record PublishRequest(LocalDate effectiveDate) {
+    }
+
+    public record AbolishRequest(String reason) {
+    }
+
+    @GetMapping("/list")
+    @PreAuthorize("hasAuthority('plan:doc:list')")
+    public ApiResult<List<PlanDoc>> list(@RequestParam(required = false) String keyword,
+                                         @RequestParam(required = false) String category,
+                                         @RequestParam(required = false) String eventType,
+                                         @RequestParam(required = false) String level,
+                                         @RequestParam(required = false) String status) {
+        return ApiResult.ok(planService.list(keyword, category, eventType, level, status));
+    }
+
+    @GetMapping("/{id}")
+    @PreAuthorize("hasAuthority('plan:doc:list')")
+    public ApiResult<PlanDoc> detail(@PathVariable Long id) {
+        return ApiResult.ok(planService.detail(id));
+    }
+
+    @PostMapping
+    @PreAuthorize("hasAuthority('plan:doc:create')")
+    public ApiResult<Long> add(@RequestBody PlanDoc request) {
+        return ApiResult.ok(planService.save(request));
+    }
+
+    @PutMapping
+    @PreAuthorize("hasAuthority('plan:doc:edit')")
+    public ApiResult<Long> edit(@RequestBody PlanDoc request) {
+        return ApiResult.ok(planService.save(request));
+    }
+
+    @DeleteMapping("/{id}")
+    @PreAuthorize("hasAuthority('plan:doc:delete')")
+    public ApiResult<Void> delete(@PathVariable Long id) {
+        planService.delete(id);
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/{id}/submit")
+    @PreAuthorize("hasAuthority('plan:doc:submit')")
+    public ApiResult<Void> submit(@PathVariable Long id) {
+        planService.submit(id);
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/{id}/approve")
+    @PreAuthorize("hasAuthority('plan:doc:approve')")
+    public ApiResult<Void> approve(@PathVariable Long id, @RequestBody AuditRequest request) {
+        planService.approve(id, request.approved(), request.remark());
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/{id}/publish")
+    @PreAuthorize("hasAuthority('plan:doc:publish')")
+    public ApiResult<Void> publish(@PathVariable Long id, @RequestBody(required = false) PublishRequest request) {
+        planService.publish(id, request == null ? null : request.effectiveDate());
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/{id}/abolish")
+    @PreAuthorize("hasAuthority('plan:doc:abolish')")
+    public ApiResult<Void> abolish(@PathVariable Long id, @RequestBody AbolishRequest request) {
+        planService.abolish(id, request.reason());
+        return ApiResult.ok();
+    }
+
+    @GetMapping("/{id}/versions")
+    @PreAuthorize("hasAuthority('plan:doc:list')")
+    public ApiResult<List<PlanVersion>> versions(@PathVariable Long id) {
+        return ApiResult.ok(planService.versions(id));
+    }
+
+    @GetMapping("/export")
+    @PreAuthorize("hasAuthority('plan:doc:export')")
+    public ResponseEntity<byte[]> export() {
+        String content = planService.exportCsv();
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"plan-docs.csv\"")
+                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .body(content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @PostMapping("/from-template")
+    @PreAuthorize("hasAuthority('plan:doc:create')")
+    public ApiResult<Long> fromTemplate(@RequestBody PlanDoc request) {
+        return ApiResult.ok(planService.createFromTemplate(request));
+    }
+
+    @PostMapping("/batch-generate")
+    @PreAuthorize("hasAuthority('plan:doc:batch')")
+    public ApiResult<List<Long>> batchGenerate(@RequestBody PlanDocService.BatchRequest request) {
+        return ApiResult.ok(planService.batchGenerate(request));
+    }
+
+    @GetMapping("/match")
+    @PreAuthorize("hasAuthority('plan:doc:list')")
+    public ApiResult<List<Map<String, Object>>> match(@RequestParam(required = false) String category,
+                                                      @RequestParam(required = false) String level,
+                                                      @RequestParam(required = false) String impact,
+                                                      @RequestParam(required = false) String road,
+                                                      @RequestParam(required = false) String region,
+                                                      @RequestParam(required = false) String keyword) {
+        return ApiResult.ok(planService.match(category, level, impact, road, region, keyword));
+    }
+}
