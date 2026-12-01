@@ -5,9 +5,11 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.jtzn.emergency.duty.entity.DutyHandover;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverEventVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverTrackVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPendingShiftVO;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
@@ -45,6 +47,79 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
             """)
     boolean hasIndependentReviewer(@Param("orgId") Long orgId, @Param("outgoing") Long outgoing,
                                    @Param("incoming") Long incoming);
+
+    /**
+     * 查询当前值班长已结束但尚未交班的班次。
+     *
+     * @param orgId  机构ID
+     * @param userId 值班长ID
+     * @param now    当前时间
+     * @return 待交班班次
+     */
+    @Select("""
+            SELECT c.duty_date AS dutyDate, c.shift_id AS shiftId, s.shift_name AS shiftName,
+                   CONCAT(DATE_FORMAT(s.start_time, '%H:%i'), '-', DATE_FORMAT(s.end_time, '%H:%i')) AS shiftTime,
+                   h.handover_id AS handoverId, h.handover_status AS handoverStatus
+            FROM emg_duty_schedule_cell c
+            JOIN emg_duty_schedule sch ON sch.schedule_id = c.schedule_id AND sch.deleted = 0
+                 AND sch.status = 'PUBLISHED' AND sch.org_id = #{orgId}
+            JOIN emg_duty_schedule_shift ss ON ss.schedule_id = c.schedule_id AND ss.shift_id = c.shift_id
+            JOIN emg_duty_shift s ON s.shift_id = c.shift_id AND s.deleted = 0
+            JOIN emg_duty_group g ON g.group_id = c.group_id AND g.deleted = 0
+            LEFT JOIN emg_duty_handover h ON h.handover_id = (
+                SELECT MAX(h2.handover_id) FROM emg_duty_handover h2
+                WHERE h2.org_id = #{orgId} AND h2.deleted = 0
+                  AND h2.handover_date = c.duty_date AND h2.shift_id = c.shift_id
+                  AND h2.outgoing_leader_id = #{userId}
+            )
+            WHERE g.leader_id = #{userId}
+              AND TIMESTAMPADD(DAY, s.cross_day, TIMESTAMP(c.duty_date, s.end_time)) <= #{now}
+              AND (h.handover_id IS NULL OR h.handover_status <> 'CONFIRMED')
+            ORDER BY c.duty_date DESC, s.start_time DESC
+            LIMIT 100
+            """)
+    List<DutyPendingShiftVO> selectPendingShifts(@Param("orgId") Long orgId,
+                                                 @Param("userId") Long userId,
+                                                 @Param("now") LocalDateTime now);
+
+    /**
+     * 查询已发布排班中某班次的值班长。
+     *
+     * @param orgId    机构ID
+     * @param dutyDate 值班日期
+     * @param shiftId  班次ID
+     * @return 值班长ID，未排班时为 null
+     */
+    @Select("""
+            SELECT g.leader_id FROM emg_duty_schedule_cell c
+            JOIN emg_duty_schedule sch ON sch.schedule_id = c.schedule_id AND sch.deleted = 0
+                 AND sch.status = 'PUBLISHED' AND sch.org_id = #{orgId}
+            JOIN emg_duty_group g ON g.group_id = c.group_id AND g.deleted = 0
+            WHERE c.duty_date = #{dutyDate} AND c.shift_id = #{shiftId}
+            LIMIT 1
+            """)
+    Long selectShiftLeaderId(@Param("orgId") Long orgId, @Param("dutyDate") LocalDate dutyDate,
+                             @Param("shiftId") Long shiftId);
+
+    /**
+     * 查询某班次的结束时刻，用于判断是否已经下班。
+     *
+     * @param orgId    机构ID
+     * @param dutyDate 值班日期
+     * @param shiftId  班次ID
+     * @return 结束时刻，未排班时为 null
+     */
+    @Select("""
+            SELECT TIMESTAMPADD(DAY, s.cross_day, TIMESTAMP(c.duty_date, s.end_time))
+            FROM emg_duty_schedule_cell c
+            JOIN emg_duty_schedule sch ON sch.schedule_id = c.schedule_id AND sch.deleted = 0
+                 AND sch.status = 'PUBLISHED' AND sch.org_id = #{orgId}
+            JOIN emg_duty_shift s ON s.shift_id = c.shift_id AND s.deleted = 0
+            WHERE c.duty_date = #{dutyDate} AND c.shift_id = #{shiftId}
+            LIMIT 1
+            """)
+    LocalDateTime selectShiftEndAt(@Param("orgId") Long orgId, @Param("dutyDate") LocalDate dutyDate,
+                                   @Param("shiftId") Long shiftId);
 
     /**
      * 查询指定编号前缀下最大的交接单号，包含已逻辑删除记录，避免编号复用。

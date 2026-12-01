@@ -1,0 +1,214 @@
+package com.jtzn.emergency.duty.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.duty.entity.DutyHandover;
+import com.jtzn.emergency.duty.entity.DutyPatrolTask;
+import com.jtzn.emergency.duty.mapper.DutyHandoverMapper;
+import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
+import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 值守预警统一扫描：交接超时、巡查到点未执行、整改到期。
+ * 是否投递、投给谁由通知规则决定，规则停用后不再产生通知。
+ */
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class DutyAlertScheduler {
+
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final String STATUS_REVIEW = "REVIEW";
+    private static final String STATUS_PENDING = "PENDING";
+    private static final String REVIEW_PERMISSION = "emg:duty:handover:review";
+    private static final String SCENE_HANDOVER_OVERDUE = "HANDOVER_OVERDUE";
+    private static final String SCENE_PATROL_OVERDUE = "PATROL_OVERDUE";
+    private static final String SCENE_PATROL_RECTIFY = "PATROL_RECTIFY_DUE";
+    private static final int BATCH_LIMIT = 200;
+    private static final int PATROL_GRACE_MINUTES = 30;
+    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("MM-dd HH:mm");
+
+    private final DutyHandoverMapper handoverMapper;
+    private final DutyPatrolTaskMapper patrolTaskMapper;
+    private final DutyNoticeService dutyNoticeService;
+
+    /**
+     * 每分钟扫描一次到期事项，单个场景失败不影响其他场景。
+     */
+    @Scheduled(initialDelayString = "${emergency.duty.alert.initial-delay-ms:20000}",
+            fixedDelayString = "${emergency.duty.alert.poll-ms:60000}")
+    public void scan() {
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        try {
+            scanHandovers(now);
+        } catch (RuntimeException ex) {
+            log.warn("交接超时扫描失败", ex);
+        }
+        try {
+            scanPatrolOverdue(now);
+        } catch (RuntimeException ex) {
+            log.warn("巡查超时扫描失败", ex);
+        }
+        try {
+            scanRectifyDue(now);
+        } catch (RuntimeException ex) {
+            log.warn("整改到期扫描失败", ex);
+        }
+    }
+
+    /**
+     * 交接单超过确认截止时间：先提醒经办人，达到规则升级时限后追加通知升级角色。
+     *
+     * @param now 当前时间
+     */
+    private void scanHandovers(LocalDateTime now) {
+        List<DutyHandover> handovers = handoverMapper.selectList(new LambdaQueryWrapper<DutyHandover>()
+                .in(DutyHandover::getHandoverStatus, List.of(STATUS_REVIEW, STATUS_PENDING))
+                .isNotNull(DutyHandover::getDueAt)
+                .lt(DutyHandover::getDueAt, now)
+                .orderByAsc(DutyHandover::getDueAt)
+                .last("LIMIT " + BATCH_LIMIT));
+        for (DutyHandover handover : handovers) {
+            notifyHandoverOverdue(handover, now);
+        }
+    }
+
+    private void notifyHandoverOverdue(DutyHandover handover, LocalDateTime now) {
+        long overdue = Math.max(1, Duration.between(handover.getDueAt(), now).toMinutes());
+        Set<Long> receivers = new LinkedHashSet<>();
+        if (STATUS_REVIEW.equals(handover.getHandoverStatus())) {
+            receivers.addAll(dutyNoticeService.receiversByPermission(handover.getOrgId(), REVIEW_PERMISSION));
+            receivers.remove(handover.getIncomingLeaderId());
+        } else if (handover.getIncomingLeaderId() != null) {
+            receivers.add(handover.getIncomingLeaderId());
+        }
+        receivers.remove(handover.getOutgoingLeaderId());
+        receivers.remove(null);
+
+        String title = "交接单 " + handover.getHandoverNo() + " 已逾期 " + overdue + " 分钟";
+        boolean reviewing = STATUS_REVIEW.equals(handover.getHandoverStatus());
+        String incomingName = handover.getIncomingLeaderName() == null
+                ? "未指定" : handover.getIncomingLeaderName();
+        String content = "交班人 " + safe(handover.getOutgoingLeaderName()) + " → 接班人 " + incomingName
+                + "，当前等待" + (reviewing ? "审核" : "接班签字")
+                + "，确认截止 " + handover.getDueAt().format(TIME_FORMAT);
+        String path = "/duty/handovers?handoverId=" + handover.getHandoverId();
+        if (!receivers.isEmpty()) {
+            dutyNoticeService.push(DutyNoticeMessage.builder()
+                    .sceneCode(SCENE_HANDOVER_OVERDUE)
+                    .orgId(handover.getOrgId())
+                    .bizType("HANDOVER")
+                    .bizId(handover.getHandoverId())
+                    .bizPath(path)
+                    .title(title)
+                    .content(content)
+                    .dedupKey("HANDOVER_OVERDUE:" + handover.getHandoverId())
+                    .receiverIds(new ArrayList<>(receivers))
+                    .build());
+        }
+
+        int escalateMinutes = dutyNoticeService.escalateMinutes(handover.getOrgId(), SCENE_HANDOVER_OVERDUE);
+        if (escalateMinutes > 0 && overdue >= escalateMinutes) {
+            dutyNoticeService.push(DutyNoticeMessage.builder()
+                    .sceneCode(SCENE_HANDOVER_OVERDUE)
+                    .orgId(handover.getOrgId())
+                    .bizType("HANDOVER")
+                    .bizId(handover.getHandoverId())
+                    .bizPath(path)
+                    .title("交接单 " + handover.getHandoverNo() + " 逾期 " + overdue + " 分钟仍未处理")
+                    .content((reviewing ? "审核人" : "接班人 " + incomingName)
+                            + "仍未" + (reviewing ? "审核" : "签字")
+                            + "，请督促处理；确认截止 " + handover.getDueAt().format(TIME_FORMAT))
+                    .dedupKey("HANDOVER_OVERDUE_ESC:" + handover.getHandoverId())
+                    .escalate(true)
+                    .build());
+        }
+    }
+
+    /**
+     * 巡查任务超过计划时间仍未执行。
+     *
+     * @param now 当前时间
+     */
+    private void scanPatrolOverdue(LocalDateTime now) {
+        List<DutyPatrolTask> tasks = patrolTaskMapper.selectList(new LambdaQueryWrapper<DutyPatrolTask>()
+                .eq(DutyPatrolTask::getTaskStatus, "TODO")
+                .and(wrapper -> wrapper.isNull(DutyPatrolTask::getPlanReviewStatus)
+                        .or().eq(DutyPatrolTask::getPlanReviewStatus, "APPROVED"))
+                .isNotNull(DutyPatrolTask::getPlanTime)
+                .ge(DutyPatrolTask::getPlanTime, now.minusDays(2))
+                .lt(DutyPatrolTask::getPlanTime, now.minusMinutes(PATROL_GRACE_MINUTES))
+                .orderByAsc(DutyPatrolTask::getPlanTime)
+                .last("LIMIT " + BATCH_LIMIT));
+        for (DutyPatrolTask task : tasks) {
+            dutyNoticeService.push(DutyNoticeMessage.builder()
+                    .sceneCode(SCENE_PATROL_OVERDUE)
+                    .orgId(task.getOrgId())
+                    .bizType("PATROL_TASK")
+                    .bizId(task.getTaskId())
+                    .bizPath(patrolPath(task))
+                    .title("巡查任务已过计划时间")
+                    .content(task.getPointName() + " · 计划 " + task.getPlanTime().format(TIME_FORMAT) + "，请尽快执行")
+                    .dedupKey("PATROL_OVERDUE:" + task.getTaskId())
+                    .receiverIds(task.getOwnerId() == null ? List.of() : List.of(task.getOwnerId()))
+                    .build());
+        }
+    }
+
+    /**
+     * 巡查发现的问题超过整改时限。
+     *
+     * @param now 当前时间
+     */
+    private void scanRectifyDue(LocalDateTime now) {
+        List<DutyPatrolTask> tasks = patrolTaskMapper.selectList(new LambdaQueryWrapper<DutyPatrolTask>()
+                .eq(DutyPatrolTask::getTaskStatus, "RECTIFYING")
+                .isNotNull(DutyPatrolTask::getDeadline)
+                .lt(DutyPatrolTask::getDeadline, now)
+                .ge(DutyPatrolTask::getDeadline, now.minusDays(7))
+                .orderByAsc(DutyPatrolTask::getDeadline)
+                .last("LIMIT " + BATCH_LIMIT));
+        for (DutyPatrolTask task : tasks) {
+            dutyNoticeService.push(DutyNoticeMessage.builder()
+                    .sceneCode(SCENE_PATROL_RECTIFY)
+                    .orgId(task.getOrgId())
+                    .bizType("PATROL_TASK")
+                    .bizId(task.getTaskId())
+                    .bizPath(patrolPath(task))
+                    .title("巡查整改已到期")
+                    .content(task.getPointName() + " 整改时限 " + task.getDeadline().format(TIME_FORMAT) + "，请尽快闭环")
+                    .dedupKey("PATROL_RECTIFY_DUE:" + task.getTaskId())
+                    .receiverIds(task.getOwnerId() == null ? List.of() : List.of(task.getOwnerId()))
+                    .build());
+        }
+    }
+
+    /**
+     * 巡查通知跳转：带上任务发生日期与任务ID，点开就是那张任务。
+     *
+     * @param task 巡查任务
+     * @return 前端路径
+     */
+    private String patrolPath(DutyPatrolTask task) {
+        String date = task.getOccurrenceDate() != null
+                ? task.getOccurrenceDate().toString()
+                : task.getPlanTime().toLocalDate().toString();
+        return "/duty/patrols?date=" + date + "&taskId=" + task.getTaskId();
+    }
+
+    private String safe(String text) {
+        return text == null ? "" : text;
+    }
+}

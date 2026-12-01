@@ -7,7 +7,8 @@ import java.util.function.Predicate;
 /**
  * 机构默认角色基线：新建机构时据此创建「管理员 / 值班长 / 值班员」三个角色并授权。
  * <p>
- * 值守与业务配置部分与 V62__duty_role_permission_baseline.sql 完全一致，改动任一方必须同步另一方；
+ * 值守与业务配置部分以 V62__duty_role_permission_baseline.sql 为基础，
+ * V66 起交接班办理按钮只给值班长、管理员只保留查看与导出，改动须同步两处。
  * 系统管理部分沿用各机构现有授权（管理员：用户/机构/角色/菜单/字典/部门/审计；值班长：审计日志查看与导出）。
  * 无权限码的顶级目录由菜单查询自动附带，不在此列。
  */
@@ -20,6 +21,10 @@ final class OrgRoleBaseline {
     private static final String DASHBOARD = "emg:dashboard:view";
     /** 全局考勤同步批次仅系统管理员可见 */
     private static final String SYNC_LOG = "emg:duty:attendance:sync-log";
+    /** 交接班办理按钮只给值班长，管理员只保留查看与导出 */
+    private static final Set<String> HANDOVER_LEADER_ONLY = Set.of(
+            "emg:duty:handover:create", "emg:duty:handover:sign",
+            "emg:duty:handover:assign", "emg:duty:handover:delete");
 
     private static final Set<String> ADMIN_EXACT = Set.of(DASHBOARD, "sys:system:view");
     private static final Set<String> ADMIN_FAMILIES = Set.of(
@@ -42,7 +47,7 @@ final class OrgRoleBaseline {
             "emg:duty:patrol:list", "emg:duty:patrol:report", "emg:duty:patrol:create", "emg:duty:patrol:assign",
             "emg:duty:patrol:review",
             "emg:duty:handover:list", "emg:duty:handover:create", "emg:duty:handover:sign", "emg:duty:handover:assign",
-            "emg:duty:handover:export", "emg:duty:handover:delete", "emg:duty:handover:review");
+            "emg:duty:handover:export", "emg:duty:handover:delete");
 
     private static final Set<String> LEADER_EXTRA = Set.of(DASHBOARD, "sys:system:view", "sys:audit:list", "sys:audit:export");
 
@@ -83,7 +88,7 @@ final class OrgRoleBaseline {
     private OrgRoleBaseline() {
     }
 
-    /** 管理员：值守与业务配置全部按钮（全局考勤同步批次除外）+ 系统管理 */
+    /** 管理员：值守与业务配置按钮（全局考勤同步批次、交接班办理按钮除外）+ 系统管理 */
     private static boolean adminPerms(String perms) {
         if (ADMIN_EXACT.contains(perms)) {
             return true;
@@ -91,6 +96,7 @@ final class OrgRoleBaseline {
         if (perms.startsWith("sys:")) {
             return ADMIN_FAMILIES.stream().anyMatch(perms::startsWith);
         }
-        return (perms.startsWith("emg:duty:") && !SYNC_LOG.equals(perms)) || perms.startsWith("emg:config:");
+        return (perms.startsWith("emg:duty:") && !SYNC_LOG.equals(perms)
+                && !HANDOVER_LEADER_ONLY.contains(perms)) || perms.startsWith("emg:config:");
     }
 }

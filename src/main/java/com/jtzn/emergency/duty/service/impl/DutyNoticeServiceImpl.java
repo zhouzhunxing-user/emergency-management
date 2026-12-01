@@ -1,0 +1,244 @@
+package com.jtzn.emergency.duty.service.impl;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.jtzn.emergency.duty.entity.DutyNotice;
+import com.jtzn.emergency.duty.entity.DutyNoticeRule;
+import com.jtzn.emergency.duty.mapper.DutyNoticeMapper;
+import com.jtzn.emergency.duty.mapper.DutyNoticeRuleMapper;
+import com.jtzn.emergency.duty.pojo.response.dutyNotice.DutyNoticeVO;
+import com.jtzn.emergency.duty.service.DutyNoticeService;
+import com.jtzn.emergency.duty.support.DutyNoticeCsv;
+import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import com.jtzn.emergency.security.SecurityUtils;
+import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.mapper.SysUserMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * 站内通知服务实现：解析规则、去重投递、个人已读维护。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class DutyNoticeServiceImpl implements DutyNoticeService {
+
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final String CHANNEL_SITE = "SITE";
+    private static final int TITLE_LIMIT = 200;
+    private static final int CONTENT_LIMIT = 500;
+    private static final int LIST_LIMIT = 50;
+    private static final int DEFAULT_LIST_LIMIT = 8;
+
+    private final DutyNoticeMapper noticeMapper;
+    private final DutyNoticeRuleMapper ruleMapper;
+    private final SysUserMapper userMapper;
+
+    @Override
+    public void push(DutyNoticeMessage message) {
+        if (message == null || !StringUtils.hasText(message.getSceneCode())
+                || message.getOrgId() == null || !StringUtils.hasText(message.getDedupKey())) {
+            return;
+        }
+        DutyNoticeRule rule = resolveRule(message.getOrgId(), message.getSceneCode());
+        if (rule == null || !Integer.valueOf(1).equals(rule.getEnabled())) {
+            return;
+        }
+        List<String> channels = DutyNoticeCsv.toTextList(rule.getChannels());
+        if (!channels.contains(CHANNEL_SITE)) {
+            return;
+        }
+        Set<Long> receivers = resolveReceivers(rule, message);
+        if (receivers.isEmpty()) {
+            return;
+        }
+        List<SysUser> users = userMapper.selectBatchIds(receivers).stream()
+                .filter(user -> Integer.valueOf(1).equals(user.getStatus()))
+                .collect(Collectors.toList());
+        for (SysUser user : users) {
+            DutyNotice notice = new DutyNotice();
+            notice.setOrgId(message.getOrgId());
+            notice.setReceiverId(user.getUserId());
+            notice.setSceneCode(message.getSceneCode());
+            notice.setLevel(StringUtils.hasText(rule.getLevel()) ? rule.getLevel() : "INFO");
+            notice.setTitle(truncate(message.getTitle(), TITLE_LIMIT));
+            notice.setContent(truncate(message.getContent(), CONTENT_LIMIT));
+            notice.setBizType(message.getBizType());
+            notice.setBizId(message.getBizId());
+            notice.setBizPath(message.getBizPath());
+            notice.setDedupKey(truncate(message.getDedupKey(), 160));
+            notice.setReadFlag(0);
+            try {
+                noticeMapper.insert(notice);
+            } catch (DuplicateKeyException ex) {
+                log.debug("通知已投递，跳过重复：{}", message.getDedupKey());
+            } catch (RuntimeException ex) {
+                log.warn("通知投递失败，场景={}，接收人={}", message.getSceneCode(), user.getUserId(), ex);
+            }
+        }
+    }
+
+    @Override
+    public List<DutyNoticeVO> list(Boolean unreadOnly, Integer limit) {
+        Long userId = requireUserId();
+        int size = limit == null || limit <= 0 ? DEFAULT_LIST_LIMIT : Math.min(limit, LIST_LIMIT);
+        LambdaQueryWrapper<DutyNotice> wrapper = new LambdaQueryWrapper<DutyNotice>()
+                .eq(DutyNotice::getReceiverId, userId);
+        if (Boolean.TRUE.equals(unreadOnly)) {
+            wrapper.eq(DutyNotice::getReadFlag, 0);
+        }
+        wrapper.orderByAsc(DutyNotice::getReadFlag)
+                .orderByDesc(DutyNotice::getCreateTime)
+                .orderByDesc(DutyNotice::getNoticeId)
+                .last("LIMIT " + size);
+        return noticeMapper.selectList(wrapper).stream().map(this::toVO).collect(Collectors.toList());
+    }
+
+    @Override
+    public long unreadCount() {
+        Long userId = requireUserId();
+        return noticeMapper.selectCount(new LambdaQueryWrapper<DutyNotice>()
+                .eq(DutyNotice::getReceiverId, userId)
+                .eq(DutyNotice::getReadFlag, 0));
+    }
+
+    @Override
+    public void markRead(Long noticeId) {
+        Long userId = requireUserId();
+        if (noticeId == null) {
+            return;
+        }
+        noticeMapper.update(null, new LambdaUpdateWrapper<DutyNotice>()
+                .eq(DutyNotice::getNoticeId, noticeId)
+                .eq(DutyNotice::getReceiverId, userId)
+                .eq(DutyNotice::getReadFlag, 0)
+                .set(DutyNotice::getReadFlag, 1)
+                .set(DutyNotice::getReadAt, LocalDateTime.now(BUSINESS_ZONE)));
+    }
+
+    @Override
+    public int markAllRead() {
+        Long userId = requireUserId();
+        return noticeMapper.update(null, new LambdaUpdateWrapper<DutyNotice>()
+                .eq(DutyNotice::getReceiverId, userId)
+                .eq(DutyNotice::getReadFlag, 0)
+                .set(DutyNotice::getReadFlag, 1)
+                .set(DutyNotice::getReadAt, LocalDateTime.now(BUSINESS_ZONE)));
+    }
+
+    @Override
+    public List<Long> receiversByPermission(Long orgId, String permission) {
+        if (orgId == null || !StringUtils.hasText(permission)) {
+            return new ArrayList<>();
+        }
+        return new ArrayList<>(noticeMapper.selectUserIdsByPermission(orgId, permission));
+    }
+
+    @Override
+    public int escalateMinutes(Long orgId, String sceneCode) {
+        DutyNoticeRule rule = resolveRule(orgId, sceneCode);
+        if (rule == null || rule.getEscalateMinutes() == null) {
+            return 0;
+        }
+        return Math.max(0, rule.getEscalateMinutes());
+    }
+
+    /**
+     * 解析场景在机构生效的规则：机构配置优先，缺省回退系统默认。
+     *
+     * @param orgId     机构ID
+     * @param sceneCode 场景编码
+     * @return 规则，未配置时为 null
+     */
+    private DutyNoticeRule resolveRule(Long orgId, String sceneCode) {
+        List<DutyNoticeRule> rules = ruleMapper.selectList(new LambdaQueryWrapper<DutyNoticeRule>()
+                .eq(DutyNoticeRule::getSceneCode, sceneCode)
+                .in(DutyNoticeRule::getOrgId, List.of(0L, orgId))
+                .orderByDesc(DutyNoticeRule::getOrgId)
+                .last("LIMIT 1"));
+        return rules.isEmpty() ? null : rules.get(0);
+    }
+
+    /**
+     * 解析接收人：上下文必发人、规则角色、规则指定人，升级时只取升级角色。
+     *
+     * @param rule    规则
+     * @param message 通知参数
+     * @return 接收人ID
+     */
+    private Set<Long> resolveReceivers(DutyNoticeRule rule, DutyNoticeMessage message) {
+        Set<Long> receivers = new LinkedHashSet<>();
+        if (message.isEscalate()) {
+            if (rule.getEscalateMinutes() == null || rule.getEscalateMinutes() <= 0) {
+                return receivers;
+            }
+            receivers.addAll(roleReceivers(message.getOrgId(), rule.getEscalateRoles()));
+            receivers.remove(message.getExcludeUserId());
+            return receivers;
+        }
+        if (message.getReceiverIds() != null) {
+            receivers.addAll(message.getReceiverIds());
+        }
+        receivers.addAll(roleReceivers(message.getOrgId(), rule.getReceiverRoles()));
+        receivers.addAll(DutyNoticeCsv.toIdList(rule.getReceiverUserIds()));
+        receivers.remove(message.getExcludeUserId());
+        receivers.remove(null);
+        return receivers;
+    }
+
+    /**
+     * 按角色解析机构内用户。
+     *
+     * @param orgId 机构ID
+     * @param roles 角色编码文本
+     * @return 用户ID
+     */
+    private List<Long> roleReceivers(Long orgId, String roles) {
+        List<String> codes = DutyNoticeCsv.toTextList(roles);
+        if (codes.isEmpty()) {
+            return new ArrayList<>();
+        }
+        return noticeMapper.selectUserIdsByRoleCodes(orgId, codes);
+    }
+
+    private DutyNoticeVO toVO(DutyNotice entity) {
+        DutyNoticeVO vo = new DutyNoticeVO();
+        vo.setNoticeId(entity.getNoticeId());
+        vo.setSceneCode(entity.getSceneCode());
+        vo.setLevel(entity.getLevel());
+        vo.setTitle(entity.getTitle());
+        vo.setContent(entity.getContent());
+        vo.setBizType(entity.getBizType());
+        vo.setBizId(entity.getBizId());
+        vo.setBizPath(entity.getBizPath());
+        vo.setRead(Objects.equals(entity.getReadFlag(), 1));
+        vo.setCreateTime(entity.getCreateTime());
+        return vo;
+    }
+
+    private Long requireUserId() {
+        return SecurityUtils.getCurrentUserId()
+                .orElseThrow(() -> new AccessDeniedException("登录已失效"));
+    }
+
+    private String truncate(String text, int limit) {
+        if (text == null) {
+            return null;
+        }
+        return text.length() <= limit ? text : text.substring(0, limit);
+    }
+}

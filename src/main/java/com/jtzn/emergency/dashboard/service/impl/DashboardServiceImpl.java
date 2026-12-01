@@ -33,6 +33,8 @@ import com.jtzn.emergency.duty.mapper.DutyScheduleShiftMapper;
 import com.jtzn.emergency.duty.mapper.DutyShiftMapper;
 import com.jtzn.emergency.duty.mapper.DutyTransferTaskMapper;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
+import com.jtzn.emergency.duty.pojo.response.dutyNotice.DutyNoticeVO;
+import com.jtzn.emergency.duty.service.DutyNoticeService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysOrg;
@@ -124,6 +126,7 @@ public class DashboardServiceImpl implements DashboardService {
     private final DutyPatrolTaskMapper patrolTaskMapper;
     private final DutyTransferTaskMapper transferTaskMapper;
     private final DutyCallMapper callMapper;
+    private final DutyNoticeService dutyNoticeService;
     private final ObjectMapper objectMapper;
 
     @Override
@@ -490,6 +493,22 @@ public class DashboardServiceImpl implements DashboardService {
     private void fillNotices(WorkbenchVO vo, Long orgId, Set<Long> orgIds, Long userId,
                              boolean operatorOnly, List<String> authorities, LocalDateTime now,
                              LocalDateTime todayStart, LocalDateTime tomorrowStart) {
+        List<DutyNoticeVO> notices = dutyNoticeService.list(false, 5);
+        vo.setUnreadTotal(dutyNoticeService.unreadCount());
+        for (DutyNoticeVO item : notices) {
+            if (vo.getNotices().size() >= 5) {
+                break;
+            }
+            WorkbenchVO.NoticeVO notice = new WorkbenchVO.NoticeVO();
+            notice.setNoticeId(item.getNoticeId());
+            notice.setTone(levelTone(item.getLevel()));
+            notice.setTitle(item.getTitle());
+            notice.setSub(item.getContent());
+            notice.setPath(item.getBizPath());
+            notice.setRead(item.isRead());
+            notice.setTime(item.getCreateTime() == null ? null : item.getCreateTime().format(ITEM_TIME));
+            vo.getNotices().add(notice);
+        }
         long waitingCalls = callMapper.selectCount(new LambdaQueryWrapper<DutyCall>()
                 .in(DutyCall::getOrgId, orgIds)
                 .eq(DutyCall::getCallStatus, "WAITING")
@@ -515,6 +534,22 @@ public class DashboardServiceImpl implements DashboardService {
                     "交接单 " + due.getHandoverNo() + (overdue ? " 已逾期" : " 即将到期"),
                     "确认截止 " + due.getDueAt().toLocalTime().withNano(0), "/duty/handovers");
         }
+    }
+
+    /**
+     * 通知级别转前端语气。
+     *
+     * @param level INFO/WARN/DANGER
+     * @return info/warn/danger
+     */
+    private String levelTone(String level) {
+        if ("DANGER".equals(level)) {
+            return "danger";
+        }
+        if ("WARN".equals(level)) {
+            return "warn";
+        }
+        return "info";
     }
 
     /**

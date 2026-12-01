@@ -44,6 +44,9 @@ public class WorkbenchVO {
     /** 通知 */
     private List<NoticeVO> notices = new ArrayList<>();
 
+    /** 站内通知未读数 */
+    private Long unreadTotal;
+
     /** 本月排班概况 */
     private MonthPlanVO monthPlan;
 
@@ -143,6 +146,8 @@ public class WorkbenchVO {
     /** 通知 */
     @Data
     public static class NoticeVO {
+        /** 站内通知ID，动态提示为 null */
+        private Long noticeId;
         /** 语气：info/warn/danger */
         private String tone;
         /** 标题 */
@@ -151,6 +156,10 @@ public class WorkbenchVO {
         private String sub;
         /** 跳转路径 */
         private String path;
+        /** 站内通知是否已读，动态提示为 null */
+        private Boolean read;
+        /** 站内通知时间，yyyy-MM-dd HH:mm */
+        private String time;
     }
 
     /** 本月排班概况 */

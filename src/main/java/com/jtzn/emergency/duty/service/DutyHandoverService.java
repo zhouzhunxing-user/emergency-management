@@ -10,6 +10,7 @@ import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverSubmitRequest
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverAttachmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverTrackVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPendingShiftVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyShiftContextVO;
 import com.jtzn.emergency.system.pojo.response.UserOption;
 import org.springframework.core.io.Resource;
@@ -45,17 +46,31 @@ public interface DutyHandoverService {
     DutyHandoverVO detail(Long handoverId);
 
     /**
-     * 当前时刻的当班与下一班值班长，供前端展示并判断是否需要代为发起
+     * 当前时刻的当班与下一班值班长，供前端展示并判断是否可以发起交接
      */
     DutyShiftContextVO shiftContext();
 
     /**
-     * 发起交接：汇总本单位未闭环事项，生成草稿。
+     * 发起交接：不传班次时按当前班次发起；传了日期与班次则补交该班次。
      *
-     * @param request 发起参数，当班值班长发起时可为空；非当班人员代为发起须 proxy=true
+     * @param request 发起参数，可为空
      * @return 交接单
      */
     DutyHandoverVO createDraft(DutyHandoverDraftRequest request);
+
+    /**
+     * 查询当前值班长已结束但还没有交班的班次。
+     *
+     * @return 待交班班次列表
+     */
+    List<DutyPendingShiftVO> pendingShifts();
+
+    /**
+     * 接班指派候选人：当前值班长所带班组的组员。
+     *
+     * @return 组员选项
+     */
+    List<UserOption> assigneeOptions();
 
     /**
      * 交班补充手工事项

@@ -17,6 +17,8 @@ class OrgRoleBaselineTest {
             "emg:duty:record:create", "emg:duty:record:archive", "emg:duty:record:attachment",
             "emg:duty:attendance:sync-log", "emg:duty:attendance:apply", "emg:duty:attendance:approve",
             "emg:duty:handover:list", "emg:duty:handover:create", "emg:duty:handover:sign",
+            "emg:duty:handover:review", "emg:duty:handover:assign", "emg:duty:handover:delete",
+            "emg:duty:handover:export",
             "emg:config:view", "emg:config:duty:shift:edit",
             "sys:system:view", "sys:user:list", "sys:user:create", "sys:audit:list", "sys:audit:export",
             "sys:audit:archive", "sys:menu:delete");
@@ -30,16 +32,21 @@ class OrgRoleBaselineTest {
     }
 
     @Test
-    void adminGetsEverythingExceptGlobalSyncLog() {
-        assertThat(granted(OrgRoleBaseline.BUSINESS_ADMIN)).containsExactlyInAnyOrder(
+    void adminSeesHandoverButOnlyLeadersHandleIt() {
+        List<String> granted = granted(OrgRoleBaseline.BUSINESS_ADMIN);
+        assertThat(granted).containsExactlyInAnyOrder(
                 "emg:dashboard:view",
                 "emg:duty:schedule:list", "emg:duty:schedule:leader", "emg:duty:schedule:publish",
                 "emg:duty:record:create", "emg:duty:record:archive", "emg:duty:record:attachment",
                 "emg:duty:attendance:apply", "emg:duty:attendance:approve",
-                "emg:duty:handover:list", "emg:duty:handover:create", "emg:duty:handover:sign",
+                "emg:duty:handover:list", "emg:duty:handover:export", "emg:duty:handover:review",
                 "emg:config:view", "emg:config:duty:shift:edit",
                 "sys:system:view", "sys:user:list", "sys:user:create", "sys:audit:list", "sys:audit:export",
                 "sys:audit:archive", "sys:menu:delete");
+        assertThat(granted).doesNotContain(
+                "emg:duty:handover:create", "emg:duty:handover:sign",
+                "emg:duty:handover:assign", "emg:duty:handover:delete",
+                "emg:duty:attendance:sync-log");
     }
 
     @Test
@@ -47,10 +54,11 @@ class OrgRoleBaselineTest {
         List<String> granted = granted(OrgRoleBaseline.DUTY_LEADER);
         assertThat(granted).contains(
                 "emg:dashboard:view", "emg:duty:schedule:leader", "emg:duty:record:create", "emg:duty:record:attachment",
-                "emg:duty:handover:sign", "emg:duty:attendance:approve", "sys:system:view", "sys:audit:export");
+                "emg:duty:handover:sign", "emg:duty:attendance:approve",
+                "sys:system:view", "sys:audit:export");
         assertThat(granted).doesNotContain(
                 "emg:duty:schedule:publish", "emg:config:view", "sys:user:list", "sys:audit:archive",
-                "emg:duty:attendance:sync-log");
+                "emg:duty:attendance:sync-log", "emg:duty:handover:review");
     }
 
     @Test

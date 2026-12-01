@@ -12,6 +12,7 @@ import com.jtzn.emergency.duty.entity.DutyShift;
 import com.jtzn.emergency.duty.mapper.DutyHandoverAttachmentMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverItemMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverMapper;
+import com.jtzn.emergency.duty.mapper.DutyGroupMemberMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.duty.mapper.DutyShiftMapper;
@@ -26,10 +27,13 @@ import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverAttachmentVO
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverItemVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverTrackVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPendingShiftVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyShiftContextVO;
 import com.jtzn.emergency.duty.service.DutyHandoverService;
+import com.jtzn.emergency.duty.service.DutyNoticeService;
 import com.jtzn.emergency.duty.service.DutyRecordService;
 import com.jtzn.emergency.duty.service.DutyScheduleService;
+import com.jtzn.emergency.duty.support.DutyNoticeMessage;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
@@ -99,6 +103,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     private final DutyHandoverMapper handoverMapper;
     private final DutyHandoverItemMapper itemMapper;
     private final DutyHandoverAttachmentMapper attachmentMapper;
+    private final DutyGroupMemberMapper groupMemberMapper;
     private final DutyRecordMapper recordMapper;
     private final DutyPatrolTaskMapper patrolTaskMapper;
     private final DutyShiftMapper shiftMapper;
@@ -107,6 +112,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     private final SysUserMapper userMapper;
     private final SysUserRoleMapper userRoleMapper;
     private final OrgScopeService orgScopeService;
+    private final DutyNoticeService dutyNoticeService;
     private final DutyRecordService recordService;
     private final DutyScheduleService scheduleService;
     private final PasswordEncoder passwordEncoder;
@@ -216,17 +222,45 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         if (orgMapper.lockDutyConfiguration(orgId) == null) {
             throw new ServiceException("当前机构不存在");
         }
-        DutyHandover existing = handoverMapper.selectOne(new LambdaQueryWrapper<DutyHandover>()
-                .eq(DutyHandover::getOrgId, orgId)
-                .eq(DutyHandover::getOutgoingLeaderId, userId)
-                .eq(DutyHandover::getHandoverStatus, STATUS_DRAFT)
-                .orderByDesc(DutyHandover::getHandoverId)
-                .last("LIMIT 1"));
-        if (existing != null) {
-            return toVO(existing, true);
+        boolean forShift = request != null && request.getDutyDate() != null && request.getShiftId() != null;
+        DutyHandover existing;
+        DutyShiftContextVO context;
+        String createOpinion;
+        if (forShift) {
+            existing = handoverMapper.selectOne(new LambdaQueryWrapper<DutyHandover>()
+                    .eq(DutyHandover::getOrgId, orgId)
+                    .eq(DutyHandover::getHandoverDate, request.getDutyDate())
+                    .eq(DutyHandover::getShiftId, request.getShiftId())
+                    .eq(DutyHandover::getOutgoingLeaderId, userId)
+                    .orderByDesc(DutyHandover::getHandoverId)
+                    .last("LIMIT 1"));
+            if (existing != null) {
+                if (STATUS_CONFIRMED.equals(existing.getHandoverStatus())) {
+                    throw new ServiceException("该班次已经交班，无需重复发起");
+                }
+                return toVO(existing, true);
+            }
+            assertShiftLeader(orgId, request.getDutyDate(), request.getShiftId(), userId);
+            context = scheduleService.shiftContext(request.getDutyDate(), request.getShiftId());
+            if (!context.isReady()) {
+                throw new ServiceException(StringUtils.hasText(context.getHint())
+                        ? context.getHint() : "该班次不在已发布排班内，无法交班");
+            }
+            createOpinion = "补交 " + request.getDutyDate() + " " + context.getShiftName();
+        } else {
+            existing = handoverMapper.selectOne(new LambdaQueryWrapper<DutyHandover>()
+                    .eq(DutyHandover::getOrgId, orgId)
+                    .eq(DutyHandover::getOutgoingLeaderId, userId)
+                    .eq(DutyHandover::getHandoverStatus, STATUS_DRAFT)
+                    .orderByDesc(DutyHandover::getHandoverId)
+                    .last("LIMIT 1"));
+            if (existing != null) {
+                return toVO(existing, true);
+            }
+            context = scheduleService.shiftContext();
+            assertInitiator(context);
+            createOpinion = context.isReady() ? null : "排班未就绪，按值班长身份发起";
         }
-        DutyShiftContextVO context = scheduleService.shiftContext();
-        boolean proxy = assertInitiator(context, request == null ? null : request.getProxy());
         LocalDateTime now = LocalDateTime.now();
         DutyHandover handover = new DutyHandover();
         handover.setOrgId(orgId);
@@ -242,40 +276,63 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         handover.setFaceVerified(false);
         handoverMapper.insert(handover);
         collectUnclosedRecords(handover);
-        addEvent(handover, "CREATE", proxy ? proxyOpinion(context) : null, now);
+        addEvent(handover, "CREATE", createOpinion, now);
         return toVO(handover, true);
     }
 
-    /**
-     * 发起人须为当前班次值班长；管理员可代为发起，但必须显式确认。
-     *
-     * @param context 当前班次上下文
-     * @param proxy   是否已确认代为发起
-     * @return 是否为代为发起
-     */
-    private boolean assertInitiator(DutyShiftContextVO context, Boolean proxy) {
+    @Override
+    public List<DutyPendingShiftVO> pendingShifts() {
         Long userId = requireUserId();
-        if (context.isReady() && Objects.equals(context.getLeaderId(), userId)) {
-            return false;
+        Long orgId = requireCurrentOrgId();
+        List<DutyPendingShiftVO> shifts = handoverMapper.selectPendingShifts(
+                orgId, userId, LocalDateTime.now(BUSINESS_ZONE));
+        for (DutyPendingShiftVO shift : shifts) {
+            DutyShiftContextVO context = scheduleService.shiftContext(shift.getDutyDate(), shift.getShiftId());
+            shift.setNextLeaderId(context.getNextLeaderId());
+            shift.setNextLeaderName(context.getNextLeaderName());
+            shift.setNextHint(context.getNextHint());
         }
-        boolean admin = currentRoles(userId).stream().anyMatch(role -> "SYS_ADMIN".equals(role) || "BUSINESS_ADMIN".equals(role));
-        if (!admin) {
-            throw new AccessDeniedException(context.isReady()
-                    ? "当前班次值班长为 " + displayName(context.getLeaderName()) + "，仅当班值班长或管理员可以发起交接"
-                    : context.getHint() + "，请联系管理员代为发起");
-        }
-        if (!Boolean.TRUE.equals(proxy)) {
-            throw new ServiceException(context.isReady()
-                    ? "当前班次值班长为 " + displayName(context.getLeaderName()) + "，代为发起交接请先确认"
-                    : context.getHint() + "，不按排班代为发起交接请先确认");
-        }
-        return true;
+        return shifts;
     }
 
-    private String proxyOpinion(DutyShiftContextVO context) {
-        return context.isReady()
-                ? "管理员代为发起，当班值班长：" + displayName(context.getLeaderName())
-                : "管理员代为发起（" + context.getHint() + "）";
+    @Override
+    public List<UserOption> assigneeOptions() {
+        return groupMemberMapper.selectLeaderGroupMembers(requireCurrentOrgId(), requireUserId());
+    }
+
+    /**
+     * 校验指定班次确由当前值班长当班，且班次已经结束。
+     *
+     * @param orgId    机构ID
+     * @param dutyDate 值班日期
+     * @param shiftId  班次ID
+     * @param userId   当前用户
+     */
+    private void assertShiftLeader(Long orgId, LocalDate dutyDate, Long shiftId, Long userId) {
+        Long scheduledLeader = handoverMapper.selectShiftLeaderId(orgId, dutyDate, shiftId);
+        if (!Objects.equals(scheduledLeader, userId)) {
+            throw new AccessDeniedException("该班次不是你当班，无法交班");
+        }
+        LocalDateTime endAt = handoverMapper.selectShiftEndAt(orgId, dutyDate, shiftId);
+        if (endAt != null && endAt.isAfter(LocalDateTime.now(BUSINESS_ZONE))) {
+            throw new ServiceException("该班次还未结束，暂不能交班");
+        }
+    }
+
+    /**
+     * 交接班只能由值班长办理：排班就绪时必须是当班值班长，未就绪时退化为具备值班长角色的人发起。
+     *
+     * @param context 当前班次上下文
+     */
+    private void assertInitiator(DutyShiftContextVO context) {
+        Long userId = requireUserId();
+        if (!currentRoles(userId).contains("DUTY_LEADER")) {
+            throw new AccessDeniedException("交接班只能由值班长办理，请联系当班值班长发起");
+        }
+        if (context.isReady() && !Objects.equals(context.getLeaderId(), userId)) {
+            throw new AccessDeniedException("当前班次值班长为 " + displayName(context.getLeaderName())
+                    + "，交接班只能由当班值班长发起");
+        }
     }
 
     private String displayName(String name) {
@@ -355,6 +412,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         handover.setDueAt(now.plusMinutes(Math.max(1, dueMinutes)));
         handoverMapper.updateById(handover);
         addEvent(handover, resubmitted ? "RESUBMIT" : "SUBMIT", null, now);
+        notifySubmitted(handover);
         return toVO(handover, true);
     }
 
@@ -375,7 +433,9 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         if (handover.getDueAt() == null) {
             handover.setDueAt(LocalDateTime.now(BUSINESS_ZONE).plusMinutes(Math.max(1, dueMinutes)));
         }
-        return transition(handover, STATUS_PENDING, "APPROVE", opinion);
+        DutyHandoverVO vo = transition(handover, STATUS_PENDING, "APPROVE", opinion);
+        notifyApproved(handover);
+        return vo;
     }
 
     @Override
@@ -396,7 +456,9 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             throw new ServiceException("只有待审核或待签字的交接单可以退回");
         }
         handover.setDueAt(null);
-        return transition(handover, STATUS_RETURNED, action, opinion);
+        DutyHandoverVO vo = transition(handover, STATUS_RETURNED, action, opinion);
+        notifyReturned(handover, opinion);
+        return vo;
     }
 
     @Override
@@ -455,6 +517,80 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         return StringUtils.hasText(opinion) ? opinion.strip() : null;
     }
 
+    /**
+     * 提交后通知独立审核人，排除交接双方与操作人。
+     *
+     * @param handover 交接单
+     */
+    private void notifySubmitted(DutyHandover handover) {
+        List<Long> reviewers = dutyNoticeService.receiversByPermission(handover.getOrgId(), REVIEW_PERMISSION);
+        reviewers.remove(handover.getOutgoingLeaderId());
+        reviewers.remove(handover.getIncomingLeaderId());
+        Long actorId = requireUserId();
+        reviewers.remove(actorId);
+        dutyNoticeService.push(DutyNoticeMessage.builder()
+                .sceneCode("HANDOVER_SUBMIT")
+                .orgId(handover.getOrgId())
+                .bizType("HANDOVER")
+                .bizId(handover.getHandoverId())
+                .bizPath("/duty/handovers?handoverId=" + handover.getHandoverId())
+                .title("交接单 " + handover.getHandoverNo() + " 待审核")
+                .content(handover.getOutgoingLeaderName() + " 已提交"
+                        + (handover.getShiftName() == null ? "" : handover.getShiftName() + " ")
+                        + "交接单，请审核")
+                .dedupKey("HANDOVER_SUBMIT:" + handover.getHandoverId() + ":" + System.currentTimeMillis())
+                .receiverIds(reviewers)
+                .excludeUserId(actorId)
+                .build());
+    }
+
+    /**
+     * 审核通过后通知接班人核对签字。
+     *
+     * @param handover 交接单
+     */
+    private void notifyApproved(DutyHandover handover) {
+        if (handover.getIncomingLeaderId() == null) {
+            return;
+        }
+        dutyNoticeService.push(DutyNoticeMessage.builder()
+                .sceneCode("HANDOVER_APPROVED")
+                .orgId(handover.getOrgId())
+                .bizType("HANDOVER")
+                .bizId(handover.getHandoverId())
+                .bizPath("/duty/handovers?handoverId=" + handover.getHandoverId())
+                .title("交接单 " + handover.getHandoverNo() + " 待签字")
+                .content("审核已通过，请核对交接事项后签字归档")
+                .dedupKey("HANDOVER_APPROVED:" + handover.getHandoverId())
+                .receiverIds(List.of(handover.getIncomingLeaderId()))
+                .excludeUserId(requireUserId())
+                .build());
+    }
+
+    /**
+     * 退回后通知交班人补正。
+     *
+     * @param handover 交接单
+     * @param opinion  退回意见
+     */
+    private void notifyReturned(DutyHandover handover, String opinion) {
+        if (handover.getOutgoingLeaderId() == null) {
+            return;
+        }
+        dutyNoticeService.push(DutyNoticeMessage.builder()
+                .sceneCode("HANDOVER_RETURNED")
+                .orgId(handover.getOrgId())
+                .bizType("HANDOVER")
+                .bizId(handover.getHandoverId())
+                .bizPath("/duty/handovers?handoverId=" + handover.getHandoverId())
+                .title("交接单 " + handover.getHandoverNo() + " 被退回补正")
+                .content(opinion)
+                .dedupKey("HANDOVER_RETURNED:" + handover.getHandoverId() + ":" + System.currentTimeMillis())
+                .receiverIds(List.of(handover.getOutgoingLeaderId()))
+                .excludeUserId(requireUserId())
+                .build());
+    }
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public DutyHandoverVO confirm(Long handoverId, DutyHandoverConfirmRequest request) {
@@ -494,6 +630,9 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         if (!STATUS_CONFIRMED.equals(handover.getHandoverStatus())) {
             throw new ServiceException("交接单签字后才可指派");
         }
+        if (!Objects.equals(handover.getIncomingLeaderId(), requireUserId())) {
+            throw new AccessDeniedException("只有接班值班长本人可以指派");
+        }
         assertManager();
         DutyHandoverItem item = itemMapper.selectById(itemId);
         if (item == null || !Objects.equals(item.getHandoverId(), handoverId)) {
@@ -503,6 +642,10 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         if (assignee == null || !Objects.equals(assignee.getOrgId(), handover.getOrgId())
                 || !Integer.valueOf(1).equals(assignee.getStatus())) {
             throw new ServiceException("指派对象必须是当前单位的有效用户");
+        }
+        if (groupMemberMapper.countLeaderGroupMember(
+                handover.getOrgId(), requireUserId(), assignee.getUserId()) == 0) {
+            throw new ServiceException("只能指派给本班组的组员");
         }
         if (item.getRecordId() != null) {
             DutyRecord record = recordMapper.selectById(item.getRecordId());

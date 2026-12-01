@@ -12,6 +12,7 @@ import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverSubmitRequest
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverAttachmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverTrackVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPendingShiftVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyShiftContextVO;
 import com.jtzn.emergency.duty.service.DutyHandoverService;
 import com.jtzn.emergency.system.pojo.response.UserOption;
@@ -79,7 +80,25 @@ public class DutyHandoverController {
     }
 
     /**
-     * 当前时刻的当班与下一班值班长，用于发起交接前展示与代为发起来源判断。
+     * 当前值班长已结束但还没有交班的班次列表。
+     */
+    @GetMapping("/pending-shifts")
+    @PreAuthorize("hasAuthority('emg:duty:handover:list')")
+    public ApiResult<List<DutyPendingShiftVO>> pendingShifts() {
+        return ApiResult.ok(handoverService.pendingShifts());
+    }
+
+    /**
+     * 接班指派候选人：当前值班长所带班组的组员。
+     */
+    @GetMapping("/assignee-options")
+    @PreAuthorize("hasAuthority('emg:duty:handover:assign')")
+    public ApiResult<List<UserOption>> assigneeOptions() {
+        return ApiResult.ok(handoverService.assigneeOptions());
+    }
+
+    /**
+     * 当前时刻的当班与下一班值班长，用于发起交接前展示。
      */
     @GetMapping("/shift-context")
     @PreAuthorize("hasAuthority('emg:duty:handover:list')")
