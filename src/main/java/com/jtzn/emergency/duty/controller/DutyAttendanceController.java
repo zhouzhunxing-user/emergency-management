@@ -61,8 +61,9 @@ public class DutyAttendanceController {
 
     @GetMapping("/emgDutyAttendance/exceptions")
     @PreAuthorize("hasAuthority('emg:duty:attendance:list')")
-    public ApiResult<List<DutyAttendanceVO>> exceptions(@RequestParam String month) {
-        return ApiResult.ok(attendanceService.exceptions(month));
+    public ApiResult<List<DutyAttendanceVO>> exceptions(@RequestParam String month,
+                                                        @RequestParam(defaultValue = "false") boolean includeHandled) {
+        return ApiResult.ok(attendanceService.exceptions(month, includeHandled));
     }
 
     @PostMapping("/emgDutyAttendance/{id}/handle")

@@ -1,12 +1,14 @@
 package com.jtzn.emergency.exception;
 
 import com.jtzn.emergency.common.ApiResult;
+import com.jtzn.emergency.common.constant.HttpStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.BindException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
@@ -162,7 +164,19 @@ public class GlobalExceptionHandler {
                     .build();
         }
         log.warn("业务异常: {}", e.getMessage());
-        return ApiResult.failed(e.getMessage(), null);
+        return ApiResult.error(String.valueOf(HttpStatus.BAD_REQUEST), e.getMessage(), null);
+    }
+
+    /**
+     * 处理请求内容类型不支持
+     *
+     * @param e 异常
+     * @return 统一响应
+     */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ApiResult<String> handleHttpMediaTypeNotSupportedException(HttpMediaTypeNotSupportedException e) {
+        log.warn("请求内容类型不支持: {}", e.getContentType());
+        return ApiResult.error(String.valueOf(HttpStatus.BAD_REQUEST), "请求格式不正确，请以 JSON 提交", null);
     }
 
     /**

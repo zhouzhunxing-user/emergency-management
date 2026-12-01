@@ -180,10 +180,12 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     }
 
     @Override
-    public List<DutyAttendanceVO> exceptions(String month) {
+    public List<DutyAttendanceVO> exceptions(String month, boolean includeHandled) {
         YearMonth yearMonth = parseMonth(month);
         return loadPeriod(yearMonth.atDay(1), yearMonth.atEndOfMonth(), null).stream()
-                .filter(this::isException).toList();
+                .filter(this::isException)
+                .filter(item -> includeHandled || !Integer.valueOf(1).equals(item.getExceptionHandled()))
+                .toList();
     }
 
     @Override

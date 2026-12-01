@@ -73,23 +73,7 @@ public class SysOrgServiceImpl implements SysOrgService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void add(SysOrgRequest request) {
-        SysOrg entity = new SysOrg();
-        BeanUtil.copyProperties(request, entity);
-        entity.setOrgId(null);
-        entity.setOrgPath("");
-        if (entity.getSortOrder() == null) {
-            entity.setSortOrder(0);
-        }
-        if (entity.getStatus() == null) {
-            entity.setStatus(1);
-        }
-        SysOrg parent = resolveParent(entity.getParentId());
-        orgDataScope.assertWritable(entity.getParentId() == null ? 0L : entity.getParentId());
-        resolveLevel(entity, parent);
-        orgMapper.insert(entity);
-        entity.setOrgPath(buildOrgPath(parent, entity.getOrgId()));
-        orgMapper.updateById(entity);
-        orgDefaultRoleService.initDefaultRoles(entity.getOrgId(), entity.getOrgName());
+        throw new ServiceException("机构由系统统一维护，不支持手工创建");
     }
 
     @Override

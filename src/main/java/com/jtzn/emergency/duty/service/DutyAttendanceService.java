@@ -25,7 +25,7 @@ public interface DutyAttendanceService {
 
     List<DutyAttendanceVO> list(String month, Long userId, String status);
 
-    List<DutyAttendanceVO> exceptions(String month);
+    List<DutyAttendanceVO> exceptions(String month, boolean includeHandled);
 
     void handle(Long attendanceId, AttendanceHandleRequest request);
 
