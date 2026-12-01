@@ -1,0 +1,196 @@
+package com.jtzn.emergency.resource.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.resource.entity.ResourceAttachment;
+import com.jtzn.emergency.resource.entity.ResourceMaterial;
+import com.jtzn.emergency.resource.entity.ResourceStockCheck;
+import com.jtzn.emergency.resource.entity.ResourceStockMove;
+import com.jtzn.emergency.resource.entity.ResourceTransfer;
+import com.jtzn.emergency.resource.mapper.ResourceAttachmentMapper;
+import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
+import com.jtzn.emergency.resource.mapper.ResourceStockCheckMapper;
+import com.jtzn.emergency.resource.mapper.ResourceStockMoveMapper;
+import com.jtzn.emergency.resource.mapper.ResourceTransferMapper;
+import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.mapper.SysUserMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.InputStreamResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * 应急资源附件：物资图片、出入库审批单、盘点报告附件、调拨附件。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ResourceAttachmentService {
+
+    private static final Set<String> TYPES = Set.of("MATERIAL", "STOCK_MOVE", "CHECK", "TRANSFER");
+    private static final long MAX_BYTES = 10 * 1024 * 1024L;
+
+    private final ResourceAttachmentMapper attachmentMapper;
+    private final ResourceMaterialMapper materialMapper;
+    private final ResourceStockMoveMapper moveMapper;
+    private final ResourceStockCheckMapper checkMapper;
+    private final ResourceTransferMapper transferMapper;
+    private final ResourceSupport support;
+    private final SysUserMapper userMapper;
+
+    @Value("${emergency.file.upload-dir:./uploads}")
+    private String uploadDir;
+
+    public List<Map<String, Object>> list(String bizType, Long bizId) {
+        assertBiz(bizType, bizId);
+        return attachmentMapper.selectList(new LambdaQueryWrapper<ResourceAttachment>()
+                        .eq(ResourceAttachment::getBizType, bizType)
+                        .eq(ResourceAttachment::getBizId, bizId)
+                        .orderByDesc(ResourceAttachment::getAttachmentId)).stream()
+                .map(this::toVO).toList();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Long upload(String bizType, Long bizId, MultipartFile file) {
+        assertBiz(bizType, bizId);
+        if (file == null || file.isEmpty()) {
+            throw new ServiceException("请选择要上传的文件");
+        }
+        if (file.getSize() > MAX_BYTES) {
+            throw new ServiceException("单个附件不能超过 10MB");
+        }
+        String originalName = StringUtils.hasText(file.getOriginalFilename())
+                ? Paths.get(file.getOriginalFilename()).getFileName().toString() : "附件";
+        originalName = originalName.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
+        if (originalName.length() > 120) {
+            originalName = originalName.substring(originalName.length() - 120);
+        }
+        String suffix = "";
+        int dot = originalName.lastIndexOf('.');
+        if (dot >= 0) {
+            suffix = originalName.substring(dot);
+        }
+        String storedName = UUID.randomUUID().toString().replace("-", "") + suffix;
+        Path root = root();
+        try {
+            Files.createDirectories(root);
+            try (InputStream inputStream = file.getInputStream()) {
+                Files.copy(inputStream, root.resolve(storedName), StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException ex) {
+            throw new ServiceException("附件保存失败");
+        }
+        ResourceAttachment attachment = new ResourceAttachment();
+        attachment.setOrgId(support.currentOrgId());
+        attachment.setBizType(bizType);
+        attachment.setBizId(bizId);
+        attachment.setFileName(originalName);
+        attachment.setStoredName(storedName);
+        attachment.setFileSize(file.getSize());
+        attachment.setContentType(file.getContentType());
+        attachment.setUploadedBy(support.userId());
+        attachmentMapper.insert(attachment);
+        log.info("资源附件上传：bizType={}，bizId={}，id={}", bizType, bizId, attachment.getAttachmentId());
+        return attachment.getAttachmentId();
+    }
+
+    public ResponseEntity<Resource> download(Long attachmentId) {
+        ResourceAttachment attachment = attachmentMapper.selectById(attachmentId);
+        if (attachment == null) {
+            throw new ServiceException("附件不存在");
+        }
+        assertBiz(attachment.getBizType(), attachment.getBizId());
+        Path root = root();
+        Path file = root.resolve(attachment.getStoredName()).normalize();
+        if (!file.startsWith(root) || !Files.exists(file)) {
+            throw new ServiceException("附件文件不存在");
+        }
+        try {
+            InputStream inputStream = Files.newInputStream(file);
+            String encodedName = URLEncoder.encode(attachment.getFileName(), StandardCharsets.UTF_8)
+                    .replace("+", "%20");
+            MediaType mediaType = StringUtils.hasText(attachment.getContentType())
+                    ? MediaType.parseMediaType(attachment.getContentType()) : MediaType.APPLICATION_OCTET_STREAM;
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + encodedName)
+                    .contentType(mediaType)
+                    .body(new InputStreamResource(inputStream));
+        } catch (IOException ex) {
+            throw new ServiceException("附件读取失败");
+        }
+    }
+
+    private void assertBiz(String bizType, Long bizId) {
+        if (!TYPES.contains(bizType)) {
+            throw new ServiceException("附件业务类型不支持");
+        }
+        if (bizId == null) {
+            throw new ServiceException("附件业务ID不能为空");
+        }
+        Set<Long> orgIds = support.readableOrgIds();
+        boolean exists = switch (bizType) {
+            case "MATERIAL" -> {
+                ResourceMaterial material = materialMapper.selectById(bizId);
+                yield material != null && orgIds.contains(material.getOrgId());
+            }
+            case "STOCK_MOVE" -> {
+                ResourceStockMove move = moveMapper.selectById(bizId);
+                yield move != null && orgIds.contains(move.getOrgId());
+            }
+            case "CHECK" -> {
+                ResourceStockCheck check = checkMapper.selectById(bizId);
+                yield check != null && orgIds.contains(check.getOrgId());
+            }
+            default -> {
+                ResourceTransfer transfer = transferMapper.selectById(bizId);
+                yield transfer != null && (orgIds.contains(transfer.getOrgId())
+                        || orgIds.contains(transfer.getToOrgId()));
+            }
+        };
+        if (!exists) {
+            throw new ServiceException("业务单据不存在或不在当前范围");
+        }
+    }
+
+    private Map<String, Object> toVO(ResourceAttachment attachment) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("attachmentId", attachment.getAttachmentId());
+        row.put("bizType", attachment.getBizType());
+        row.put("bizId", attachment.getBizId());
+        row.put("fileName", attachment.getFileName());
+        row.put("fileSize", attachment.getFileSize());
+        row.put("contentType", attachment.getContentType());
+        row.put("createTime", attachment.getCreateTime());
+        if (attachment.getUploadedBy() != null) {
+            SysUser user = userMapper.selectById(attachment.getUploadedBy());
+            row.put("uploaderName", user == null ? null : user.getNickName());
+        }
+        return row;
+    }
+
+    private Path root() {
+        return Paths.get(uploadDir, "resource-attachments").toAbsolutePath().normalize();
+    }
+}

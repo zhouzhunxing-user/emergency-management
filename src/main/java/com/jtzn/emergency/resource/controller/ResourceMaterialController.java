@@ -40,6 +40,9 @@ public class ResourceMaterialController {
     public record AuditRequest(boolean approved, String remark) {
     }
 
+    public record ExceptionRequest(String note) {
+    }
+
     // ------------------------------------------------------------------ 分类与仓库
 
     @GetMapping("/categories")
@@ -198,6 +201,32 @@ public class ResourceMaterialController {
         return ApiResult.ok();
     }
 
+    @GetMapping("/transfers/{id}/logs")
+    @PreAuthorize("hasAuthority('resource:material:list')")
+    public ApiResult<List<com.jtzn.emergency.resource.entity.ResourceTransferLog>> transferLogs(
+            @PathVariable Long id) {
+        return ApiResult.ok(materialService.listTransferLogs(id));
+    }
+
+    @PostMapping("/transfers/{id}/exception")
+    @PreAuthorize("hasAnyAuthority('resource:transfer:create', 'resource:transfer:approve',"
+            + " 'resource:transfer:outbound', 'resource:transfer:sign')")
+    public ApiResult<Void> markTransferException(@PathVariable Long id,
+                                                 @RequestBody ExceptionRequest request) {
+        materialService.markTransferException(id, request.note());
+        return ApiResult.ok();
+    }
+
+    @GetMapping("/transfers/export")
+    @PreAuthorize("hasAuthority('resource:material:export')")
+    public ResponseEntity<byte[]> exportTransferPlan() {
+        String content = materialService.exportTransferPlanCsv();
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"resource-transfer-plan.csv\"")
+                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .body(content.getBytes(StandardCharsets.UTF_8));
+    }
+
     // ------------------------------------------------------------------ 盘点
 
     @GetMapping("/checks")
@@ -223,5 +252,21 @@ public class ResourceMaterialController {
     public ApiResult<Void> auditCheck(@PathVariable Long id, @RequestBody AuditRequest request) {
         materialService.approveCheck(id, request.approved(), request.remark());
         return ApiResult.ok();
+    }
+
+    @GetMapping("/checks/{id}/report")
+    @PreAuthorize("hasAuthority('resource:material:list')")
+    public ApiResult<Map<String, Object>> checkReport(@PathVariable Long id) {
+        return ApiResult.ok(materialService.checkReport(id));
+    }
+
+    @GetMapping("/checks/{id}/export")
+    @PreAuthorize("hasAuthority('resource:material:export')")
+    public ResponseEntity<byte[]> exportCheck(@PathVariable Long id) {
+        String content = materialService.exportCheckCsv(id);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"stock-check-diff.csv\"")
+                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .body(content.getBytes(StandardCharsets.UTF_8));
     }
 }

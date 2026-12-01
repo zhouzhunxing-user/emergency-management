@@ -11,12 +11,14 @@ import com.jtzn.emergency.resource.entity.ResourceStockCheck;
 import com.jtzn.emergency.resource.entity.ResourceStockCheckItem;
 import com.jtzn.emergency.resource.entity.ResourceStockMove;
 import com.jtzn.emergency.resource.entity.ResourceTransfer;
+import com.jtzn.emergency.resource.entity.ResourceTransferLog;
 import com.jtzn.emergency.resource.entity.ResourceWarehouse;
 import com.jtzn.emergency.resource.mapper.ResourceCategoryMapper;
 import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
 import com.jtzn.emergency.resource.mapper.ResourceStockCheckItemMapper;
 import com.jtzn.emergency.resource.mapper.ResourceStockCheckMapper;
 import com.jtzn.emergency.resource.mapper.ResourceStockMoveMapper;
+import com.jtzn.emergency.resource.mapper.ResourceTransferLogMapper;
 import com.jtzn.emergency.resource.mapper.ResourceTransferMapper;
 import com.jtzn.emergency.resource.mapper.ResourceWarehouseMapper;
 import lombok.RequiredArgsConstructor;
@@ -55,6 +57,7 @@ public class ResourceMaterialService {
     private final ResourceMaterialMapper materialMapper;
     private final ResourceStockMoveMapper moveMapper;
     private final ResourceTransferMapper transferMapper;
+    private final ResourceTransferLogMapper transferLogMapper;
     private final ResourceStockCheckMapper checkMapper;
     private final ResourceStockCheckItemMapper checkItemMapper;
     private final ResourceSupport support;
@@ -446,6 +449,7 @@ public class ResourceMaterialService {
         request.setPriority(StringUtils.hasText(request.getPriority()) ? request.getPriority() : "NORMAL");
         transferMapper.insert(request);
         notifyTransferApproval(request, material);
+        appendTransferLog(request, "CREATE", "提交调拨申请");
         return request.getTransferId();
     }
 
@@ -467,6 +471,8 @@ public class ResourceMaterialService {
             transfer.setRejectReason(reason);
         }
         transferMapper.updateById(transfer);
+        appendTransferLog(transfer, approved ? "APPROVE" : "REJECT",
+                approved ? "审批通过" : "驳回：" + reason);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -485,6 +491,7 @@ public class ResourceMaterialService {
         transfer.setStatus("OUTBOUND");
         transfer.setOutTime(LocalDateTime.now());
         transferMapper.updateById(transfer);
+        appendTransferLog(transfer, "OUTBOUND", "调拨出库");
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -502,6 +509,7 @@ public class ResourceMaterialService {
         transfer.setStatus("SIGNED");
         transfer.setSignTime(LocalDateTime.now());
         transferMapper.updateById(transfer);
+        appendTransferLog(transfer, "SIGN", "调入方签收");
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -540,6 +548,7 @@ public class ResourceMaterialService {
         transfer.setStatus("RETURNED");
         transfer.setReturnTime(LocalDateTime.now());
         transferMapper.updateById(transfer);
+        appendTransferLog(transfer, "RETURN", "物资归还");
     }
 
     /**
@@ -852,6 +861,129 @@ public class ResourceMaterialService {
 
     private String decimal(BigDecimal value) {
         return value == null ? "0" : value.stripTrailingZeros().toPlainString();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void markTransferException(Long id, String note) {
+        support.assertLocalWrite();
+        if (!StringUtils.hasText(note)) {
+            throw new ServiceException("请填写异常说明");
+        }
+        ResourceTransfer transfer = requireTransfer(id);
+        transfer.setExceptionNote(note.strip());
+        transferMapper.updateById(transfer);
+        appendTransferLog(transfer, "EXCEPTION", note.strip());
+    }
+
+    public List<ResourceTransferLog> listTransferLogs(Long id) {
+        requireTransfer(id);
+        return transferLogMapper.selectList(new LambdaQueryWrapper<ResourceTransferLog>()
+                .eq(ResourceTransferLog::getTransferId, id)
+                .orderByAsc(ResourceTransferLog::getLogId));
+    }
+
+    public String exportTransferPlanCsv() {
+        List<Map<String, Object>> rows = listTransfers(null, null);
+        StringWriter output = new StringWriter();
+        try (var csv = CsvUtil.getWriter(output)) {
+            csv.writeLine("调拨单", "物资", "数量", "单位", "调出机构", "调入机构", "调入位置", "优先级",
+                    "申请人", "状态", "计划送达", "出库时间", "签收时间", "归还时间", "异常说明");
+            for (Map<String, Object> row : rows) {
+                csv.writeLine(safe(row.get("transferNo")), safe(row.get("materialName")),
+                        String.valueOf(row.get("quantity")), safe(row.get("unit")),
+                        safe(row.get("fromOrgName")), safe(row.get("toOrgName")), safe(row.get("toLocation")),
+                        priorityText(String.valueOf(row.get("priority"))), safe(row.get("applicant")),
+                        transferStatusText(String.valueOf(row.get("status"))), safe(row.get("planTime")),
+                        safe(row.get("outTime")), safe(row.get("signTime")), safe(row.get("returnTime")),
+                        safe(row.get("exceptionNote")));
+            }
+        }
+        return "\uFEFF" + output;
+    }
+
+    public Map<String, Object> checkReport(Long checkId) {
+        Map<String, Object> detail = checkDetail(checkId);
+        @SuppressWarnings("unchecked")
+        List<ResourceStockCheckItem> items = (List<ResourceStockCheckItem>) detail.get("items");
+        BigDecimal bookTotal = ZERO;
+        BigDecimal realTotal = ZERO;
+        BigDecimal diffTotal = ZERO;
+        long diffCount = 0;
+        for (ResourceStockCheckItem item : items) {
+            bookTotal = bookTotal.add(item.getBookQty());
+            realTotal = realTotal.add(item.getRealQty());
+            diffTotal = diffTotal.add(item.getDiffQty());
+            if (item.getDiffQty().compareTo(ZERO) != 0) {
+                diffCount++;
+            }
+        }
+        Map<String, Object> report = new LinkedHashMap<>(detail);
+        report.put("diffCount", diffCount);
+        report.put("bookTotal", bookTotal);
+        report.put("realTotal", realTotal);
+        report.put("diffTotal", diffTotal);
+        return report;
+    }
+
+    public String exportCheckCsv(Long checkId) {
+        ResourceStockCheck check = checkMapper.selectById(checkId);
+        if (check == null || !support.readableOrgIds().contains(check.getOrgId())) {
+            throw new ServiceException("盘点单不存在");
+        }
+        List<ResourceStockCheckItem> items = checkItemMapper.selectList(new LambdaQueryWrapper<ResourceStockCheckItem>()
+                .eq(ResourceStockCheckItem::getCheckId, checkId)
+                .orderByAsc(ResourceStockCheckItem::getItemId));
+        StringWriter output = new StringWriter();
+        try (var csv = CsvUtil.getWriter(output)) {
+            csv.writeLine("盘点单", "仓库", "盘点日期", "物资", "账面数量", "实盘数量", "差异", "单位", "状态");
+            for (ResourceStockCheckItem item : items) {
+                csv.writeLine(safe(check.getCheckNo()), warehouseName(check.getWarehouseId()),
+                        String.valueOf(check.getCheckDate()), safe(item.getMaterialName()),
+                        decimal(item.getBookQty()), decimal(item.getRealQty()), decimal(item.getDiffQty()),
+                        safe(item.getUnit()), checkStatusText(check.getStatus()));
+            }
+        }
+        return "\uFEFF" + output;
+    }
+
+    private void appendTransferLog(ResourceTransfer transfer, String action, String remark) {
+        ResourceTransferLog log = new ResourceTransferLog();
+        log.setOrgId(transfer.getFromOrgId() == null ? transfer.getOrgId() : transfer.getFromOrgId());
+        log.setTransferId(transfer.getTransferId());
+        log.setAction(action);
+        log.setOperator(support.userName());
+        log.setRemark(remark);
+        transferLogMapper.insert(log);
+    }
+
+    private String priorityText(String priority) {
+        return switch (priority) {
+            case "LOW" -> "低";
+            case "HIGH" -> "高";
+            case "URGENT" -> "紧急";
+            default -> "普通";
+        };
+    }
+
+    private String transferStatusText(String status) {
+        return switch (status) {
+            case "APPROVED" -> "已审批";
+            case "OUTBOUND" -> "已出库";
+            case "SIGNED" -> "已签收";
+            case "RETURNED" -> "已归还";
+            case "REJECTED" -> "已驳回";
+            default -> "待审批";
+        };
+    }
+
+    private String checkStatusText(String status) {
+        return switch (status) {
+            case "DIFF_PENDING" -> "差异待审批";
+            case "ADJUSTED" -> "已调整";
+            case "REJECTED" -> "已驳回";
+            case "DRAFT" -> "草稿";
+            default -> "盘点中";
+        };
     }
 
     // ------------------------------------------------------------------ 概览
