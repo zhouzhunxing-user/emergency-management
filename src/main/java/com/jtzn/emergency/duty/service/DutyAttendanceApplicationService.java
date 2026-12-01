@@ -21,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.time.ZoneId;
@@ -42,6 +43,7 @@ public class DutyAttendanceApplicationService {
     private final SysUserRoleMapper roleMapper;
     private final SysOrgMapper orgMapper;
     private final OrgScopeService orgScopeService;
+    private final DutyConfigService configService;
 
     public List<DutyAttendanceApplication> list(boolean team, String month) {
         AuthPrincipal actor = principal();
@@ -89,9 +91,35 @@ public class DutyAttendanceApplicationService {
             }
             application.setStartTime(request.startTime());
             application.setEndTime(request.endTime());
+            if ("OVERTIME".equals(request.type())) {
+                assertOvertimeWithinLimit(actor, application);
+            }
         }
         mapper.insert(application);
         return application.getApplicationId();
+    }
+
+    /** 月度加班上限为 0 表示不限制。 */
+    private void assertOvertimeWithinLimit(AuthPrincipal actor, DutyAttendanceApplication application) {
+        int limitHours = configService.getAttendanceRule(actor.orgId()).getOvertimeMonthlyLimit();
+        if (limitHours <= 0) return;
+        YearMonth month = YearMonth.from(application.getStartTime());
+        long approvedMinutes = mapper.selectList(new LambdaQueryWrapper<DutyAttendanceApplication>()
+                        .select(DutyAttendanceApplication::getStartTime, DutyAttendanceApplication::getEndTime)
+                        .eq(DutyAttendanceApplication::getOrgId, actor.orgId())
+                        .eq(DutyAttendanceApplication::getApplicantId, actor.userId())
+                        .eq(DutyAttendanceApplication::getApplicationType, "OVERTIME")
+                        .eq(DutyAttendanceApplication::getStatus, "APPROVED")
+                        .ge(DutyAttendanceApplication::getStartTime, month.atDay(1).atStartOfDay())
+                        .lt(DutyAttendanceApplication::getStartTime, month.plusMonths(1).atDay(1).atStartOfDay()))
+                .stream()
+                .mapToLong(row -> Duration.between(row.getStartTime(), row.getEndTime()).toMinutes())
+                .sum();
+        long requested = Duration.between(application.getStartTime(), application.getEndTime()).toMinutes();
+        if (approvedMinutes + requested > limitHours * 60L) {
+            throw new ServiceException("本月加班申请累计已达上限 " + limitHours + " 小时（已批 "
+                    + approvedMinutes / 60 + " 小时，本次 " + requested / 60 + " 小时）");
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -119,6 +147,45 @@ public class DutyAttendanceApplicationService {
         row.setReviewRemark(StringUtils.hasText(request.remark()) ? request.remark().trim() : null);
         row.setReviewedAt(now());
         mapper.updateById(row);
+        applyApproved(row, actor);
+    }
+
+    /** 审批通过后把结果落回考勤：申诉通过消掉异常，请假通过把对应班次标为请假。 */
+    private void applyApproved(DutyAttendanceApplication row, AuthPrincipal actor) {
+        if (!"APPROVED".equals(row.getStatus())) return;
+        boolean appeal = "APPEAL".equals(row.getApplicationType());
+        boolean leave = "LEAVE".equals(row.getApplicationType());
+        if (!appeal && !leave) return;
+        List<DutyAttendance> targets = appeal
+                ? attendanceMapper.selectList(new LambdaQueryWrapper<DutyAttendance>()
+                    .eq(DutyAttendance::getAttendanceId, row.getAttendanceId()).last("FOR UPDATE"))
+                : attendanceMapper.selectList(new LambdaQueryWrapper<DutyAttendance>()
+                    .eq(DutyAttendance::getOrgId, row.getOrgId())
+                    .eq(DutyAttendance::getUserId, row.getApplicantId())
+                    .ne(DutyAttendance::getAttendanceStatus, DutyAttendanceStatus.LEAVE)
+                    .ge(DutyAttendance::getAttendanceDate, row.getStartTime().toLocalDate())
+                    .le(DutyAttendance::getAttendanceDate, row.getEndTime().toLocalDate()).last("FOR UPDATE"));
+        String opinion = StringUtils.hasText(row.getReviewRemark()) ? row.getReviewRemark().trim() : null;
+        String remark = appeal
+                ? "申诉通过：" + (opinion == null ? "异常已核实" : opinion)
+                : "请假申请已批准" + (opinion == null ? "" : "：" + opinion);
+        LocalDateTime now = now();
+        for (DutyAttendance attendance : targets) {
+            if (leave && !DutyAttendanceStatus.onLeave(attendance.getScheduledStart(),
+                    attendance.getScheduledEnd(), attendance.getAttendanceDate(), List.of(row))) {
+                continue;
+            }
+            attendance.setExceptionHandled(1);
+            attendance.setExceptionRemark(remark);
+            attendance.setHandledBy(actor.userId());
+            attendance.setHandledTime(now);
+            if (leave) {
+                attendance.setAttendanceStatus(DutyAttendanceStatus.LEAVE);
+                attendance.setLateMinutes(0);
+                attendance.setEarlyMinutes(0);
+            }
+            attendanceMapper.updateById(attendance);
+        }
     }
 
     private void validateAppeal(Long attendanceId, AuthPrincipal actor) {

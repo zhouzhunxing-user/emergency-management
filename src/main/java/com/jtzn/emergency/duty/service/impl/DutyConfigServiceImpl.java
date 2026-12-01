@@ -90,7 +90,11 @@ public class DutyConfigServiceImpl implements DutyConfigService {
 
     @Override
     public DutyAttendanceRule getAttendanceRule() {
-        Long orgId = currentOrgId();
+        return getAttendanceRule(currentOrgId());
+    }
+
+    @Override
+    public DutyAttendanceRule getAttendanceRule(Long orgId) {
         DutyAttendanceRule rule = attendanceRuleMapper.selectOne(new LambdaQueryWrapper<DutyAttendanceRule>()
                 .eq(DutyAttendanceRule::getOrgId, orgId)
                 .last("LIMIT 1"));
@@ -107,15 +111,15 @@ public class DutyConfigServiceImpl implements DutyConfigService {
                 .last("LIMIT 1"));
         boolean insert = entity == null;
         if (insert) {
-            entity = new DutyAttendanceRule();
-            entity.setOrgId(orgId);
+            entity = defaultRule(orgId);
         }
         entity.setLateToleranceMinutes(request.getLateToleranceMinutes());
         entity.setEarlyToleranceMinutes(request.getEarlyToleranceMinutes());
-        entity.setWorkHoursPerDay(request.getWorkHoursPerDay());
         entity.setOvertimeMonthlyLimit(request.getOvertimeMonthlyLimit());
-        entity.setCheckinRequired(request.getCheckinRequired());
-        entity.setReminderEnabled(request.getReminderEnabled());
+        // 以下三项当前业务未消费，前端不再展示；不传则保留原值，兼容旧调用方。
+        if (request.getWorkHoursPerDay() != null) entity.setWorkHoursPerDay(request.getWorkHoursPerDay());
+        if (request.getCheckinRequired() != null) entity.setCheckinRequired(request.getCheckinRequired());
+        if (request.getReminderEnabled() != null) entity.setReminderEnabled(request.getReminderEnabled());
         if (insert) {
             attendanceRuleMapper.insert(entity);
         } else {
@@ -244,9 +248,9 @@ public class DutyConfigServiceImpl implements DutyConfigService {
     }
 
     private void validateRule(DutyAttendanceRuleRequest request) {
-        validateFlag(request.getCheckinRequired(), "签到要求");
-        validateFlag(request.getReminderEnabled(), "考勤提醒");
-        if (request.getWorkHoursPerDay() == null || request.getWorkHoursPerDay().compareTo(BigDecimal.ONE) < 0) {
+        if (request.getCheckinRequired() != null) validateFlag(request.getCheckinRequired(), "签到要求");
+        if (request.getReminderEnabled() != null) validateFlag(request.getReminderEnabled(), "考勤提醒");
+        if (request.getWorkHoursPerDay() != null && request.getWorkHoursPerDay().compareTo(BigDecimal.ONE) < 0) {
             throw new ServiceException("每日工作时长不能小于1小时");
         }
     }

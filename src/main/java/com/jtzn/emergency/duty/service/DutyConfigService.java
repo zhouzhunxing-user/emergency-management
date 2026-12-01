@@ -24,6 +24,9 @@ public interface DutyConfigService {
 
     DutyAttendanceRule getAttendanceRule();
 
+    /** 指定机构的考勤规则，未配置时返回默认值；供审批、推送等无当前机构上下文的场景使用。 */
+    DutyAttendanceRule getAttendanceRule(Long orgId);
+
     void saveAttendanceRule(DutyAttendanceRuleRequest request);
 
     List<DutySpecialDate> listSpecialDates();

@@ -2,7 +2,10 @@ package com.jtzn.emergency.duty.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.duty.entity.DutyAttendance;
+import com.jtzn.emergency.duty.entity.DutyAttendanceApplication;
+import com.jtzn.emergency.duty.entity.DutyAttendanceRule;
 import com.jtzn.emergency.duty.entity.DutyAttendanceSyncLog;
+import com.jtzn.emergency.duty.mapper.DutyAttendanceApplicationMapper;
 import com.jtzn.emergency.duty.mapper.DutyAttendanceMapper;
 import com.jtzn.emergency.duty.mapper.DutyAttendanceSyncLogMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendanceHandleRequest;
@@ -12,6 +15,7 @@ import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceSummar
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceVO;
 import com.jtzn.emergency.duty.service.DutyAttendanceService;
 import com.jtzn.emergency.duty.service.DutyAttendanceStatus;
+import com.jtzn.emergency.duty.service.DutyConfigService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysOrg;
@@ -60,6 +64,8 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     private final SysOrgMapper orgMapper;
     private final SysUserRoleMapper userRoleMapper;
     private final OrgScopeService orgScopeService;
+    private final DutyAttendanceApplicationMapper applicationMapper;
+    private final DutyConfigService configService;
 
     @Value("${emergency.duty.demo-enabled:false}")
     private boolean demoEnabled;
@@ -176,12 +182,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     @Override
     public List<DutyAttendanceVO> exceptions(String month) {
         YearMonth yearMonth = parseMonth(month);
-        LambdaQueryWrapper<DutyAttendance> wrapper = scopeWrapper()
-                .ge(DutyAttendance::getAttendanceDate, yearMonth.atDay(1))
-                .le(DutyAttendance::getAttendanceDate, yearMonth.atEndOfMonth())
-                .orderByDesc(DutyAttendance::getAttendanceDate)
-                .orderByAsc(DutyAttendance::getUserId);
-        return preferSource(toVOList(attendanceMapper.selectList(wrapper))).stream()
+        return loadPeriod(yearMonth.atDay(1), yearMonth.atEndOfMonth(), null).stream()
                 .filter(this::isException).toList();
     }
 
@@ -231,8 +232,8 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         if (record.getAttendanceDate() == null) {
             throw new ServiceException("考勤日期为空");
         }
-        String status = StringUtils.hasText(record.getStatus()) ? record.getStatus() : "NORMAL";
-        if (!ALLOWED_STATUS.contains(status)) {
+        String pushedStatus = StringUtils.hasText(record.getStatus()) ? record.getStatus() : null;
+        if (pushedStatus != null && !ALLOWED_STATUS.contains(pushedStatus)) {
             throw new ServiceException("考勤状态不正确");
         }
         SysUser user = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
@@ -242,6 +243,13 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         if (user == null) {
             throw new ServiceException("外部工号未匹配到启用用户");
         }
+        // 外部给了状态就信外部；没给就按本机构考勤规则（迟到/早退容忍）自己判。
+        DutyAttendanceRule rule = pushedStatus == null ? configService.getAttendanceRule(user.getOrgId()) : null;
+        DutyAttendanceStatus.Judgement judgement = pushedStatus != null ? null
+                : DutyAttendanceStatus.judge(record.getScheduledStart(), record.getScheduledEnd(),
+                record.getCheckInTime(), record.getCheckOutTime(),
+                record.getLateMinutes(), record.getEarlyMinutes(),
+                rule.getLateToleranceMinutes(), rule.getEarlyToleranceMinutes());
         DutyAttendance entity = attendanceMapper.selectOne(new LambdaQueryWrapper<DutyAttendance>()
                 .eq(DutyAttendance::getExternalRecordId, record.getRecordId())
                 .last("LIMIT 1"));
@@ -263,10 +271,12 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         entity.setScheduledEnd(record.getScheduledEnd());
         entity.setCheckInTime(record.getCheckInTime());
         entity.setCheckOutTime(record.getCheckOutTime());
-        entity.setAttendanceStatus(status);
-        entity.setLateMinutes(Math.max(0, safe(record.getLateMinutes())));
-        entity.setEarlyMinutes(Math.max(0, safe(record.getEarlyMinutes())));
-        entity.setWorkMinutes(Math.max(0, safe(record.getWorkMinutes())));
+        entity.setAttendanceStatus(pushedStatus != null ? pushedStatus : judgement.status());
+        entity.setLateMinutes(pushedStatus != null ? Math.max(0, safe(record.getLateMinutes())) : judgement.lateMinutes());
+        entity.setEarlyMinutes(pushedStatus != null ? Math.max(0, safe(record.getEarlyMinutes())) : judgement.earlyMinutes());
+        entity.setWorkMinutes(record.getWorkMinutes() != null ? Math.max(0, record.getWorkMinutes())
+                : record.getCheckInTime() != null && record.getCheckOutTime() != null
+                ? (int) Duration.between(record.getCheckInTime(), record.getCheckOutTime()).toMinutes() : 0);
         entity.setExternalUpdatedAt(record.getExternalUpdatedAt());
         entity.setSyncTime(LocalDateTime.now());
         entity.setRawPayload(record.getRawPayload());
@@ -333,10 +343,40 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
                     .noneMatch(synced -> matchesShift(synced, row)))
                     .forEach(result::add);
         }
+        markApprovedLeave(result, orgIds, scopedUserId, start, end);
         result.sort(Comparator.comparing(DutyAttendanceVO::getAttendanceDate).reversed()
                 .thenComparing(DutyAttendanceVO::getUserId)
                 .thenComparing(DutyAttendanceVO::getScheduledStart, Comparator.nullsLast(Comparator.naturalOrder())));
         return result;
+    }
+
+    /**
+     * 已批准请假覆盖的班次一律按请假展示：外部还没推、推成缺勤、演示数据都盖掉，
+     * 保证“批了假考勤还缺勤”这种自相矛盾在任何来源下都不会出现。
+     */
+    private void markApprovedLeave(List<DutyAttendanceVO> rows, Set<Long> orgIds, Long scopedUserId,
+                                   LocalDate start, LocalDate end) {
+        Map<Long, List<DutyAttendanceApplication>> leavesByUser = applicationMapper.selectList(
+                        new LambdaQueryWrapper<DutyAttendanceApplication>()
+                                .select(DutyAttendanceApplication::getApplicantId, DutyAttendanceApplication::getStartTime,
+                                        DutyAttendanceApplication::getEndTime)
+                                .in(DutyAttendanceApplication::getOrgId, orgIds)
+                                .eq(scopedUserId != null, DutyAttendanceApplication::getApplicantId, scopedUserId)
+                                .eq(DutyAttendanceApplication::getApplicationType, "LEAVE")
+                                .eq(DutyAttendanceApplication::getStatus, "APPROVED")
+                                .lt(DutyAttendanceApplication::getStartTime, end.plusDays(1).atStartOfDay())
+                                .gt(DutyAttendanceApplication::getEndTime, start.atStartOfDay()))
+                .stream().collect(Collectors.groupingBy(DutyAttendanceApplication::getApplicantId));
+        if (leavesByUser.isEmpty()) return;
+        for (DutyAttendanceVO row : rows) {
+            if (DutyAttendanceStatus.LEAVE.equals(row.getAttendanceStatus())) continue;
+            if (DutyAttendanceStatus.onLeave(row.getScheduledStart(), row.getScheduledEnd(), row.getAttendanceDate(),
+                    leavesByUser.getOrDefault(row.getUserId(), List.of()))) {
+                row.setAttendanceStatus(DutyAttendanceStatus.LEAVE);
+                row.setLateMinutes(0);
+                row.setEarlyMinutes(0);
+            }
+        }
     }
 
     /** 已落库的初始化记录正常参与统计；同一班次有实际推送后优先采用推送行。 */
