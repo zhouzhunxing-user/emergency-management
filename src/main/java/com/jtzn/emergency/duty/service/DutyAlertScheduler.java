@@ -40,6 +40,8 @@ public class DutyAlertScheduler {
     private static final String SCENE_PATROL_OVERDUE = "PATROL_OVERDUE";
     private static final String SCENE_PATROL_RECTIFY = "PATROL_RECTIFY_DUE";
     private static final String SCENE_DOCUMENT_OVERDUE = "DOCUMENT_APPROVAL_OVERDUE";
+    private static final String SCENE_ATTENDANCE_EXCEPTION = "ATTENDANCE_EXCEPTION";
+    private static final String ATTENDANCE_PERMISSION = "emg:duty:attendance:list";
     private static final int BATCH_LIMIT = 200;
     private static final int PATROL_GRACE_MINUTES = 30;
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("MM-dd HH:mm");
@@ -76,6 +78,73 @@ public class DutyAlertScheduler {
         } catch (RuntimeException ex) {
             log.warn("收发文审批超时扫描失败", ex);
         }
+        try {
+            scanAttendance(now);
+        } catch (RuntimeException ex) {
+            log.warn("考勤异常提醒扫描失败", ex);
+        }
+    }
+
+    /**
+     * 当天出现迟到、早退或缺勤时，提醒本人与机构考勤管理人员。
+     * 仅对启用了“考勤提醒”的机构生效，已处理的异常不再提醒。
+     *
+     * @param now 当前时间
+     */
+    private void scanAttendance(LocalDateTime now) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT a.attendance_id attendanceId,a.org_id orgId,a.user_id userId,a.attendance_status status,"
+                        + "a.late_minutes lateMinutes,a.early_minutes earlyMinutes,a.shift_name shiftName,u.nick_name userName"
+                        + " FROM emg_duty_attendance a"
+                        + " LEFT JOIN sys_user u ON u.user_id=a.user_id"
+                        + " WHERE a.deleted=0 AND a.attendance_date=:date"
+                        + " AND a.attendance_status IN ('LATE','EARLY','ABSENT')"
+                        + " AND (a.exception_handled IS NULL OR a.exception_handled=0)"
+                        + " AND EXISTS (SELECT 1 FROM emg_duty_attendance_rule r"
+                        + " WHERE r.org_id=a.org_id AND r.deleted=0 AND r.reminder_enabled=1)"
+                        + " ORDER BY a.attendance_id LIMIT " + BATCH_LIMIT,
+                new MapSqlParameterSource("date", now.toLocalDate()));
+        for (Map<String, Object> row : rows) {
+            Long orgId = ((Number) row.get("orgId")).longValue();
+            Long attendanceId = ((Number) row.get("attendanceId")).longValue();
+            Set<Long> receivers = new LinkedHashSet<>(
+                    dutyNoticeService.receiversByPermission(orgId, ATTENDANCE_PERMISSION));
+            if (row.get("userId") != null) {
+                receivers.add(((Number) row.get("userId")).longValue());
+            }
+            receivers.remove(null);
+            if (receivers.isEmpty()) {
+                continue;
+            }
+            String status = String.valueOf(row.get("status"));
+            String label = switch (status) {
+                case "LATE" -> "迟到";
+                case "EARLY" -> "早退";
+                default -> "缺勤";
+            };
+            String detail = switch (status) {
+                case "LATE" -> "迟到 " + number(row.get("lateMinutes")) + " 分钟";
+                case "EARLY" -> "早退 " + number(row.get("earlyMinutes")) + " 分钟";
+                default -> "未签到";
+            };
+            String name = row.get("userName") == null ? "员工" : String.valueOf(row.get("userName"));
+            String shift = row.get("shiftName") == null ? "当日班次" : String.valueOf(row.get("shiftName"));
+            dutyNoticeService.push(DutyNoticeMessage.builder()
+                    .sceneCode(SCENE_ATTENDANCE_EXCEPTION)
+                    .orgId(orgId)
+                    .bizType("ATTENDANCE")
+                    .bizId(attendanceId)
+                    .bizPath("/duty/attendance?date=" + now.toLocalDate())
+                    .title("考勤异常：" + name + " " + label)
+                    .content(shift + " " + detail + "，请及时核实处理")
+                    .dedupKey("ATTENDANCE_EXCEPTION:" + attendanceId)
+                    .receiverIds(new ArrayList<>(receivers))
+                    .build());
+        }
+    }
+
+    private String number(Object value) {
+        return value == null ? "0" : String.valueOf(value);
     }
 
     /**

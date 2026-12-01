@@ -6,6 +6,7 @@ import com.jtzn.emergency.duty.entity.DutySpecialDate;
 import com.jtzn.emergency.duty.pojo.request.dutyConfig.DutyAttendanceRuleRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyConfig.DutyShiftRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyConfig.DutySpecialDateRequest;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 
@@ -21,6 +22,20 @@ public interface DutyConfigService {
     void updateShift(DutyShiftRequest request);
 
     void deleteShift(Long shiftId);
+
+    /** 导出当前机构班次 CSV。 */
+    String exportShiftsCsv();
+
+    /** 班次导入模板 CSV。 */
+    String shiftTemplateCsv();
+
+    /**
+     * 导入班次 CSV，逐行复用新增校验。
+     *
+     * @param file CSV 文件
+     * @return 导入条数
+     */
+    int importShifts(MultipartFile file);
 
     DutyAttendanceRule getAttendanceRule();
 

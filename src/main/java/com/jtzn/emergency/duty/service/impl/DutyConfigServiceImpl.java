@@ -11,6 +11,7 @@ import com.jtzn.emergency.duty.pojo.request.dutyConfig.DutyAttendanceRuleRequest
 import com.jtzn.emergency.duty.pojo.request.dutyConfig.DutyShiftRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyConfig.DutySpecialDateRequest;
 import com.jtzn.emergency.duty.service.DutyConfigService;
+import com.jtzn.emergency.duty.support.DutyShiftCsv;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
@@ -19,6 +20,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -89,6 +91,37 @@ public class DutyConfigServiceImpl implements DutyConfigService {
     }
 
     @Override
+    public String exportShiftsCsv() {
+        return DutyShiftCsv.export(listShifts());
+    }
+
+    @Override
+    public String shiftTemplateCsv() {
+        return DutyShiftCsv.template();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public int importShifts(MultipartFile file) {
+        var rows = DutyShiftCsv.read(file);
+        int index = 1;
+        for (var row : rows) {
+            DutyShiftRequest request = new DutyShiftRequest();
+            request.setShiftName(row.name());
+            request.setStartTime(row.start());
+            request.setEndTime(row.end());
+            request.setCrossDay(row.crossDay());
+            request.setSortOrder(row.sort() == null ? index : row.sort());
+            request.setStatus(row.status());
+            request.setRemark(row.remark());
+            addShift(request);
+            index++;
+        }
+        log.info("导入值守班次：orgId={}，count={}", currentOrgId(), rows.size());
+        return rows.size();
+    }
+
+    @Override
     public DutyAttendanceRule getAttendanceRule() {
         return getAttendanceRule(currentOrgId());
     }
@@ -116,7 +149,7 @@ public class DutyConfigServiceImpl implements DutyConfigService {
         entity.setLateToleranceMinutes(request.getLateToleranceMinutes());
         entity.setEarlyToleranceMinutes(request.getEarlyToleranceMinutes());
         entity.setOvertimeMonthlyLimit(request.getOvertimeMonthlyLimit());
-        // 以下三项当前业务未消费，前端不再展示；不传则保留原值，兼容旧调用方。
+        // 工作时长与签到要求暂未参与业务校验；不传则保留原值，兼容旧调用方。
         if (request.getWorkHoursPerDay() != null) entity.setWorkHoursPerDay(request.getWorkHoursPerDay());
         if (request.getCheckinRequired() != null) entity.setCheckinRequired(request.getCheckinRequired());
         if (request.getReminderEnabled() != null) entity.setReminderEnabled(request.getReminderEnabled());

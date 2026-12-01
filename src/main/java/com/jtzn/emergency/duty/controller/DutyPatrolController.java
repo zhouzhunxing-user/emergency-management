@@ -5,6 +5,7 @@ import com.jtzn.emergency.duty.entity.DutyPatrolReviewLog;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolReviewRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolCameraVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolStatsVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolAttachmentVO;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolCompleteRequest;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -16,6 +17,7 @@ import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
 import com.jtzn.emergency.duty.service.DutyPatrolService;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -24,6 +26,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -128,5 +131,42 @@ public class DutyPatrolController {
     public ApiResult<DutyPatrolTaskVO> complete(@PathVariable Long taskId,
                                                 @RequestBody @Valid DutyPatrolCompleteRequest request) {
         return ApiResult.ok(dutyPatrolService.complete(taskId, request));
+    }
+
+    /**
+     * 查询巡查任务现场照片
+     *
+     * @param taskId 巡查任务ID
+     * @return 照片列表
+     */
+    @GetMapping("/{taskId}/attachments")
+    @PreAuthorize("hasAuthority('emg:duty:patrol:list')")
+    public ApiResult<List<DutyPatrolAttachmentVO>> attachments(@PathVariable Long taskId) {
+        return ApiResult.ok(dutyPatrolService.attachments(taskId));
+    }
+
+    /**
+     * 上传巡查现场照片
+     *
+     * @param taskId 巡查任务ID
+     * @param file   图片文件
+     * @return 附件ID
+     */
+    @PostMapping("/{taskId}/attachment")
+    @PreAuthorize("hasAuthority('emg:duty:patrol:report')")
+    public ApiResult<Long> uploadAttachment(@PathVariable Long taskId, @RequestParam("file") MultipartFile file) {
+        return ApiResult.ok(dutyPatrolService.uploadAttachment(taskId, file));
+    }
+
+    /**
+     * 下载巡查现场照片
+     *
+     * @param attachmentId 附件ID
+     * @return 文件流
+     */
+    @GetMapping("/attachment/{attachmentId}/download")
+    @PreAuthorize("hasAuthority('emg:duty:patrol:list')")
+    public ResponseEntity<org.springframework.core.io.Resource> downloadAttachment(@PathVariable Long attachmentId) {
+        return dutyPatrolService.downloadAttachment(attachmentId);
     }
 }

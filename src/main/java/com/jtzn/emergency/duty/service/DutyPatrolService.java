@@ -9,8 +9,12 @@ import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolCompleteRequest
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolCreateRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolQueryRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolReportRequest;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolAttachmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolTaskVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
+import org.springframework.core.io.Resource;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 
@@ -67,4 +71,29 @@ public interface DutyPatrolService {
     DutyPatrolTaskVO review(Long taskId, DutyPatrolReviewRequest request);
 
     DutyPatrolTaskVO complete(Long taskId, DutyPatrolCompleteRequest request);
+
+    /**
+     * 查询巡查任务现场照片。
+     *
+     * @param taskId 巡查任务ID
+     * @return 照片列表
+     */
+    List<DutyPatrolAttachmentVO> attachments(Long taskId);
+
+    /**
+     * 上传巡查现场照片。
+     *
+     * @param taskId 巡查任务ID
+     * @param file   图片文件
+     * @return 附件ID
+     */
+    Long uploadAttachment(Long taskId, MultipartFile file);
+
+    /**
+     * 下载巡查现场照片。
+     *
+     * @param attachmentId 附件ID
+     * @return 文件流
+     */
+    ResponseEntity<Resource> downloadAttachment(Long attachmentId);
 }

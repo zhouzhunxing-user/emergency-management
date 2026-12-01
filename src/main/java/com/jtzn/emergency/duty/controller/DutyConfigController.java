@@ -12,6 +12,9 @@ import com.jtzn.emergency.duty.service.DutyPatrolPlanService;
 import com.jtzn.emergency.duty.pojo.request.dutyConfig.DutyPatrolPlanRequest;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -20,8 +23,11 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
@@ -59,6 +65,31 @@ public class DutyConfigController {
     public ApiResult<Void> deleteShift(@PathVariable Long id) {
         dutyConfigService.deleteShift(id);
         return ApiResult.ok();
+    }
+
+    @GetMapping("/shifts/export")
+    @PreAuthorize("hasAuthority('emg:config:view')")
+    public ResponseEntity<byte[]> exportShifts() {
+        return csv("duty-shifts.csv", dutyConfigService.exportShiftsCsv());
+    }
+
+    @GetMapping("/shifts/template")
+    @PreAuthorize("hasAuthority('emg:config:duty:shift:create')")
+    public ResponseEntity<byte[]> shiftTemplate() {
+        return csv("duty-shift-template.csv", dutyConfigService.shiftTemplateCsv());
+    }
+
+    @PostMapping("/shifts/import")
+    @PreAuthorize("hasAuthority('emg:config:duty:shift:create')")
+    public ApiResult<Integer> importShifts(@RequestParam("file") MultipartFile file) {
+        return ApiResult.ok(dutyConfigService.importShifts(file));
+    }
+
+    private ResponseEntity<byte[]> csv(String fileName, String content) {
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fileName + "\"")
+                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .body(content.getBytes(StandardCharsets.UTF_8));
     }
 
     @GetMapping("/attendance-rule")

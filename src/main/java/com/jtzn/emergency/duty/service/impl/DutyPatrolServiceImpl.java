@@ -3,8 +3,10 @@ package com.jtzn.emergency.duty.service.impl;
 import static com.jtzn.emergency.duty.support.DutyTime.BUSINESS_ZONE;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.duty.entity.DutyPatrolAttachment;
 import com.jtzn.emergency.duty.entity.DutyPatrolTask;
 import com.jtzn.emergency.duty.entity.DutyPatrolCamera;
+import com.jtzn.emergency.duty.mapper.DutyPatrolAttachmentMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolCameraMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolReviewLogMapper;
 import com.jtzn.emergency.duty.entity.DutyRecord;
@@ -21,6 +23,7 @@ import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolCreateRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolQueryRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolReportRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordSourceCommand;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolAttachmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolTaskVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
 import com.jtzn.emergency.duty.service.DutyPatrolService;
@@ -31,11 +34,26 @@ import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.mapper.SysUserRoleMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.InputStreamResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
@@ -46,6 +64,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -71,6 +90,10 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     private final SysUserRoleMapper userRoleMapper;
     private final SysUserMapper userMapper;
     private final OrgScopeService orgScopeService;
+    private final DutyPatrolAttachmentMapper attachmentMapper;
+
+    @Value("${emergency.file.upload-dir:./uploads}")
+    private String uploadDir;
 
     @Override
     public List<DutyPatrolTaskVO> list(DutyPatrolQueryRequest param) {
@@ -305,6 +328,128 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         stampExecution(task, userId, LocalDateTime.now(BUSINESS_ZONE));
         taskMapper.updateById(task);
         return toVO(task, null);
+    }
+
+    @Override
+    public List<DutyPatrolAttachmentVO> attachments(Long taskId) {
+        DutyPatrolTask task = readableTask(taskId);
+        return attachmentMapper.selectList(new LambdaQueryWrapper<DutyPatrolAttachment>()
+                        .eq(DutyPatrolAttachment::getTaskId, task.getTaskId())
+                        .eq(DutyPatrolAttachment::getOrgId, task.getOrgId())
+                        .orderByAsc(DutyPatrolAttachment::getAttachmentId)).stream()
+                .map(this::toAttachmentVO).toList();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Long uploadAttachment(Long taskId, MultipartFile file) {
+        DutyPatrolTask task = getRequiredTask(taskId);
+        Long userId = requireUserId();
+        if (!canExecute(task, userId, currentRoles(userId))) {
+            throw new AccessDeniedException("仅巡查执行人、值班长或管理员可上传现场照片");
+        }
+        if (file == null || file.isEmpty()) {
+            throw new ServiceException("请选择要上传的照片");
+        }
+        if (file.getSize() > 5 * 1024 * 1024L) {
+            throw new ServiceException("单张照片不能超过 5MB");
+        }
+        String contentType = file.getContentType() == null ? "" : file.getContentType().toLowerCase();
+        if (!Set.of("image/jpeg", "image/png", "image/webp").contains(contentType)) {
+            throw new ServiceException("仅支持 JPG、PNG、WEBP 图片");
+        }
+        long count = attachmentMapper.selectCount(new LambdaQueryWrapper<DutyPatrolAttachment>()
+                .eq(DutyPatrolAttachment::getTaskId, taskId));
+        if (count >= 6) {
+            throw new ServiceException("每个巡查任务最多上传 6 张照片");
+        }
+        String originalName = StringUtils.hasText(file.getOriginalFilename())
+                ? Paths.get(file.getOriginalFilename()).getFileName().toString() : "现场照片";
+        originalName = originalName.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
+        if (originalName.length() > 120) {
+            originalName = originalName.substring(originalName.length() - 120);
+        }
+        String suffix = "";
+        int dot = originalName.lastIndexOf('.');
+        if (dot >= 0) {
+            suffix = originalName.substring(dot);
+        }
+        String storedName = UUID.randomUUID().toString().replace("-", "") + suffix;
+        Path root = attachmentRoot();
+        try {
+            Files.createDirectories(root);
+            try (InputStream inputStream = file.getInputStream()) {
+                Files.copy(inputStream, root.resolve(storedName), StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            throw new ServiceException("照片保存失败");
+        }
+        DutyPatrolAttachment attachment = new DutyPatrolAttachment();
+        attachment.setOrgId(task.getOrgId());
+        attachment.setTaskId(taskId);
+        attachment.setFileName(originalName);
+        attachment.setStoredName(storedName);
+        attachment.setFileSize(file.getSize());
+        attachment.setContentType(contentType);
+        attachment.setUploadedBy(userId);
+        attachmentMapper.insert(attachment);
+        return attachment.getAttachmentId();
+    }
+
+    @Override
+    public ResponseEntity<Resource> downloadAttachment(Long attachmentId) {
+        DutyPatrolAttachment attachment = attachmentMapper.selectById(attachmentId);
+        if (attachment == null) {
+            throw new ServiceException("照片不存在");
+        }
+        readableTask(attachment.getTaskId());
+        Path root = attachmentRoot();
+        Path file = root.resolve(attachment.getStoredName()).normalize();
+        if (!file.startsWith(root) || !Files.exists(file)) {
+            throw new ServiceException("照片文件不存在");
+        }
+        try {
+            InputStream inputStream = Files.newInputStream(file);
+            String encodedName = URLEncoder.encode(attachment.getFileName(), StandardCharsets.UTF_8)
+                    .replace("+", "%20");
+            MediaType mediaType = StringUtils.hasText(attachment.getContentType())
+                    ? MediaType.parseMediaType(attachment.getContentType()) : MediaType.APPLICATION_OCTET_STREAM;
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + encodedName)
+                    .contentType(mediaType)
+                    .body(new InputStreamResource(inputStream));
+        } catch (IOException e) {
+            throw new ServiceException("照片读取失败");
+        }
+    }
+
+    private DutyPatrolTask readableTask(Long taskId) {
+        DutyPatrolTask task = taskMapper.selectOne(new LambdaQueryWrapper<DutyPatrolTask>()
+                .eq(DutyPatrolTask::getTaskId, taskId)
+                .in(DutyPatrolTask::getOrgId, readableOrgIds()));
+        if (task == null) {
+            throw new ServiceException("巡查任务不存在或已被删除");
+        }
+        return task;
+    }
+
+    private DutyPatrolAttachmentVO toAttachmentVO(DutyPatrolAttachment attachment) {
+        DutyPatrolAttachmentVO vo = new DutyPatrolAttachmentVO();
+        vo.setAttachmentId(attachment.getAttachmentId());
+        vo.setTaskId(attachment.getTaskId());
+        vo.setFileName(attachment.getFileName());
+        vo.setFileSize(attachment.getFileSize());
+        vo.setContentType(attachment.getContentType());
+        vo.setCreateTime(attachment.getCreateTime());
+        if (attachment.getUploadedBy() != null) {
+            SysUser user = userMapper.selectById(attachment.getUploadedBy());
+            vo.setUploaderName(user == null ? null : user.getNickName());
+        }
+        return vo;
+    }
+
+    private Path attachmentRoot() {
+        return Paths.get(uploadDir, "duty-patrol").toAbsolutePath().normalize();
     }
 
     private boolean cameraAvailableForNormal(DutyPatrolTask task) {
