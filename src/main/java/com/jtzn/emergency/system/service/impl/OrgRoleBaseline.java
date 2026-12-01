@@ -1,0 +1,96 @@
+package com.jtzn.emergency.system.service.impl;
+
+import java.util.List;
+import java.util.Set;
+import java.util.function.Predicate;
+
+/**
+ * 机构默认角色基线：新建机构时据此创建「管理员 / 值班长 / 值班员」三个角色并授权。
+ * <p>
+ * 值守与业务配置部分与 V62__duty_role_permission_baseline.sql 完全一致，改动任一方必须同步另一方；
+ * 系统管理部分沿用各机构现有授权（管理员：用户/机构/角色/菜单/字典/部门/审计；值班长：审计日志查看与导出）。
+ * 无权限码的顶级目录由菜单查询自动附带，不在此列。
+ */
+final class OrgRoleBaseline {
+
+    static final String BUSINESS_ADMIN = "BUSINESS_ADMIN";
+    static final String DUTY_LEADER = "DUTY_LEADER";
+    static final String DUTY_OPERATOR = "DUTY_OPERATOR";
+
+    private static final String DASHBOARD = "emg:dashboard:view";
+    /** 全局考勤同步批次仅系统管理员可见 */
+    private static final String SYNC_LOG = "emg:duty:attendance:sync-log";
+
+    private static final Set<String> ADMIN_EXACT = Set.of(DASHBOARD, "sys:system:view");
+    private static final Set<String> ADMIN_FAMILIES = Set.of(
+            "sys:user:", "sys:org:", "sys:role:", "sys:menu:", "sys:dict:", "sys:dept:", "sys:audit:");
+
+    /** 值班长：本班运行管理。排班只做“设置组长”，生成/调整/发布/撤回留给管理员 */
+    private static final Set<String> LEADER_DUTY = Set.of(
+            "emg:duty:schedule:list", "emg:duty:schedule:leader",
+            "emg:duty:attendance:list", "emg:duty:attendance:handle", "emg:duty:attendance:export",
+            "emg:duty:attendance:apply", "emg:duty:attendance:approve",
+            "emg:duty:attendance:registry:list", "emg:duty:attendance:registry:edit", "emg:duty:attendance:registry:export",
+            "emg:duty:record:list", "emg:duty:record:view", "emg:duty:record:create", "emg:duty:record:edit",
+            "emg:duty:record:delete", "emg:duty:record:process", "emg:duty:record:assign", "emg:duty:record:focus",
+            "emg:duty:record:archive", "emg:duty:record:export", "emg:duty:record:attachment", "emg:duty:record:review",
+            "emg:duty:document:list", "emg:duty:document:create", "emg:duty:document:approve", "emg:duty:document:distribute",
+            "emg:duty:comm:list", "emg:duty:comm:register",
+            "emg:duty:complaint:dispatch", "emg:duty:complaint:work",
+            "emg:duty:directory:list", "emg:duty:directory:edit", "emg:duty:directory:export",
+            "emg:duty:transfer:dispatch", "emg:duty:transfer:approve", "emg:duty:transfer:work",
+            "emg:duty:patrol:list", "emg:duty:patrol:report", "emg:duty:patrol:create", "emg:duty:patrol:assign",
+            "emg:duty:patrol:review",
+            "emg:duty:handover:list", "emg:duty:handover:create", "emg:duty:handover:sign", "emg:duty:handover:assign",
+            "emg:duty:handover:export", "emg:duty:handover:delete", "emg:duty:handover:review");
+
+    private static final Set<String> LEADER_EXTRA = Set.of(DASHBOARD, "sys:system:view", "sys:audit:list", "sys:audit:export");
+
+    /** 值班员：执行层。能看排班和交接班，能登记/办理/上报，不能审核、归档、分派、签字 */
+    private static final Set<String> OPERATOR = Set.of(
+            DASHBOARD,
+            "emg:duty:schedule:list",
+            "emg:duty:attendance:list", "emg:duty:attendance:apply",
+            "emg:duty:record:list", "emg:duty:record:view", "emg:duty:record:create", "emg:duty:record:edit",
+            "emg:duty:record:delete", "emg:duty:record:process", "emg:duty:record:assign", "emg:duty:record:export",
+            "emg:duty:record:attachment",
+            "emg:duty:document:list", "emg:duty:document:create", "emg:duty:document:distribute",
+            "emg:duty:comm:list", "emg:duty:comm:register",
+            "emg:duty:complaint:work",
+            "emg:duty:directory:list", "emg:duty:directory:edit", "emg:duty:directory:export",
+            "emg:duty:transfer:dispatch", "emg:duty:transfer:work",
+            "emg:duty:patrol:list", "emg:duty:patrol:report",
+            "emg:duty:handover:list");
+
+    /**
+     * 默认角色定义。
+     *
+     * @param code       角色编码，业务代码按此编码识别角色，不可随意改动
+     * @param nameSuffix 角色名后缀，前缀取机构名称
+     * @param dataScope  数据范围：1全部，2本单位，3本单位及下级，4仅本人
+     * @param remark     备注
+     * @param perms      该角色拥有的菜单权限码判定
+     */
+    record Role(String code, String nameSuffix, int dataScope, String remark, Predicate<String> perms) {
+    }
+
+    static final List<Role> ROLES = List.of(
+            new Role(BUSINESS_ADMIN, "管理员", 2, "本级全部权限", OrgRoleBaseline::adminPerms),
+            new Role(DUTY_LEADER, "值班长", 2, "本级值守监督",
+                    perms -> LEADER_DUTY.contains(perms) || LEADER_EXTRA.contains(perms)),
+            new Role(DUTY_OPERATOR, "值班员", 4, "本级本人事项", OPERATOR::contains));
+
+    private OrgRoleBaseline() {
+    }
+
+    /** 管理员：值守与业务配置全部按钮（全局考勤同步批次除外）+ 系统管理 */
+    private static boolean adminPerms(String perms) {
+        if (ADMIN_EXACT.contains(perms)) {
+            return true;
+        }
+        if (perms.startsWith("sys:")) {
+            return ADMIN_FAMILIES.stream().anyMatch(perms::startsWith);
+        }
+        return (perms.startsWith("emg:duty:") && !SYNC_LOG.equals(perms)) || perms.startsWith("emg:config:");
+    }
+}

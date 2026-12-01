@@ -114,7 +114,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         assertLocalView();
         Long userId = requireUserId();
         List<String> roles = currentRoles(userId);
-        if (!roles.contains(ROLE_OPERATOR) && roles.stream().noneMatch(ADMIN_ROLES::contains)) {
+        if (!canRegister(roles)) {
             throw new AccessDeniedException("当前角色不能登记信息记录");
         }
         LocalDateTime happenTime = param.getHappenTime() == null ? LocalDateTime.now() : param.getHappenTime();
@@ -389,8 +389,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         assertLocalView();
         Long userId = requireUserId();
         List<String> roles = currentRoles(userId);
-        if (!roles.contains(ROLE_OPERATOR) && !roles.contains(ROLE_LEADER)
-                && roles.stream().noneMatch(ADMIN_ROLES::contains)) {
+        if (!canRegister(roles)) {
             throw new AccessDeniedException("当前角色不能登记信息记录");
         }
         LocalDateTime happenTime = command.getHappenTime() == null ? LocalDateTime.now() : command.getHappenTime();
@@ -724,9 +723,19 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         if (roles.stream().anyMatch(ADMIN_ROLES::contains)) {
             return;
         }
+        // 值班长可兜底编辑本机构任何未闭环记录；值班员只能动自己登记或被指派的记录。
+        if (roles.contains(ROLE_LEADER)) {
+            return;
+        }
         if (!roles.contains(ROLE_OPERATOR) || !canOperate(entity, userId)) {
             throw new AccessDeniedException("当前角色或记录归属不允许执行该操作");
         }
+    }
+
+    /** 值班员、值班长、管理员都能登记；值班长单独值守时必须能自己记。 */
+    private boolean canRegister(List<String> roles) {
+        return roles.contains(ROLE_OPERATOR) || roles.contains(ROLE_LEADER)
+                || roles.stream().anyMatch(ADMIN_ROLES::contains);
     }
 
     /**

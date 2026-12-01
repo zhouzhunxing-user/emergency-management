@@ -11,6 +11,7 @@ import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.pojo.request.SysOrgRequest;
 import com.jtzn.emergency.system.service.OrgDataScope;
+import com.jtzn.emergency.system.service.OrgDefaultRoleService;
 import com.jtzn.emergency.system.service.SysOrgService;
 import com.jtzn.emergency.utils.EntityUtils;
 import lombok.RequiredArgsConstructor;
@@ -38,6 +39,7 @@ public class SysOrgServiceImpl implements SysOrgService {
     private final SysUserMapper userMapper;
     private final DutyRecordMapper dutyRecordMapper;
     private final OrgDataScope orgDataScope;
+    private final OrgDefaultRoleService orgDefaultRoleService;
 
     @Override
     public List<SysOrg> tree() {
@@ -87,6 +89,7 @@ public class SysOrgServiceImpl implements SysOrgService {
         orgMapper.insert(entity);
         entity.setOrgPath(buildOrgPath(parent, entity.getOrgId()));
         orgMapper.updateById(entity);
+        orgDefaultRoleService.initDefaultRoles(entity.getOrgId(), entity.getOrgName());
     }
 
     @Override
@@ -139,6 +142,7 @@ public class SysOrgServiceImpl implements SysOrgService {
                 .eq(DutyRecord::getOrgId, orgId)) > 0) {
             throw new ServiceException("该机构下存在信息记录，不能删除");
         }
+        orgDefaultRoleService.removeOrgRoles(orgId);
         orgMapper.deleteById(orgId);
     }
 
