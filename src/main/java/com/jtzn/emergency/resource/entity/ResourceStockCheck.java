@@ -1,0 +1,34 @@
+package com.jtzn.emergency.resource.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import com.jtzn.emergency.common.entity.BaseEntity;
+import lombok.Data;
+import lombok.EqualsAndHashCode;
+import lombok.NoArgsConstructor;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+
+/**
+ * 应急物资盘点单
+ */
+@Data
+@NoArgsConstructor
+@EqualsAndHashCode(callSuper = true)
+@TableName("emg_resource_stock_check")
+public class ResourceStockCheck extends BaseEntity {
+
+    @TableId(type = IdType.AUTO)
+    private Long checkId;
+    private Long orgId;
+    private String checkNo;
+    private Long warehouseId;
+    private LocalDate checkDate;
+    private String checker;
+    private String status;
+    private String approver;
+    private LocalDateTime approvedAt;
+    private String note;
+}

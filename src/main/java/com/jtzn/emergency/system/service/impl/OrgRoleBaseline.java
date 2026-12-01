@@ -56,6 +56,18 @@ final class OrgRoleBaseline {
 
     private static final Set<String> LEADER_EXTRA = Set.of(DASHBOARD, "sys:system:view", "sys:audit:list", "sys:audit:export");
 
+    /** 值班长：资源查看、审批与共享导出 */
+    private static final Set<String> RESOURCE_LEADER = Set.of(
+            "resource:overview:view", "resource:overview:export", "resource:ledger:view",
+            "resource:material:list", "resource:knowledge:list",
+            "resource:stock:approve", "resource:transfer:approve", "resource:transfer:sign",
+            "resource:transfer:return", "resource:check:approve", "resource:share:export");
+
+    /** 值班员：资源查看、调拨申请与出入库登记 */
+    private static final Set<String> RESOURCE_OPERATOR = Set.of(
+            "resource:overview:view", "resource:ledger:view", "resource:material:list",
+            "resource:knowledge:list", "resource:transfer:create", "resource:stock:in", "resource:stock:out");
+
     /** 值班员：执行层。能看排班和交接班，能登记/办理/上报，不能审核、归档、分派、签字 */
     private static final Set<String> OPERATOR = Set.of(
             DASHBOARD,
@@ -89,8 +101,10 @@ final class OrgRoleBaseline {
     static final List<Role> ROLES = List.of(
             new Role(BUSINESS_ADMIN, "管理员", 2, "本级全部权限", OrgRoleBaseline::adminPerms),
             new Role(DUTY_LEADER, "值班长", 2, "本级值守监督",
-                    perms -> LEADER_DUTY.contains(perms) || LEADER_EXTRA.contains(perms)),
-            new Role(DUTY_OPERATOR, "值班员", 4, "本级本人事项", OPERATOR::contains));
+                    perms -> LEADER_DUTY.contains(perms) || LEADER_EXTRA.contains(perms)
+                            || RESOURCE_LEADER.contains(perms)),
+            new Role(DUTY_OPERATOR, "值班员", 4, "本级本人事项",
+                    perms -> OPERATOR.contains(perms) || RESOURCE_OPERATOR.contains(perms)));
 
     private OrgRoleBaseline() {
     }
@@ -104,6 +118,7 @@ final class OrgRoleBaseline {
             return ADMIN_FAMILIES.stream().anyMatch(perms::startsWith);
         }
         return (perms.startsWith("emg:duty:") && !SYNC_LOG.equals(perms)
-                && !HANDOVER_LEADER_ONLY.contains(perms)) || perms.startsWith("emg:config:");
+                && !HANDOVER_LEADER_ONLY.contains(perms)) || perms.startsWith("emg:config:")
+                || perms.startsWith("resource:");
     }
 }

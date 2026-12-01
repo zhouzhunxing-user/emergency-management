@@ -1,0 +1,39 @@
+package com.jtzn.emergency.resource.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import com.jtzn.emergency.common.entity.BaseEntity;
+import lombok.Data;
+import lombok.EqualsAndHashCode;
+import lombok.NoArgsConstructor;
+
+import java.time.LocalDateTime;
+
+/**
+ * 应急知识文献
+ */
+@Data
+@NoArgsConstructor
+@EqualsAndHashCode(callSuper = true)
+@TableName("emg_resource_knowledge_doc")
+public class KnowledgeDoc extends BaseEntity {
+
+    @TableId(type = IdType.AUTO)
+    private Long docId;
+    private Long orgId;
+    private String title;
+    private String category;
+    private String tags;
+    private String version;
+    private String ownerName;
+    private String docStatus;
+    private Integer shared;
+    private String summary;
+    private String content;
+    private String dataSource;
+    private Integer downloads;
+    private String reviewer;
+    private String reviewNote;
+    private LocalDateTime publishTime;
+}

@@ -1,0 +1,911 @@
+package com.jtzn.emergency.resource.service;
+
+import cn.hutool.core.text.csv.CsvUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.resource.entity.ResourceCategory;
+import com.jtzn.emergency.resource.entity.ResourceMaterial;
+import com.jtzn.emergency.resource.entity.ResourceStockCheck;
+import com.jtzn.emergency.resource.entity.ResourceStockCheckItem;
+import com.jtzn.emergency.resource.entity.ResourceStockMove;
+import com.jtzn.emergency.resource.entity.ResourceTransfer;
+import com.jtzn.emergency.resource.entity.ResourceWarehouse;
+import com.jtzn.emergency.resource.mapper.ResourceCategoryMapper;
+import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
+import com.jtzn.emergency.resource.mapper.ResourceStockCheckItemMapper;
+import com.jtzn.emergency.resource.mapper.ResourceStockCheckMapper;
+import com.jtzn.emergency.resource.mapper.ResourceStockMoveMapper;
+import com.jtzn.emergency.resource.mapper.ResourceTransferMapper;
+import com.jtzn.emergency.resource.mapper.ResourceWarehouseMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.io.StringWriter;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * 应急物资：分类、仓库、台账、出入库、调拨、盘点。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ResourceMaterialService {
+
+    private static final DateTimeFormatter NO_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
+    private static final BigDecimal ZERO = BigDecimal.ZERO;
+
+    private final ResourceCategoryMapper categoryMapper;
+    private final ResourceWarehouseMapper warehouseMapper;
+    private final ResourceMaterialMapper materialMapper;
+    private final ResourceStockMoveMapper moveMapper;
+    private final ResourceTransferMapper transferMapper;
+    private final ResourceStockCheckMapper checkMapper;
+    private final ResourceStockCheckItemMapper checkItemMapper;
+    private final ResourceSupport support;
+
+    public record CheckItem(Long materialId, BigDecimal realQty) {
+    }
+
+    public record CheckCreateRequest(Long warehouseId, LocalDate checkDate, String note, List<CheckItem> items) {
+    }
+
+    // ------------------------------------------------------------------ 分类
+
+    public List<ResourceCategory> listCategories() {
+        return categoryMapper.selectList(new LambdaQueryWrapper<ResourceCategory>()
+                .and(wrapper -> wrapper.eq(ResourceCategory::getOrgId, 0L)
+                        .or().eq(ResourceCategory::getOrgId, support.currentOrgId()))
+                .eq(ResourceCategory::getStatus, 1)
+                .orderByAsc(ResourceCategory::getSortOrder)
+                .orderByAsc(ResourceCategory::getCategoryId));
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Long saveCategory(ResourceCategory request) {
+        support.assertLocalWrite();
+        if (Objects.equals(request.getOrgId(), 0L) || request.getCategoryId() == null) {
+            // 新增或编辑全局分类都只允许本机构自建分类
+            request.setOrgId(support.currentOrgId());
+        }
+        if (!StringUtils.hasText(request.getCategoryName())) {
+            throw new ServiceException("分类名称不能为空");
+        }
+        if (request.getCategoryId() == null) {
+            categoryMapper.insert(request);
+            return request.getCategoryId();
+        }
+        ResourceCategory entity = categoryMapper.selectById(request.getCategoryId());
+        if (entity == null || !support.currentOrgId().equals(entity.getOrgId())) {
+            throw new ServiceException("全局分类只读，不能修改");
+        }
+        categoryMapper.updateById(request);
+        return entity.getCategoryId();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteCategory(Long id) {
+        support.assertLocalWrite();
+        ResourceCategory entity = categoryMapper.selectById(id);
+        if (entity == null || !support.currentOrgId().equals(entity.getOrgId())) {
+            throw new ServiceException("全局分类只读，不能删除");
+        }
+        long used = materialMapper.selectCount(new LambdaQueryWrapper<ResourceMaterial>()
+                .eq(ResourceMaterial::getCategoryId, id));
+        if (used > 0) {
+            throw new ServiceException("该分类下还有物资，不能删除");
+        }
+        categoryMapper.deleteById(id);
+    }
+
+    // ------------------------------------------------------------------ 仓库
+
+    public List<ResourceWarehouse> listWarehouses() {
+        return warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
+                .in(ResourceWarehouse::getOrgId, support.readableOrgIds())
+                .orderByAsc(ResourceWarehouse::getWarehouseId));
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Long saveWarehouse(ResourceWarehouse request) {
+        support.assertLocalWrite();
+        if (!StringUtils.hasText(request.getWarehouseName())) {
+            throw new ServiceException("仓库名称不能为空");
+        }
+        if (request.getWarehouseId() == null) {
+            request.setOrgId(support.currentOrgId());
+            warehouseMapper.insert(request);
+            return request.getWarehouseId();
+        }
+        ResourceWarehouse entity = requireWarehouse(request.getWarehouseId());
+        request.setOrgId(entity.getOrgId());
+        warehouseMapper.updateById(request);
+        return entity.getWarehouseId();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteWarehouse(Long id) {
+        support.assertLocalWrite();
+        requireWarehouse(id);
+        long used = materialMapper.selectCount(new LambdaQueryWrapper<ResourceMaterial>()
+                .eq(ResourceMaterial::getWarehouseId, id));
+        if (used > 0) {
+            throw new ServiceException("仓库下还有物资，不能删除");
+        }
+        warehouseMapper.deleteById(id);
+    }
+
+    // ------------------------------------------------------------------ 物资
+
+    public List<Map<String, Object>> listMaterials(String keyword, Long categoryId, Long warehouseId, Boolean warnOnly) {
+        Set<Long> orgIds = support.readableOrgIds();
+        List<ResourceMaterial> list = materialMapper.selectList(new LambdaQueryWrapper<ResourceMaterial>()
+                .in(ResourceMaterial::getOrgId, orgIds)
+                .eq(categoryId != null, ResourceMaterial::getCategoryId, categoryId)
+                .eq(warehouseId != null, ResourceMaterial::getWarehouseId, warehouseId)
+                .orderByDesc(ResourceMaterial::getUpdateTime));
+        Map<Long, String> categories = categoryMapper.selectList(null).stream()
+                .collect(Collectors.toMap(ResourceCategory::getCategoryId, ResourceCategory::getCategoryName, (a, b) -> a));
+        Map<Long, String> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
+                        .in(ResourceWarehouse::getOrgId, orgIds)).stream()
+                .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, ResourceWarehouse::getWarehouseName, (a, b) -> a));
+        String key = keyword == null ? "" : keyword.strip();
+        return list.stream().filter(item -> {
+            if (Boolean.TRUE.equals(warnOnly) && !isWarn(item)) {
+                return false;
+            }
+            return key.isEmpty() || contains(item.getMaterialName(), key) || contains(item.getSpec(), key)
+                    || contains(item.getOwnerName(), key);
+        }).map(item -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("materialId", item.getMaterialId());
+            row.put("orgId", item.getOrgId());
+            row.put("orgName", support.orgName(item.getOrgId()));
+            row.put("categoryId", item.getCategoryId());
+            row.put("categoryName", categories.getOrDefault(item.getCategoryId(), "—"));
+            row.put("materialName", item.getMaterialName());
+            row.put("spec", item.getSpec());
+            row.put("unit", item.getUnit());
+            row.put("quantity", item.getQuantity());
+            row.put("warnThreshold", item.getWarnThreshold());
+            row.put("warehouseId", item.getWarehouseId());
+            row.put("warehouseName", warehouses.getOrDefault(item.getWarehouseId(), "—"));
+            row.put("location", item.getLocation());
+            row.put("ownerName", item.getOwnerName());
+            row.put("ownerPhone", item.getOwnerPhone());
+            row.put("batchNo", item.getBatchNo());
+            row.put("dataSource", item.getDataSource());
+            row.put("returnable", item.getReturnable());
+            row.put("monthUse", item.getMonthUse());
+            row.put("status", item.getStatus());
+            row.put("warn", isWarn(item));
+            return row;
+        }).toList();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Long saveMaterial(ResourceMaterial request) {
+        support.assertLocalWrite();
+        if (!StringUtils.hasText(request.getMaterialName())) {
+            throw new ServiceException("物资名称不能为空");
+        }
+        if (request.getCategoryId() == null) {
+            throw new ServiceException("请选择物资分类");
+        }
+        boolean categoryValid = listCategories().stream()
+                .anyMatch(item -> item.getCategoryId().equals(request.getCategoryId()));
+        if (!categoryValid) {
+            throw new ServiceException("物资分类不存在");
+        }
+        if (request.getWarehouseId() != null) {
+            requireWarehouse(request.getWarehouseId());
+        }
+        if (request.getQuantity() == null || request.getQuantity().compareTo(ZERO) < 0) {
+            throw new ServiceException("库存数量不能小于0");
+        }
+        if (request.getWarnThreshold() == null || request.getWarnThreshold().compareTo(ZERO) < 0) {
+            throw new ServiceException("预警阈值不能小于0");
+        }
+        if (!StringUtils.hasText(request.getUnit())) {
+            throw new ServiceException("计量单位不能为空");
+        }
+        if (request.getMaterialId() == null) {
+            request.setOrgId(support.currentOrgId());
+            request.setDataSource("MANUAL");
+            materialMapper.insert(request);
+            return request.getMaterialId();
+        }
+        ResourceMaterial entity = requireMaterial(request.getMaterialId());
+        request.setOrgId(entity.getOrgId());
+        materialMapper.updateById(request);
+        return entity.getMaterialId();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteMaterial(Long id) {
+        support.assertLocalWrite();
+        requireMaterial(id);
+        long pending = transferMapper.selectCount(new LambdaQueryWrapper<ResourceTransfer>()
+                .eq(ResourceTransfer::getMaterialId, id)
+                .in(ResourceTransfer::getStatus, List.of("PENDING", "APPROVED", "OUTBOUND")));
+        if (pending > 0) {
+            throw new ServiceException("该物资还有未完成的调拨单，不能删除");
+        }
+        materialMapper.deleteById(id);
+    }
+
+    public String exportMaterialsCsv() {
+        List<Map<String, Object>> rows = listMaterials(null, null, null, false);
+        StringWriter output = new StringWriter();
+        try (var csv = CsvUtil.getWriter(output)) {
+            csv.writeLine("所属单位", "物资名称", "分类", "规格型号", "单位", "库存", "预警阈值", "仓库", "货位",
+                    "负责人", "联系方式", "数据来源", "状态");
+            for (Map<String, Object> row : rows) {
+                csv.writeLine(safe(row.get("orgName")), safe(row.get("materialName")), safe(row.get("categoryName")),
+                        safe(row.get("spec")), safe(row.get("unit")), String.valueOf(row.get("quantity")),
+                        String.valueOf(row.get("warnThreshold")), safe(row.get("warehouseName")), safe(row.get("location")),
+                        safe(row.get("ownerName")), safe(row.get("ownerPhone")), safe(row.get("dataSource")),
+                        Boolean.TRUE.equals(row.get("warn")) ? "预警" : "正常");
+            }
+        }
+        return "\uFEFF" + output;
+    }
+
+    // ------------------------------------------------------------------ 出入库
+
+    public List<Map<String, Object>> listMoves(String moveType, String status, String keyword) {
+        Set<Long> orgIds = support.readableOrgIds();
+        List<ResourceStockMove> list = moveMapper.selectList(new LambdaQueryWrapper<ResourceStockMove>()
+                .in(ResourceStockMove::getOrgId, orgIds)
+                .eq(StringUtils.hasText(moveType), ResourceStockMove::getMoveType, moveType)
+                .eq(StringUtils.hasText(status), ResourceStockMove::getStatus, status)
+                .orderByDesc(ResourceStockMove::getCreateTime));
+        Map<Long, ResourceMaterial> materials = materialMapper.selectList(new LambdaQueryWrapper<ResourceMaterial>()
+                        .in(ResourceMaterial::getOrgId, orgIds)).stream()
+                .collect(Collectors.toMap(ResourceMaterial::getMaterialId, item -> item, (a, b) -> a));
+        Map<Long, String> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
+                        .in(ResourceWarehouse::getOrgId, orgIds)).stream()
+                .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, ResourceWarehouse::getWarehouseName, (a, b) -> a));
+        String key = keyword == null ? "" : keyword.strip();
+        return list.stream().filter(item -> {
+            ResourceMaterial material = materials.get(item.getMaterialId());
+            return key.isEmpty() || contains(item.getMoveNo(), key)
+                    || (material != null && contains(material.getMaterialName(), key));
+        }).map(item -> {
+            ResourceMaterial material = materials.get(item.getMaterialId());
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("moveId", item.getMoveId());
+            row.put("orgId", item.getOrgId());
+            row.put("moveNo", item.getMoveNo());
+            row.put("moveType", item.getMoveType());
+            row.put("materialId", item.getMaterialId());
+            row.put("materialName", material == null ? "—" : material.getMaterialName());
+            row.put("unit", material == null ? "" : material.getUnit());
+            row.put("quantity", item.getQuantity());
+            row.put("batchNo", item.getBatchNo());
+            row.put("warehouseName", warehouses.getOrDefault(item.getWarehouseId(), "—"));
+            row.put("supplier", item.getSupplier());
+            row.put("operator", item.getOperator());
+            row.put("moveTime", item.getMoveTime());
+            row.put("status", item.getStatus());
+            row.put("note", item.getNote());
+            row.put("attachmentName", item.getAttachmentName());
+            return row;
+        }).toList();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Long createMove(ResourceStockMove request) {
+        support.assertLocalWrite();
+        if (!Set.of("IN", "OUT").contains(request.getMoveType())) {
+            throw new ServiceException("出入库类型不正确");
+        }
+        ResourceMaterial material = requireMaterial(request.getMaterialId());
+        if (request.getQuantity() == null || request.getQuantity().compareTo(ZERO) <= 0) {
+            throw new ServiceException("数量必须大于0");
+        }
+        if ("OUT".equals(request.getMoveType()) && material.getQuantity().compareTo(request.getQuantity()) < 0) {
+            throw new ServiceException("库存不足，当前库存 " + material.getQuantity() + material.getUnit());
+        }
+        request.setOrgId(material.getOrgId());
+        request.setWarehouseId(request.getWarehouseId() == null ? material.getWarehouseId() : request.getWarehouseId());
+        request.setOperator(support.userName());
+        request.setMoveTime(request.getMoveTime() == null ? LocalDateTime.now() : request.getMoveTime());
+        request.setStatus("PENDING");
+        request.setMoveNo(nextNo(("IN".equals(request.getMoveType()) ? "RK-" : "CK-"), moveMapper.selectCount(
+                new LambdaQueryWrapper<ResourceStockMove>().eq(ResourceStockMove::getMoveType, request.getMoveType()))));
+        moveMapper.insert(request);
+        return request.getMoveId();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void approveMove(Long moveId, boolean approved, String remark) {
+        support.assertLocalWrite();
+        ResourceStockMove move = moveMapper.selectById(moveId);
+        if (move == null || !support.currentOrgId().equals(move.getOrgId())) {
+            throw new ServiceException("出入库单不存在或无权操作");
+        }
+        if (!"PENDING".equals(move.getStatus())) {
+            throw new ServiceException("该单据已处理");
+        }
+        if (approved) {
+            ResourceMaterial material = requireMaterial(move.getMaterialId());
+            BigDecimal after = "IN".equals(move.getMoveType())
+                    ? material.getQuantity().add(move.getQuantity())
+                    : material.getQuantity().subtract(move.getQuantity());
+            if (after.compareTo(ZERO) < 0) {
+                throw new ServiceException("库存不足，无法出库");
+            }
+            material.setQuantity(after);
+            material.setBatchNo(StringUtils.hasText(move.getBatchNo()) ? move.getBatchNo() : material.getBatchNo());
+            materialMapper.updateById(material);
+            move.setStatus("ACCEPTED");
+        } else {
+            move.setStatus("REJECTED");
+        }
+        move.setNote(appendRemark(move.getNote(), remark));
+        moveMapper.updateById(move);
+        log.info("出入库审批：moveId={}，approved={}", moveId, approved);
+    }
+
+    // ------------------------------------------------------------------ 调拨
+
+    public List<Map<String, Object>> listTransfers(String status, String keyword) {
+        Set<Long> orgIds = support.readableOrgIds();
+        List<ResourceTransfer> list = transferMapper.selectList(new LambdaQueryWrapper<ResourceTransfer>()
+                .and(wrapper -> wrapper.in(ResourceTransfer::getOrgId, orgIds)
+                        .or().in(ResourceTransfer::getToOrgId, orgIds))
+                .eq(StringUtils.hasText(status), ResourceTransfer::getStatus, status)
+                .orderByDesc(ResourceTransfer::getCreateTime));
+        Map<Long, ResourceMaterial> materials = materialMapper.selectList(new LambdaQueryWrapper<ResourceMaterial>()
+                        .in(ResourceMaterial::getOrgId, orgIds)).stream()
+                .collect(Collectors.toMap(ResourceMaterial::getMaterialId, item -> item, (a, b) -> a));
+        String key = keyword == null ? "" : keyword.strip();
+        return list.stream().filter(item -> {
+            ResourceMaterial material = materials.get(item.getMaterialId());
+            return key.isEmpty() || contains(item.getTransferNo(), key) || contains(item.getToLocation(), key)
+                    || (material != null && contains(material.getMaterialName(), key));
+        }).map(item -> {
+            ResourceMaterial material = materials.get(item.getMaterialId());
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("transferId", item.getTransferId());
+            row.put("orgId", item.getOrgId());
+            row.put("fromOrgId", item.getFromOrgId() == null ? item.getOrgId() : item.getFromOrgId());
+            row.put("toOrgId", item.getToOrgId() == null ? item.getOrgId() : item.getToOrgId());
+            row.put("fromOrgName", support.orgName(item.getFromOrgId() == null ? item.getOrgId() : item.getFromOrgId()));
+            row.put("toOrgName", support.orgName(item.getToOrgId() == null ? item.getOrgId() : item.getToOrgId()));
+            row.put("toMaterialId", item.getToMaterialId());
+            row.put("transferNo", item.getTransferNo());
+            row.put("materialId", item.getMaterialId());
+            row.put("materialName", material == null ? "—" : material.getMaterialName());
+            row.put("unit", material == null ? "" : material.getUnit());
+            row.put("returnable", material == null ? 0 : material.getReturnable());
+            row.put("quantity", item.getQuantity());
+            row.put("fromLocation", item.getFromLocation());
+            row.put("toLocation", item.getToLocation());
+            row.put("reason", item.getReason());
+            row.put("priority", item.getPriority());
+            row.put("applicant", item.getApplicant());
+            row.put("approver", item.getApprover());
+            row.put("status", item.getStatus());
+            row.put("planTime", item.getPlanTime());
+            row.put("logistics", item.getLogistics());
+            row.put("cost", item.getCost());
+            row.put("outTime", item.getOutTime());
+            row.put("signTime", item.getSignTime());
+            row.put("returnTime", item.getReturnTime());
+            row.put("rejectReason", item.getRejectReason());
+            return row;
+        }).toList();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Long createTransfer(ResourceTransfer request) {
+        support.assertLocalWrite();
+        ResourceMaterial material = requireMaterial(request.getMaterialId());
+        if (request.getQuantity() == null || request.getQuantity().compareTo(ZERO) <= 0) {
+            throw new ServiceException("调拨数量必须大于0");
+        }
+        if (material.getQuantity().compareTo(request.getQuantity()) < 0) {
+            throw new ServiceException("库存不足，当前库存 " + material.getQuantity() + material.getUnit());
+        }
+        if (!StringUtils.hasText(request.getToLocation())) {
+            throw new ServiceException("请填写调入位置");
+        }
+        Long fromOrg = support.currentOrgId();
+        Long toOrg = request.getToOrgId() == null ? fromOrg : request.getToOrgId();
+        if (!support.accessibleOrgIds().contains(toOrg)) {
+            throw new ServiceException("调入机构不在当前可访问范围");
+        }
+        request.setOrgId(fromOrg);
+        request.setFromOrgId(fromOrg);
+        request.setToOrgId(toOrg);
+        request.setFromLocation(material.getLocation());
+        request.setApplicant(support.userName());
+        request.setStatus("PENDING");
+        request.setTransferNo(nextNo("DB-", transferMapper.selectCount(
+                new LambdaQueryWrapper<ResourceTransfer>())));
+        request.setPriority(StringUtils.hasText(request.getPriority()) ? request.getPriority() : "NORMAL");
+        transferMapper.insert(request);
+        return request.getTransferId();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void approveTransfer(Long id, boolean approved, String reason) {
+        support.assertLocalWrite();
+        ResourceTransfer transfer = requireOutboundTransfer(id);
+        if (!"PENDING".equals(transfer.getStatus())) {
+            throw new ServiceException("该调拨单已处理");
+        }
+        if (approved) {
+            transfer.setStatus("APPROVED");
+            transfer.setApprover(support.userName());
+        } else {
+            if (!StringUtils.hasText(reason)) {
+                throw new ServiceException("请填写驳回原因");
+            }
+            transfer.setStatus("REJECTED");
+            transfer.setRejectReason(reason);
+        }
+        transferMapper.updateById(transfer);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void outboundTransfer(Long id) {
+        support.assertLocalWrite();
+        ResourceTransfer transfer = requireOutboundTransfer(id);
+        if (!"APPROVED".equals(transfer.getStatus())) {
+            throw new ServiceException("调拨单尚未审批通过");
+        }
+        ResourceMaterial material = requireMaterial(transfer.getMaterialId());
+        if (material.getQuantity().compareTo(transfer.getQuantity()) < 0) {
+            throw new ServiceException("库存不足，无法出库");
+        }
+        material.setQuantity(material.getQuantity().subtract(transfer.getQuantity()));
+        materialMapper.updateById(material);
+        transfer.setStatus("OUTBOUND");
+        transfer.setOutTime(LocalDateTime.now());
+        transferMapper.updateById(transfer);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void signTransfer(Long id) {
+        support.assertLocalWrite();
+        ResourceTransfer transfer = requireInboundTransfer(id);
+        if (!"OUTBOUND".equals(transfer.getStatus())) {
+            throw new ServiceException("请先完成调拨出库");
+        }
+        Long fromOrg = transfer.getFromOrgId() == null ? transfer.getOrgId() : transfer.getFromOrgId();
+        Long toOrg = transfer.getToOrgId() == null ? transfer.getOrgId() : transfer.getToOrgId();
+        if (!Objects.equals(fromOrg, toOrg)) {
+            receiveIntoOrg(transfer, toOrg);
+        }
+        transfer.setStatus("SIGNED");
+        transfer.setSignTime(LocalDateTime.now());
+        transferMapper.updateById(transfer);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void returnTransfer(Long id) {
+        support.assertLocalWrite();
+        ResourceTransfer transfer = requireInboundTransfer(id);
+        if (!"SIGNED".equals(transfer.getStatus())) {
+            throw new ServiceException("只有已签收的调拨单可以归还");
+        }
+        Long fromOrg = transfer.getFromOrgId() == null ? transfer.getOrgId() : transfer.getFromOrgId();
+        Long toOrg = transfer.getToOrgId() == null ? transfer.getOrgId() : transfer.getToOrgId();
+        ResourceMaterial source = materialMapper.selectById(transfer.getMaterialId());
+        if (source == null) {
+            throw new ServiceException("调出物资不存在");
+        }
+        if (!Integer.valueOf(1).equals(source.getReturnable())) {
+            throw new ServiceException("该物资为消耗品，不需要归还");
+        }
+        if (Objects.equals(fromOrg, toOrg)) {
+            source.setQuantity(source.getQuantity().add(transfer.getQuantity()));
+            materialMapper.updateById(source);
+        } else {
+            if (transfer.getToMaterialId() == null) {
+                throw new ServiceException("调入物资不存在，无法归还");
+            }
+            ResourceMaterial inbound = materialMapper.selectById(transfer.getToMaterialId());
+            if (inbound == null || !toOrg.equals(inbound.getOrgId())
+                    || inbound.getQuantity().compareTo(transfer.getQuantity()) < 0) {
+                throw new ServiceException("调入方库存不足，无法归还");
+            }
+            inbound.setQuantity(inbound.getQuantity().subtract(transfer.getQuantity()));
+            materialMapper.updateById(inbound);
+            source.setQuantity(source.getQuantity().add(transfer.getQuantity()));
+            materialMapper.updateById(source);
+        }
+        transfer.setStatus("RETURNED");
+        transfer.setReturnTime(LocalDateTime.now());
+        transferMapper.updateById(transfer);
+    }
+
+    /**
+     * 跨机构签收：在调入机构创建或累加物资。
+     *
+     * @param transfer 调拨单
+     * @param toOrgId  调入机构
+     */
+    private void receiveIntoOrg(ResourceTransfer transfer, Long toOrgId) {
+        ResourceMaterial source = materialMapper.selectById(transfer.getMaterialId());
+        if (source == null) {
+            throw new ServiceException("调出物资不存在");
+        }
+        ResourceMaterial existing = materialMapper.selectOne(new LambdaQueryWrapper<ResourceMaterial>()
+                .eq(ResourceMaterial::getOrgId, toOrgId)
+                .eq(ResourceMaterial::getMaterialName, source.getMaterialName())
+                .eq(source.getSpec() != null, ResourceMaterial::getSpec, source.getSpec())
+                .last("LIMIT 1"));
+        if (existing != null) {
+            existing.setQuantity(existing.getQuantity().add(transfer.getQuantity()));
+            materialMapper.updateById(existing);
+            transfer.setToMaterialId(existing.getMaterialId());
+            return;
+        }
+        ResourceWarehouse warehouse = warehouseMapper.selectOne(new LambdaQueryWrapper<ResourceWarehouse>()
+                .eq(ResourceWarehouse::getOrgId, toOrgId)
+                .eq(ResourceWarehouse::getStatus, 1)
+                .orderByAsc(ResourceWarehouse::getWarehouseId)
+                .last("LIMIT 1"));
+        ResourceMaterial target = new ResourceMaterial();
+        target.setOrgId(toOrgId);
+        target.setCategoryId(resolveCategoryId(source.getCategoryId(), toOrgId));
+        target.setMaterialName(source.getMaterialName());
+        target.setSpec(source.getSpec());
+        target.setUnit(source.getUnit());
+        target.setQuantity(transfer.getQuantity());
+        target.setWarnThreshold(ZERO);
+        target.setWarehouseId(warehouse == null ? null : warehouse.getWarehouseId());
+        target.setLocation("调拨接收");
+        target.setOwnerName(support.userName());
+        target.setBatchNo(transfer.getTransferNo());
+        target.setDataSource("TRANSFER");
+        target.setReturnable(source.getReturnable());
+        target.setMonthUse(ZERO);
+        target.setStatus(1);
+        materialMapper.insert(target);
+        transfer.setToMaterialId(target.getMaterialId());
+    }
+
+    private Long resolveCategoryId(Long categoryId, Long toOrgId) {
+        ResourceCategory category = categoryMapper.selectById(categoryId);
+        if (category == null || Objects.equals(category.getOrgId(), 0L)
+                || toOrgId.equals(category.getOrgId())) {
+            return categoryId;
+        }
+        ResourceCategory global = categoryMapper.selectOne(new LambdaQueryWrapper<ResourceCategory>()
+                .eq(ResourceCategory::getOrgId, 0L)
+                .eq(ResourceCategory::getCategoryName, category.getCategoryName())
+                .last("LIMIT 1"));
+        if (global != null) {
+            return global.getCategoryId();
+        }
+        ResourceCategory first = categoryMapper.selectOne(new LambdaQueryWrapper<ResourceCategory>()
+                .eq(ResourceCategory::getOrgId, 0L)
+                .orderByAsc(ResourceCategory::getCategoryId)
+                .last("LIMIT 1"));
+        return first == null ? categoryId : first.getCategoryId();
+    }
+
+    // ------------------------------------------------------------------ 盘点
+
+    public List<Map<String, Object>> listChecks(String status) {
+        Set<Long> orgIds = support.readableOrgIds();
+        List<ResourceStockCheck> list = checkMapper.selectList(new LambdaQueryWrapper<ResourceStockCheck>()
+                .in(ResourceStockCheck::getOrgId, orgIds)
+                .eq(StringUtils.hasText(status), ResourceStockCheck::getStatus, status)
+                .orderByDesc(ResourceStockCheck::getCreateTime));
+        Map<Long, String> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
+                        .in(ResourceWarehouse::getOrgId, orgIds)).stream()
+                .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, ResourceWarehouse::getWarehouseName, (a, b) -> a));
+        return list.stream().map(item -> {
+            List<ResourceStockCheckItem> items = checkItemMapper.selectList(new LambdaQueryWrapper<ResourceStockCheckItem>()
+                    .eq(ResourceStockCheckItem::getCheckId, item.getCheckId()));
+            long diffCount = items.stream().filter(row -> row.getDiffQty().compareTo(ZERO) != 0).count();
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("checkId", item.getCheckId());
+            row.put("orgId", item.getOrgId());
+            row.put("checkNo", item.getCheckNo());
+            row.put("warehouseId", item.getWarehouseId());
+            row.put("warehouseName", warehouses.getOrDefault(item.getWarehouseId(), "—"));
+            row.put("checkDate", item.getCheckDate());
+            row.put("checker", item.getChecker());
+            row.put("status", item.getStatus());
+            row.put("approver", item.getApprover());
+            row.put("approvedAt", item.getApprovedAt());
+            row.put("note", item.getNote());
+            row.put("itemCount", items.size());
+            row.put("diffCount", diffCount);
+            return row;
+        }).toList();
+    }
+
+    public Map<String, Object> checkDetail(Long checkId) {
+        ResourceStockCheck check = checkMapper.selectById(checkId);
+        if (check == null || !support.readableOrgIds().contains(check.getOrgId())) {
+            throw new ServiceException("盘点单不存在");
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("check", check);
+        result.put("items", checkItemMapper.selectList(new LambdaQueryWrapper<ResourceStockCheckItem>()
+                .eq(ResourceStockCheckItem::getCheckId, checkId)
+                .orderByAsc(ResourceStockCheckItem::getItemId)));
+        return result;
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Long createCheck(CheckCreateRequest request) {
+        support.assertLocalWrite();
+        if (request.warehouseId() == null) {
+            throw new ServiceException("请选择盘点仓库");
+        }
+        ResourceWarehouse warehouse = requireWarehouse(request.warehouseId());
+        List<ResourceMaterial> materials = materialMapper.selectList(new LambdaQueryWrapper<ResourceMaterial>()
+                .eq(ResourceMaterial::getWarehouseId, warehouse.getWarehouseId())
+                .eq(ResourceMaterial::getStatus, 1));
+        if (materials.isEmpty()) {
+            throw new ServiceException("该仓库暂无物资，无法盘点");
+        }
+        Map<Long, BigDecimal> realMap = request.items() == null ? Map.of()
+                : request.items().stream().filter(item -> item.materialId() != null && item.realQty() != null)
+                .collect(Collectors.toMap(CheckItem::materialId, CheckItem::realQty, (a, b) -> a));
+        ResourceStockCheck check = new ResourceStockCheck();
+        check.setOrgId(warehouse.getOrgId());
+        check.setWarehouseId(warehouse.getWarehouseId());
+        check.setCheckDate(request.checkDate() == null ? LocalDate.now() : request.checkDate());
+        check.setChecker(support.userName());
+        check.setNote(request.note());
+        check.setCheckNo(nextNo("PD-", checkMapper.selectCount(new LambdaQueryWrapper<>())));
+        boolean diff = false;
+        checkMapper.insert(check);
+        for (ResourceMaterial material : materials) {
+            BigDecimal real = realMap.getOrDefault(material.getMaterialId(), material.getQuantity());
+            BigDecimal diffQty = real.subtract(material.getQuantity());
+            if (diffQty.compareTo(ZERO) != 0) {
+                diff = true;
+            }
+            ResourceStockCheckItem item = new ResourceStockCheckItem();
+            item.setCheckId(check.getCheckId());
+            item.setOrgId(check.getOrgId());
+            item.setMaterialId(material.getMaterialId());
+            item.setMaterialName(material.getMaterialName());
+            item.setBookQty(material.getQuantity());
+            item.setRealQty(real);
+            item.setDiffQty(diffQty);
+            item.setUnit(material.getUnit());
+            checkItemMapper.insert(item);
+        }
+        check.setStatus(diff ? "DIFF_PENDING" : "ADJUSTED");
+        checkMapper.updateById(check);
+        return check.getCheckId();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void approveCheck(Long checkId, boolean approved, String remark) {
+        support.assertLocalWrite();
+        ResourceStockCheck check = checkMapper.selectById(checkId);
+        if (check == null || !support.currentOrgId().equals(check.getOrgId())) {
+            throw new ServiceException("盘点单不存在或无权操作");
+        }
+        if (!"DIFF_PENDING".equals(check.getStatus())) {
+            throw new ServiceException("该盘点单不需要审批");
+        }
+        if (approved) {
+            List<ResourceStockCheckItem> items = checkItemMapper.selectList(new LambdaQueryWrapper<ResourceStockCheckItem>()
+                    .eq(ResourceStockCheckItem::getCheckId, checkId));
+            for (ResourceStockCheckItem item : items) {
+                if (item.getDiffQty().compareTo(ZERO) == 0) {
+                    continue;
+                }
+                ResourceMaterial material = requireMaterial(item.getMaterialId());
+                material.setQuantity(item.getRealQty());
+                materialMapper.updateById(material);
+            }
+            check.setStatus("ADJUSTED");
+        } else {
+            check.setStatus("REJECTED");
+        }
+        check.setApprover(support.userName());
+        check.setApprovedAt(LocalDateTime.now());
+        check.setNote(appendRemark(check.getNote(), remark));
+        checkMapper.updateById(check);
+    }
+
+    // ------------------------------------------------------------------ 概览
+
+    public Map<String, Object> overview() {
+        Set<Long> orgIds = support.readableOrgIds();
+        List<Map<String, Object>> materials = listMaterials(null, null, null, false);
+        long warnCount = materials.stream().filter(row -> Boolean.TRUE.equals(row.get("warn"))).count();
+        List<ResourceWarehouse> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
+                .in(ResourceWarehouse::getOrgId, orgIds));
+        long online = warehouses.stream().filter(item -> "ONLINE".equals(item.getIotStatus())).count();
+        long transferPending = transferMapper.selectCount(new LambdaQueryWrapper<ResourceTransfer>()
+                .in(ResourceTransfer::getOrgId, orgIds).eq(ResourceTransfer::getStatus, "PENDING"));
+        long movePending = moveMapper.selectCount(new LambdaQueryWrapper<ResourceStockMove>()
+                .in(ResourceStockMove::getOrgId, orgIds).eq(ResourceStockMove::getStatus, "PENDING"));
+        long checkPending = checkMapper.selectCount(new LambdaQueryWrapper<ResourceStockCheck>()
+                .in(ResourceStockCheck::getOrgId, orgIds).eq(ResourceStockCheck::getStatus, "DIFF_PENDING"));
+        Map<String, Object> kpi = new LinkedHashMap<>();
+        kpi.put("materialCount", materials.size());
+        kpi.put("warnCount", warnCount);
+        kpi.put("warehouseTotal", warehouses.size());
+        kpi.put("warehouseOnline", online);
+        Map<String, Object> todo = new LinkedHashMap<>();
+        todo.put("transferPending", transferPending);
+        todo.put("movePending", movePending);
+        todo.put("checkPending", checkPending);
+        List<Map<String, Object>> categories = new ArrayList<>();
+        Map<Long, List<Map<String, Object>>> byCategory = materials.stream()
+                .collect(Collectors.groupingBy(row -> (Long) row.get("categoryId"), LinkedHashMap::new, Collectors.toList()));
+        for (Map.Entry<Long, List<Map<String, Object>>> entry : byCategory.entrySet()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("categoryId", entry.getKey());
+            row.put("categoryName", entry.getValue().get(0).get("categoryName"));
+            row.put("materialCount", entry.getValue().size());
+            row.put("totalQuantity", entry.getValue().stream()
+                    .map(item -> (BigDecimal) item.get("quantity")).reduce(ZERO, BigDecimal::add));
+            categories.add(row);
+        }
+        List<Map<String, Object>> warehouseRows = warehouses.stream().map(item -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("warehouseId", item.getWarehouseId());
+            row.put("warehouseName", item.getWarehouseName());
+            row.put("orgName", support.orgName(item.getOrgId()));
+            row.put("address", item.getAddress());
+            row.put("iotStatus", item.getIotStatus());
+            row.put("lastSync", item.getLastSync());
+            row.put("longitude", item.getLongitude());
+            row.put("latitude", item.getLatitude());
+            return row;
+        }).toList();
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("kpi", kpi);
+        result.put("todo", todo);
+        result.put("categories", categories);
+        result.put("warehouses", warehouseRows);
+        return result;
+    }
+
+    /**
+     * 仓库与物资点位：物资按仓库聚合，避免同一仓库重复打点。
+     *
+     * @return 点位列表
+     */
+    public List<Map<String, Object>> distribution() {
+        Set<Long> orgIds = support.readableOrgIds();
+        List<ResourceWarehouse> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
+                .in(ResourceWarehouse::getOrgId, orgIds));
+        Map<Long, ResourceWarehouse> warehouseMap = warehouses.stream()
+                .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, item -> item, (a, b) -> a));
+        Map<Long, List<ResourceMaterial>> materials = materialMapper.selectList(
+                        new LambdaQueryWrapper<ResourceMaterial>().in(ResourceMaterial::getOrgId, orgIds)).stream()
+                .filter(item -> item.getWarehouseId() != null)
+                .collect(Collectors.groupingBy(ResourceMaterial::getWarehouseId));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (ResourceWarehouse warehouse : warehouses) {
+            if (warehouse.getLongitude() == null || warehouse.getLatitude() == null) {
+                continue;
+            }
+            rows.add(point("warehouse", warehouse.getWarehouseId(), warehouse.getWarehouseName(),
+                    (warehouse.getWarehouseType() == null ? "仓库" : warehouse.getWarehouseType())
+                            + " · " + support.orgName(warehouse.getOrgId()),
+                    warehouse.getLongitude(), warehouse.getLatitude(), null, "ALARM".equals(warehouse.getIotStatus())));
+        }
+        for (Map.Entry<Long, List<ResourceMaterial>> entry : materials.entrySet()) {
+            ResourceWarehouse warehouse = warehouseMap.get(entry.getKey());
+            if (warehouse == null || warehouse.getLongitude() == null || warehouse.getLatitude() == null) {
+                continue;
+            }
+            long warn = entry.getValue().stream().filter(this::isWarn).count();
+            rows.add(point("material", warehouse.getWarehouseId(), warehouse.getWarehouseName() + " 物资",
+                    "台账 " + entry.getValue().size() + " 条" + (warn > 0 ? " · 预警 " + warn + " 项" : ""),
+                    warehouse.getLongitude(), warehouse.getLatitude(), entry.getValue().size(), warn > 0));
+        }
+        return rows;
+    }
+
+    private Map<String, Object> point(String layer, Long id, String name, String sub,
+                                      BigDecimal lng, BigDecimal lat, Integer count, boolean warn) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("layer", layer);
+        row.put("id", id);
+        row.put("name", name);
+        row.put("sub", sub);
+        row.put("lng", lng);
+        row.put("lat", lat);
+        row.put("count", count);
+        row.put("warn", warn);
+        return row;
+    }
+
+    // ------------------------------------------------------------------ 内部
+    private ResourceWarehouse requireWarehouse(Long id) {
+        ResourceWarehouse entity = warehouseMapper.selectById(id);
+        if (entity == null || !support.currentOrgId().equals(entity.getOrgId())) {
+            throw new ServiceException("仓库不存在或无权操作");
+        }
+        return entity;
+    }
+
+    private ResourceMaterial requireMaterial(Long id) {
+        ResourceMaterial entity = materialMapper.selectById(id);
+        if (entity == null || !support.currentOrgId().equals(entity.getOrgId())) {
+            throw new ServiceException("物资不存在或无权操作");
+        }
+        return entity;
+    }
+
+    private ResourceTransfer requireTransfer(Long id) {
+        ResourceTransfer entity = transferMapper.selectById(id);
+        if (entity == null) {
+            throw new ServiceException("调拨单不存在");
+        }
+        Long current = support.currentOrgId();
+        Long from = entity.getFromOrgId() == null ? entity.getOrgId() : entity.getFromOrgId();
+        Long to = entity.getToOrgId() == null ? entity.getOrgId() : entity.getToOrgId();
+        if (!current.equals(from) && !current.equals(to)) {
+            throw new ServiceException("无权操作该调拨单");
+        }
+        return entity;
+    }
+
+    private ResourceTransfer requireOutboundTransfer(Long id) {
+        ResourceTransfer entity = requireTransfer(id);
+        Long from = entity.getFromOrgId() == null ? entity.getOrgId() : entity.getFromOrgId();
+        if (!support.currentOrgId().equals(from)) {
+            throw new ServiceException("仅调出机构可以审批或出库");
+        }
+        return entity;
+    }
+
+    private ResourceTransfer requireInboundTransfer(Long id) {
+        ResourceTransfer entity = requireTransfer(id);
+        Long to = entity.getToOrgId() == null ? entity.getOrgId() : entity.getToOrgId();
+        if (!support.currentOrgId().equals(to)) {
+            throw new ServiceException("仅调入机构可以签收或归还");
+        }
+        return entity;
+    }
+
+    private boolean isWarn(ResourceMaterial item) {
+        return item.getQuantity() != null && item.getWarnThreshold() != null
+                && item.getQuantity().compareTo(item.getWarnThreshold()) <= 0;
+    }
+
+    private String nextNo(String prefix, long count) {
+        return prefix + LocalDate.now().format(NO_DATE) + "-" + String.format("%03d", count + 1);
+    }
+
+    private String appendRemark(String note, String remark) {
+        if (!StringUtils.hasText(remark)) {
+            return note;
+        }
+        return StringUtils.hasText(note) ? note + "；" + remark.strip() : remark.strip();
+    }
+
+    private boolean contains(String value, String keyword) {
+        return value != null && value.contains(keyword);
+    }
+
+    private String safe(Object value) {
+        String text = value == null ? "" : String.valueOf(value);
+        String stripped = text.stripLeading();
+        return (!stripped.isEmpty() && "=+-@＝＋－＠".indexOf(stripped.charAt(0)) >= 0) ? "'" + text : text;
+    }
+}

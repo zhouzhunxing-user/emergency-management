@@ -1,0 +1,149 @@
+package com.jtzn.emergency.resource.controller;
+
+import com.jtzn.emergency.common.ApiResult;
+import com.jtzn.emergency.resource.entity.KnowledgeDoc;
+import com.jtzn.emergency.resource.entity.ResourceShareRecord;
+import com.jtzn.emergency.resource.entity.ResourceShareRule;
+import com.jtzn.emergency.resource.service.ResourceKnowledgeService;
+import jakarta.annotation.Resource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 应急知识文献与资源共享。
+ */
+@RestController
+@RequestMapping("/emgResourceKnowledge")
+public class ResourceKnowledgeController {
+
+    @Resource
+    private ResourceKnowledgeService knowledgeService;
+
+    public record AuditRequest(boolean approved, String remark, Boolean shared) {
+    }
+
+    public record ShareRequest(List<Long> materialIds, String target, String channel, String mode, String format) {
+    }
+
+    // ------------------------------------------------------------------ 文献
+
+    @GetMapping("/docs")
+    @PreAuthorize("hasAuthority('resource:knowledge:list')")
+    public ApiResult<List<KnowledgeDoc>> docs(@RequestParam(required = false) String keyword,
+                                              @RequestParam(required = false) String category,
+                                              @RequestParam(required = false) String status,
+                                              @RequestParam(required = false) Boolean sharedOnly) {
+        return ApiResult.ok(knowledgeService.listDocs(keyword, category, status, sharedOnly));
+    }
+
+    @GetMapping("/docs/{id}")
+    @PreAuthorize("hasAuthority('resource:knowledge:list')")
+    public ApiResult<Map<String, Object>> docDetail(@PathVariable Long id) {
+        return ApiResult.ok(knowledgeService.docDetail(id));
+    }
+
+    @PostMapping("/docs")
+    @PreAuthorize("hasAuthority('resource:knowledge:create')")
+    public ApiResult<Long> addDoc(@RequestBody KnowledgeDoc request) {
+        return ApiResult.ok(knowledgeService.saveDoc(request));
+    }
+
+    @PutMapping("/docs")
+    @PreAuthorize("hasAuthority('resource:knowledge:edit')")
+    public ApiResult<Long> editDoc(@RequestBody KnowledgeDoc request) {
+        return ApiResult.ok(knowledgeService.saveDoc(request));
+    }
+
+    @DeleteMapping("/docs/{id}")
+    @PreAuthorize("hasAuthority('resource:knowledge:delete')")
+    public ApiResult<Void> deleteDoc(@PathVariable Long id) {
+        knowledgeService.deleteDoc(id);
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/docs/{id}/submit")
+    @PreAuthorize("hasAuthority('resource:knowledge:create')")
+    public ApiResult<Void> submitDoc(@PathVariable Long id) {
+        knowledgeService.submitDoc(id);
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/docs/{id}/audit")
+    @PreAuthorize("hasAuthority('resource:knowledge:review')")
+    public ApiResult<Void> auditDoc(@PathVariable Long id, @RequestBody AuditRequest request) {
+        knowledgeService.auditDoc(id, request.approved(), request.remark(), request.shared());
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/docs/{id}/download")
+    @PreAuthorize("hasAuthority('resource:knowledge:list')")
+    public ApiResult<Void> download(@PathVariable Long id) {
+        knowledgeService.incrementDownload(id);
+        return ApiResult.ok();
+    }
+
+    // ------------------------------------------------------------------ 共享
+
+    @GetMapping("/share/rules")
+    @PreAuthorize("hasAuthority('resource:knowledge:list')")
+    public ApiResult<List<ResourceShareRule>> shareRules() {
+        return ApiResult.ok(knowledgeService.listShareRules());
+    }
+
+    @PostMapping("/share/rules")
+    @PreAuthorize("hasAuthority('resource:share:rule')")
+    public ApiResult<Long> addShareRule(@RequestBody ResourceShareRule request) {
+        return ApiResult.ok(knowledgeService.saveShareRule(request));
+    }
+
+    @PutMapping("/share/rules")
+    @PreAuthorize("hasAuthority('resource:share:rule')")
+    public ApiResult<Long> editShareRule(@RequestBody ResourceShareRule request) {
+        return ApiResult.ok(knowledgeService.saveShareRule(request));
+    }
+
+    @DeleteMapping("/share/rules/{id}")
+    @PreAuthorize("hasAuthority('resource:share:rule')")
+    public ApiResult<Void> deleteShareRule(@PathVariable Long id) {
+        knowledgeService.deleteShareRule(id);
+        return ApiResult.ok();
+    }
+
+    @GetMapping("/share/records")
+    @PreAuthorize("hasAuthority('resource:knowledge:list')")
+    public ApiResult<List<ResourceShareRecord>> shareRecords() {
+        return ApiResult.ok(knowledgeService.listShareRecords());
+    }
+
+    @PostMapping("/share/export")
+    @PreAuthorize("hasAuthority('resource:share:export')")
+    public ResponseEntity<byte[]> exportShare(@RequestBody ShareRequest request) {
+        String content = knowledgeService.exportShare(request.materialIds(), request.target(),
+                request.channel(), request.mode(), request.format());
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"resource-share.csv\"")
+                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .body(content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @PostMapping("/share/text")
+    @PreAuthorize("hasAuthority('resource:share:export')")
+    public ApiResult<String> shareText(@RequestBody ShareRequest request) {
+        return ApiResult.ok(knowledgeService.shareText(request.materialIds()));
+    }
+}

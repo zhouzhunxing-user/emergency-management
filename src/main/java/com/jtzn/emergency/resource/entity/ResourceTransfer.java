@@ -1,0 +1,46 @@
+package com.jtzn.emergency.resource.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import com.jtzn.emergency.common.entity.BaseEntity;
+import lombok.Data;
+import lombok.EqualsAndHashCode;
+import lombok.NoArgsConstructor;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+/**
+ * 应急物资调拨单
+ */
+@Data
+@NoArgsConstructor
+@EqualsAndHashCode(callSuper = true)
+@TableName("emg_resource_transfer")
+public class ResourceTransfer extends BaseEntity {
+
+    @TableId(type = IdType.AUTO)
+    private Long transferId;
+    private Long orgId;
+    private Long fromOrgId;
+    private Long toOrgId;
+    private String transferNo;
+    private Long materialId;
+    private Long toMaterialId;
+    private BigDecimal quantity;
+    private String fromLocation;
+    private String toLocation;
+    private String reason;
+    private String priority;
+    private String applicant;
+    private String approver;
+    private String status;
+    private LocalDateTime planTime;
+    private String logistics;
+    private BigDecimal cost;
+    private LocalDateTime outTime;
+    private LocalDateTime signTime;
+    private LocalDateTime returnTime;
+    private String rejectReason;
+}

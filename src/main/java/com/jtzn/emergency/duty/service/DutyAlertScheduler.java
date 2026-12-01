@@ -14,6 +14,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -41,6 +42,7 @@ public class DutyAlertScheduler {
     private static final String SCENE_PATROL_RECTIFY = "PATROL_RECTIFY_DUE";
     private static final String SCENE_DOCUMENT_OVERDUE = "DOCUMENT_APPROVAL_OVERDUE";
     private static final String SCENE_ATTENDANCE_EXCEPTION = "ATTENDANCE_EXCEPTION";
+    private static final String SCENE_RESOURCE_CERT = "RESOURCE_CERT_EXPIRING";
     private static final String ATTENDANCE_PERMISSION = "emg:duty:attendance:list";
     private static final int BATCH_LIMIT = 200;
     private static final int PATROL_GRACE_MINUTES = 30;
@@ -82,6 +84,48 @@ public class DutyAlertScheduler {
             scanAttendance(now);
         } catch (RuntimeException ex) {
             log.warn("考勤异常提醒扫描失败", ex);
+        }
+        try {
+            scanResourceCerts(now);
+        } catch (RuntimeException ex) {
+            log.warn("资源资质到期扫描失败", ex);
+        }
+    }
+
+    /**
+     * 应急人员资质有效期不足 60 天时，按机构汇总提醒资源管理员。
+     *
+     * @param now 当前时间
+     */
+    private void scanResourceCerts(LocalDateTime now) {
+        LocalDate today = now.toLocalDate();
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT c.org_id orgId, COUNT(*) certCount, MIN(c.expire_date) nearest"
+                        + " FROM emg_resource_staff_cert c"
+                        + " WHERE c.deleted=0 AND c.expire_date IS NOT NULL"
+                        + " AND c.expire_date BETWEEN :today AND :limit"
+                        + " GROUP BY c.org_id",
+                new MapSqlParameterSource("today", today).addValue("limit", today.plusDays(60)));
+        for (Map<String, Object> row : rows) {
+            Long orgId = ((Number) row.get("orgId")).longValue();
+            Set<Long> receivers = new LinkedHashSet<>(
+                    dutyNoticeService.receiversByPermission(orgId, "resource:ledger:view"));
+            receivers.remove(null);
+            if (receivers.isEmpty()) {
+                continue;
+            }
+            long count = ((Number) row.get("certCount")).longValue();
+            dutyNoticeService.push(DutyNoticeMessage.builder()
+                    .sceneCode(SCENE_RESOURCE_CERT)
+                    .orgId(orgId)
+                    .bizType("RESOURCE_CERT")
+                    .bizId(orgId)
+                    .bizPath("/resource/ledger?tab=staff&certState=EXPIRING")
+                    .title("应急人员资质到期提醒：" + count + " 项")
+                    .content("最近到期日期 " + row.get("nearest") + "，请及时安排续期或补充人员")
+                    .dedupKey("RESOURCE_CERT_EXPIRING:" + orgId + ":" + today)
+                    .receiverIds(new ArrayList<>(receivers))
+                    .build());
         }
     }
 

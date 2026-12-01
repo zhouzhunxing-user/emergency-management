@@ -1,0 +1,31 @@
+package com.jtzn.emergency.resource.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import com.jtzn.emergency.common.entity.BaseEntity;
+import lombok.Data;
+import lombok.EqualsAndHashCode;
+import lombok.NoArgsConstructor;
+
+import java.time.LocalDate;
+
+/**
+ * 人员资质证书
+ */
+@Data
+@NoArgsConstructor
+@EqualsAndHashCode(callSuper = true)
+@TableName("emg_resource_staff_cert")
+public class StaffCert extends BaseEntity {
+
+    @TableId(type = IdType.AUTO)
+    private Long certId;
+    private Long orgId;
+    private Long staffId;
+    private String certName;
+    private String certNo;
+    private LocalDate issuedDate;
+    private LocalDate expireDate;
+    private String issuer;
+}

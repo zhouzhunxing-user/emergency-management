@@ -12,7 +12,8 @@ import org.springframework.security.config.annotation.method.configuration.Enabl
 @EnableScheduling
 @SpringBootApplication
 @EnableMethodSecurity
-@MapperScan({"com.jtzn.emergency.duty.mapper", "com.jtzn.emergency.system.mapper"})
+@MapperScan({"com.jtzn.emergency.duty.mapper", "com.jtzn.emergency.system.mapper",
+        "com.jtzn.emergency.resource.mapper"})
 public class EmergencyManagementApplication {
 
     /**
