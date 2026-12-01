@@ -94,12 +94,14 @@ public class PlanTemplateService {
         }
         request.setOrgId(entity.getOrgId());
         request.setTemplateCode(entity.getTemplateCode());
-        request.setStatus(entity.getStatus());
+        boolean wasPublished = "PUBLISHED".equals(entity.getStatus());
+        request.setStatus(wasPublished ? "DRAFT" : entity.getStatus());
         request.setOwnerName(entity.getOwnerName());
         request.setUsageCount(entity.getUsageCount());
         request.setVersion(nextVersion(entity.getVersion()));
         templateMapper.updateById(request);
-        writeLog(request, "UPDATE", "模板内容修改，版本升至 " + request.getVersion());
+        writeLog(request, "UPDATE", wasPublished ? "模板修改，需重新发布后生效"
+                : "模板内容修改，版本升至 " + request.getVersion());
         return entity.getTemplateId();
     }
 

@@ -202,7 +202,8 @@ public class PlanEventService {
     public Long generate(Long eventId, Long templateId) {
         support.assertLocalWrite();
         PlanEvent event = requireLocal(eventId);
-        if ("PUSHED".equals(event.getStatus()) || "CLOSED".equals(event.getStatus())) {
+        if ("PUSHED".equals(event.getStatus()) || "HANDLING".equals(event.getStatus())
+                || "CLOSED".equals(event.getStatus())) {
             throw new ServiceException("事件已推送或闭环，不能重新生成方案");
         }
         PlanTemplate template = templateMapper.selectById(templateId);
@@ -321,6 +322,18 @@ public class PlanEventService {
         eventMapper.updateById(event);
         addLog(event, "PUSH", "推送协同调度", receipt, "系统");
         return receipt;
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void startHandling(Long eventId) {
+        support.assertLocalWrite();
+        PlanEvent event = requireLocal(eventId);
+        if (!"PUSHED".equals(event.getStatus())) {
+            throw new ServiceException("仅已推送事件可以开始处置");
+        }
+        event.setStatus("HANDLING");
+        eventMapper.updateById(event);
+        addLog(event, "START", "开始处置", "现场处置启动，进入处置跟踪", support.userName());
     }
 
     @Transactional(rollbackFor = Exception.class)

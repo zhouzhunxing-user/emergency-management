@@ -99,6 +99,13 @@ public class PlanEventController {
         return ApiResult.ok(eventService.push(id, request == null ? null : request.note()));
     }
 
+    @PostMapping("/{id}/start")
+    @PreAuthorize("hasAuthority('plan:event:close')")
+    public ApiResult<Void> start(@PathVariable Long id) {
+        eventService.startHandling(id);
+        return ApiResult.ok();
+    }
+
     @PostMapping("/{id}/close")
     @PreAuthorize("hasAuthority('plan:event:close')")
     public ApiResult<Void> close(@PathVariable Long id) {

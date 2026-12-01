@@ -44,6 +44,7 @@ public class PlanDoc extends BaseEntity {
     private String envFactors;
     private String keywords;
     private Long templateId;
+    private Long revisionOf;
     private String basisDocIds;
     private String version;
     private String status;
@@ -53,6 +54,8 @@ public class PlanDoc extends BaseEntity {
     private LocalDate expireDate;
     @JsonFormat(pattern = "yyyy-MM-dd", timezone = "GMT+8")
     private LocalDate reviewDueDate;
+    @JsonFormat(pattern = "yyyy-MM-dd", timezone = "GMT+8")
+    private LocalDate lastReviewDate;
     private String ownerName;
     private Long ownerId;
     private String description;

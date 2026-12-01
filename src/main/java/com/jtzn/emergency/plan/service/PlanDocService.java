@@ -113,9 +113,26 @@ public class PlanDocService {
         if ("ABOLISHED".equals(entity.getStatus())) {
             throw new ServiceException("已废止预案不能修改");
         }
-        boolean published = "PUBLISHED".equals(entity.getStatus());
-        if (published) {
-            writeVersion(entity, "HISTORY", "发布版本留存");
+        if ("PUBLISHED".equals(entity.getStatus())) {
+            // 已发布预案修改时生成修订稿，原版本继续生效，审核发布后替换。
+            request.setPlanId(null);
+            request.setOrgId(entity.getOrgId());
+            request.setPlanCode(entity.getPlanCode());
+            request.setTemplateId(entity.getTemplateId());
+            request.setRevisionOf(entity.getPlanId());
+            request.setSource(entity.getSource());
+            request.setOwnerId(entity.getOwnerId());
+            request.setOwnerName(entity.getOwnerName());
+            request.setVersion(nextVersion(entity.getVersion()));
+            request.setStatus("DRAFT");
+            request.setPublishBy(null);
+            request.setPublishTime(null);
+            request.setApprover(null);
+            request.setApproveTime(null);
+            request.setApproveRemark(null);
+            planMapper.insert(request);
+            writeVersion(request, "CREATE", "基于已发布版本 " + entity.getVersion() + " 创建修订稿");
+            return request.getPlanId();
         }
         request.setOrgId(entity.getOrgId());
         request.setPlanCode(entity.getPlanCode());
@@ -123,10 +140,10 @@ public class PlanDocService {
         request.setSource(entity.getSource());
         request.setOwnerId(entity.getOwnerId());
         request.setOwnerName(entity.getOwnerName());
-        request.setVersion(published ? nextVersion(entity.getVersion()) : entity.getVersion());
+        request.setVersion(entity.getVersion());
         request.setStatus("DRAFT");
         planMapper.updateById(request);
-        writeVersion(request, "UPDATE", published ? "修订已发布预案，生成新版本待审核" : "修改预案");
+        writeVersion(request, "UPDATE", "修改预案");
         return entity.getPlanId();
     }
 
@@ -182,6 +199,16 @@ public class PlanDocService {
         }
         LocalDate effective = effectiveDate == null ? LocalDate.now() : effectiveDate;
         int cycle = settingService.of(doc.getOrgId()).getReviewCycleMonths();
+        if (doc.getRevisionOf() != null) {
+            PlanDoc origin = planMapper.selectById(doc.getRevisionOf());
+            if (origin != null && "PUBLISHED".equals(origin.getStatus())) {
+                origin.setStatus("ABOLISHED");
+                origin.setAbolishReason("修订版本 " + doc.getVersion() + " 已发布");
+                origin.setExpireDate(effective);
+                planMapper.updateById(origin);
+                writeVersion(origin, "ABOLISH", "被修订版本 " + doc.getVersion() + " 替代");
+            }
+        }
         doc.setStatus("PUBLISHED");
         doc.setEffectiveDate(effective);
         doc.setReviewDueDate(effective.plusMonths(cycle));
@@ -210,6 +237,25 @@ public class PlanDocService {
         doc.setAbolishReason(reason);
         planMapper.updateById(doc);
         writeVersion(doc, "ABOLISH", "废止：" + reason);
+    }
+
+    /**
+     * 复审登记：重置复审到期日，闭环复审提醒。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void review(Long id, String remark) {
+        support.assertLocalWrite();
+        PlanDoc doc = requireLocal(id);
+        if (!"PUBLISHED".equals(doc.getStatus())) {
+            throw new ServiceException("只有已发布预案可以登记复审");
+        }
+        int cycle = settingService.of(doc.getOrgId()).getReviewCycleMonths();
+        LocalDate today = LocalDate.now();
+        doc.setLastReviewDate(today);
+        doc.setReviewDueDate(today.plusMonths(cycle));
+        planMapper.updateById(doc);
+        writeVersion(doc, "REVIEW", "完成复审，下次复审日期 " + doc.getReviewDueDate()
+                + (StringUtils.hasText(remark) ? "；" + remark : ""));
     }
 
     @Transactional(rollbackFor = Exception.class)

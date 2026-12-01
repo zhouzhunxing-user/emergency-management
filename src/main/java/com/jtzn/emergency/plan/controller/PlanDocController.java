@@ -43,6 +43,9 @@ public class PlanDocController {
     public record AbolishRequest(String reason) {
     }
 
+    public record ReviewRequest(String remark) {
+    }
+
     @GetMapping("/list")
     @PreAuthorize("hasAuthority('plan:doc:list')")
     public ApiResult<List<PlanDoc>> list(@RequestParam(required = false) String keyword,
@@ -103,6 +106,13 @@ public class PlanDocController {
     @PreAuthorize("hasAuthority('plan:doc:abolish')")
     public ApiResult<Void> abolish(@PathVariable Long id, @RequestBody AbolishRequest request) {
         planService.abolish(id, request.reason());
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/{id}/review")
+    @PreAuthorize("hasAuthority('plan:doc:edit')")
+    public ApiResult<Void> review(@PathVariable Long id, @RequestBody(required = false) ReviewRequest request) {
+        planService.review(id, request == null ? null : request.remark());
         return ApiResult.ok();
     }
 
