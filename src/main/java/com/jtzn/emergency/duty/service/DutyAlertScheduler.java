@@ -6,6 +6,7 @@ import com.jtzn.emergency.duty.entity.DutyPatrolTask;
 import com.jtzn.emergency.duty.mapper.DutyHandoverMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
 import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import com.jtzn.emergency.resource.service.TemplateService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -19,6 +20,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +54,7 @@ public class DutyAlertScheduler {
     private final DutyPatrolTaskMapper patrolTaskMapper;
     private final DutyNoticeService dutyNoticeService;
     private final NamedParameterJdbcTemplate jdbc;
+    private final TemplateService templateService;
 
     /**
      * 每分钟扫描一次到期事项，单个场景失败不影响其他场景。
@@ -99,34 +102,59 @@ public class DutyAlertScheduler {
      */
     private void scanResourceCerts(LocalDateTime now) {
         LocalDate today = now.toLocalDate();
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT c.org_id orgId, COUNT(*) certCount, MIN(c.expire_date) nearest"
-                        + " FROM emg_resource_staff_cert c"
-                        + " WHERE c.deleted=0 AND c.expire_date IS NOT NULL"
-                        + " AND c.expire_date BETWEEN :today AND :limit"
-                        + " GROUP BY c.org_id",
-                new MapSqlParameterSource("today", today).addValue("limit", today.plusDays(60)));
-        for (Map<String, Object> row : rows) {
-            Long orgId = ((Number) row.get("orgId")).longValue();
+        Map<Long, Integer> warnDays = new LinkedHashMap<>();
+        jdbc.queryForList("SELECT org_id orgId, cert_warn_days warnDays FROM emg_resource_setting WHERE deleted=0",
+                        new MapSqlParameterSource())
+                .forEach(row -> warnDays.put(((Number) row.get("orgId")).longValue(),
+                        ((Number) row.get("warnDays")).intValue()));
+        List<Long> orgIds = jdbc.queryForList(
+                "SELECT DISTINCT org_id FROM emg_resource_staff_cert WHERE deleted=0",
+                new MapSqlParameterSource(), Long.class);
+        for (Long orgId : orgIds) {
+            int days = warnDays.getOrDefault(orgId, 60);
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT COUNT(*) certCount, MIN(expire_date) nearest"
+                            + " FROM emg_resource_staff_cert"
+                            + " WHERE org_id=:orgId AND deleted=0 AND expire_date IS NOT NULL"
+                            + " AND expire_date BETWEEN :today AND :limit",
+                    new MapSqlParameterSource("orgId", orgId)
+                            .addValue("today", today).addValue("limit", today.plusDays(days)));
+            if (rows.isEmpty() || ((Number) rows.get(0).get("certCount")).longValue() == 0) {
+                continue;
+            }
             Set<Long> receivers = new LinkedHashSet<>(
                     dutyNoticeService.receiversByPermission(orgId, "resource:ledger:view"));
             receivers.remove(null);
             if (receivers.isEmpty()) {
                 continue;
             }
-            long count = ((Number) row.get("certCount")).longValue();
+            long count = ((Number) rows.get(0).get("certCount")).longValue();
+            Map<String, String> vars = new LinkedHashMap<>();
+            vars.put("orgName", orgName(orgId));
+            vars.put("count", String.valueOf(count));
+            vars.put("nearest", String.valueOf(rows.get(0).get("nearest")));
+            vars.put("warnDays", String.valueOf(days));
+            String title = templateService.title(orgId, "RESOURCE_CERT_EXPIRING", vars);
+            String content = templateService.content(orgId, "RESOURCE_CERT_EXPIRING", vars);
             dutyNoticeService.push(DutyNoticeMessage.builder()
                     .sceneCode(SCENE_RESOURCE_CERT)
                     .orgId(orgId)
                     .bizType("RESOURCE_CERT")
                     .bizId(orgId)
                     .bizPath("/resource/ledger?tab=staff&certState=EXPIRING")
-                    .title("应急人员资质到期提醒：" + count + " 项")
-                    .content("最近到期日期 " + row.get("nearest") + "，请及时安排续期或补充人员")
+                    .title(title == null ? "应急人员资质到期提醒：" + count + " 项" : title)
+                    .content(content == null
+                            ? "最近到期日期 " + rows.get(0).get("nearest") + "，请及时安排续期或补充人员" : content)
                     .dedupKey("RESOURCE_CERT_EXPIRING:" + orgId + ":" + today)
                     .receiverIds(new ArrayList<>(receivers))
                     .build());
         }
+    }
+
+    private String orgName(Long orgId) {
+        List<String> names = jdbc.queryForList("SELECT org_name FROM sys_org WHERE org_id=:orgId AND deleted=0",
+                new MapSqlParameterSource("orgId", orgId), String.class);
+        return names.isEmpty() ? "本单位" : names.get(0);
     }
 
     /**

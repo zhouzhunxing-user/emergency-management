@@ -2,6 +2,8 @@ package com.jtzn.emergency.resource.service;
 
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.duty.service.DutyNoticeService;
+import com.jtzn.emergency.duty.support.DutyNoticeMessage;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.resource.entity.ResourceCategory;
 import com.jtzn.emergency.resource.entity.ResourceMaterial;
@@ -30,6 +32,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -55,6 +58,8 @@ public class ResourceMaterialService {
     private final ResourceStockCheckMapper checkMapper;
     private final ResourceStockCheckItemMapper checkItemMapper;
     private final ResourceSupport support;
+    private final DutyNoticeService noticeService;
+    private final TemplateService templateService;
 
     public record CheckItem(Long materialId, BigDecimal realQty) {
     }
@@ -327,6 +332,7 @@ public class ResourceMaterialService {
         request.setMoveNo(nextNo(("IN".equals(request.getMoveType()) ? "RK-" : "CK-"), moveMapper.selectCount(
                 new LambdaQueryWrapper<ResourceStockMove>().eq(ResourceStockMove::getMoveType, request.getMoveType()))));
         moveMapper.insert(request);
+        notifyStockApproval(request, material);
         return request.getMoveId();
     }
 
@@ -439,6 +445,7 @@ public class ResourceMaterialService {
                 new LambdaQueryWrapper<ResourceTransfer>())));
         request.setPriority(StringUtils.hasText(request.getPriority()) ? request.getPriority() : "NORMAL");
         transferMapper.insert(request);
+        notifyTransferApproval(request, material);
         return request.getTransferId();
     }
 
@@ -672,12 +679,14 @@ public class ResourceMaterialService {
         check.setNote(request.note());
         check.setCheckNo(nextNo("PD-", checkMapper.selectCount(new LambdaQueryWrapper<>())));
         boolean diff = false;
+        long diffCount = 0;
         checkMapper.insert(check);
         for (ResourceMaterial material : materials) {
             BigDecimal real = realMap.getOrDefault(material.getMaterialId(), material.getQuantity());
             BigDecimal diffQty = real.subtract(material.getQuantity());
             if (diffQty.compareTo(ZERO) != 0) {
                 diff = true;
+                diffCount++;
             }
             ResourceStockCheckItem item = new ResourceStockCheckItem();
             item.setCheckId(check.getCheckId());
@@ -692,7 +701,54 @@ public class ResourceMaterialService {
         }
         check.setStatus(diff ? "DIFF_PENDING" : "ADJUSTED");
         checkMapper.updateById(check);
+        if (diff) {
+            notifyCheckDiff(check, diffCount);
+        }
         return check.getCheckId();
+    }
+
+    /**
+     * 按周期为仓库生成盘点单，账面与实盘一致，供人工清点后调整。
+     *
+     * @param orgId       机构ID
+     * @param warehouseId 仓库ID
+     * @param cycle       周期
+     * @return 盘点单号，无物资时返回 null
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public String generateCycleCheck(Long orgId, Long warehouseId, String cycle) {
+        ResourceWarehouse warehouse = warehouseMapper.selectById(warehouseId);
+        if (warehouse == null || !orgId.equals(warehouse.getOrgId())) {
+            return null;
+        }
+        List<ResourceMaterial> materials = materialMapper.selectList(new LambdaQueryWrapper<ResourceMaterial>()
+                .eq(ResourceMaterial::getWarehouseId, warehouseId)
+                .eq(ResourceMaterial::getStatus, 1));
+        if (materials.isEmpty()) {
+            return null;
+        }
+        ResourceStockCheck check = new ResourceStockCheck();
+        check.setOrgId(orgId);
+        check.setWarehouseId(warehouseId);
+        check.setCheckDate(LocalDate.now());
+        check.setChecker("系统周期盘点");
+        check.setNote("MONTHLY".equals(cycle) ? "月度周期盘点" : "季度周期盘点");
+        check.setCheckNo(nextNo("PD-", checkMapper.selectCount(new LambdaQueryWrapper<>())));
+        check.setStatus("DRAFT");
+        checkMapper.insert(check);
+        for (ResourceMaterial material : materials) {
+            ResourceStockCheckItem item = new ResourceStockCheckItem();
+            item.setCheckId(check.getCheckId());
+            item.setOrgId(orgId);
+            item.setMaterialId(material.getMaterialId());
+            item.setMaterialName(material.getMaterialName());
+            item.setBookQty(material.getQuantity());
+            item.setRealQty(material.getQuantity());
+            item.setDiffQty(ZERO);
+            item.setUnit(material.getUnit());
+            checkItemMapper.insert(item);
+        }
+        return check.getCheckNo();
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -724,6 +780,78 @@ public class ResourceMaterialService {
         check.setApprovedAt(LocalDateTime.now());
         check.setNote(appendRemark(check.getNote(), remark));
         checkMapper.updateById(check);
+    }
+
+    private void notifyStockApproval(ResourceStockMove move, ResourceMaterial material) {
+        Map<String, String> vars = new LinkedHashMap<>();
+        vars.put("orgName", support.orgName(move.getOrgId()));
+        vars.put("count", "1");
+        vars.put("operator", support.userName());
+        vars.put("materialName", material.getMaterialName());
+        vars.put("quantity", decimal(move.getQuantity()));
+        vars.put("unit", material.getUnit());
+        pushNotice(move.getOrgId(), "resource:stock:approve", "RESOURCE_STOCK_APPROVAL", "RESOURCE_STOCK",
+                move.getMoveId(), "/resource/materials?tab=move&status=PENDING",
+                "RESOURCE_STOCK_APPROVAL:" + move.getMoveId(), vars);
+    }
+
+    private void notifyTransferApproval(ResourceTransfer transfer, ResourceMaterial material) {
+        Map<String, String> vars = new LinkedHashMap<>();
+        vars.put("orgName", support.orgName(transfer.getOrgId()));
+        vars.put("count", "1");
+        vars.put("applicant", support.userName());
+        vars.put("materialName", material.getMaterialName());
+        vars.put("quantity", decimal(transfer.getQuantity()));
+        vars.put("unit", material.getUnit());
+        vars.put("toLocation", transfer.getToLocation());
+        pushNotice(transfer.getOrgId(), "resource:transfer:approve", "RESOURCE_TRANSFER_APPROVAL", "RESOURCE_TRANSFER",
+                transfer.getTransferId(), "/resource/materials?tab=transfer&status=PENDING",
+                "RESOURCE_TRANSFER_APPROVAL:" + transfer.getTransferId(), vars);
+    }
+
+    private void notifyCheckDiff(ResourceStockCheck check, long diffCount) {
+        Map<String, String> vars = new LinkedHashMap<>();
+        vars.put("orgName", support.orgName(check.getOrgId()));
+        vars.put("warehouseName", warehouseName(check.getWarehouseId()));
+        vars.put("diffCount", String.valueOf(diffCount));
+        pushNotice(check.getOrgId(), "resource:check:approve", "RESOURCE_CHECK_DIFF", "RESOURCE_CHECK",
+                check.getCheckId(), "/resource/materials?tab=check",
+                "RESOURCE_CHECK_DIFF:" + check.getCheckId(), vars);
+    }
+
+    private void pushNotice(Long orgId, String permission, String scene, String bizType, Long bizId,
+                            String path, String dedupKey, Map<String, String> vars) {
+        Set<Long> receivers = new LinkedHashSet<>(noticeService.receiversByPermission(orgId, permission));
+        receivers.remove(support.userId());
+        receivers.remove(null);
+        if (receivers.isEmpty()) {
+            return;
+        }
+        String title = templateService.title(orgId, scene, vars);
+        String content = templateService.content(orgId, scene, vars);
+        if (!StringUtils.hasText(title)) {
+            return;
+        }
+        noticeService.push(DutyNoticeMessage.builder()
+                .sceneCode(scene)
+                .orgId(orgId)
+                .bizType(bizType)
+                .bizId(bizId)
+                .bizPath(path)
+                .title(title)
+                .content(content)
+                .dedupKey(dedupKey)
+                .receiverIds(new ArrayList<>(receivers))
+                .build());
+    }
+
+    private String warehouseName(Long warehouseId) {
+        ResourceWarehouse warehouse = warehouseId == null ? null : warehouseMapper.selectById(warehouseId);
+        return warehouse == null ? "仓库" : warehouse.getWarehouseName();
+    }
+
+    private String decimal(BigDecimal value) {
+        return value == null ? "0" : value.stripTrailingZeros().toPlainString();
     }
 
     // ------------------------------------------------------------------ 概览
