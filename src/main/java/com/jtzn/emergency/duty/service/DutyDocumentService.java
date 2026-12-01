@@ -11,6 +11,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -23,6 +24,9 @@ import java.util.Set;
 public class DutyDocumentService {
     private final NamedParameterJdbcTemplate jdbc;
     private final OrgScopeService orgScopeService;
+
+    @org.springframework.beans.factory.annotation.Value("${emergency.file.upload-dir:./uploads}")
+    private String uploadDir;
 
     public List<Map<String, Object>> list(String keyword, String type, String status, boolean ack, int page, int size) {
         AuthPrincipal p = principal();
@@ -46,6 +50,8 @@ public class DutyDocumentService {
         Map<String, Object> doc = jdbc.queryForMap("SELECT document_id documentId,org_id orgId,document_no documentNo,document_type documentType,category,title,content,confidentiality,status,version,approved_by approvedBy,approved_at approvedAt,archived_at archivedAt,retention_until retentionUntil,create_by createBy,create_time createTime,update_time updateTime FROM emg_duty_document WHERE document_id=:id AND org_id IN (:orgIds) AND deleted=0", params);
         params.addValue("orgId", doc.get("orgId"));
         doc.put("recipients", jdbc.queryForList("SELECT recipient_id recipientId,user_id userId,user_name userName,received_at receivedAt,receipt_remark receiptRemark FROM emg_duty_document_recipient WHERE document_id=:id AND org_id=:orgId AND deleted=0 ORDER BY user_name", params));
+        doc.put("attachments", jdbc.queryForList("SELECT attachment_id attachmentId,file_name fileName,file_size fileSize,content_type contentType,create_time createTime FROM emg_duty_document_attachment WHERE document_id=:id AND org_id=:orgId AND deleted=0 ORDER BY attachment_id", params));
+        doc.put("versions", jdbc.queryForList("SELECT version_id versionId,version,status,title,change_name changeName,create_time createTime FROM emg_duty_document_version WHERE document_id=:id AND org_id=:orgId AND deleted=0 ORDER BY version_id DESC", params));
         doc.put("timeline", jdbc.queryForList("SELECT action,actor_name actorName,remark,from_status fromStatus,to_status toStatus,create_time createTime FROM emg_duty_document_log WHERE document_id=:id AND org_id=:orgId AND deleted=0 ORDER BY log_id", params));
         return doc;
     }
@@ -99,6 +105,7 @@ public class DutyDocumentService {
         jdbc.update("INSERT INTO emg_duty_document(org_id,document_no,document_type,category,title,content,confidentiality,retention_until,status,version,create_by,update_by) VALUES(:orgId,:no,:type,:category,:title,:content,:level,:retention,'DRAFT',0,:uid,:uid)", params);
         Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", params, Long.class);
         log(p, id, "CREATE", null, "DRAFT", "登记收发文");
+        snapshot(id, p);
         return detail(id);
     }
 
@@ -155,7 +162,102 @@ public class DutyDocumentService {
     private void updateState(long id,AuthPrincipal p,int version,String from,String to,String action,String remark,boolean approval){
         var a=new MapSqlParameterSource().addValue("id",id).addValue("org",p.orgId()).addValue("uid",p.userId()).addValue("version",version).addValue("from",from).addValue("to",to).addValue("approved",approval);
         int n=jdbc.update("UPDATE emg_duty_document SET status=:to,version=version+1,update_by=:uid,update_time=NOW(),approved_by=IF(:approved,:uid,approved_by),approved_at=IF(:approved,NOW(),approved_at),archived_at=IF(:to='ARCHIVED',NOW(),archived_at) WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0",a);
-        if(n!=1) throw new ServiceException("文件状态已变化，请刷新后重试"); log(p,id,action,from,to,remark);
+        if(n!=1) throw new ServiceException("文件状态已变化，请刷新后重试"); log(p,id,action,from,to,remark); snapshot(id,p);
+    }
+
+    /**
+     * 记录一份当前版本快照，供追溯查看。
+     *
+     * @param id 收发文ID
+     * @param p  当前操作人
+     */
+    private void snapshot(long id, AuthPrincipal p) {
+        jdbc.update("INSERT INTO emg_duty_document_version(org_id,document_id,version,status,title,content,change_by,change_name,create_by,update_by)"
+                + " SELECT org_id,document_id,version,status,title,content,:uid,(SELECT nick_name FROM sys_user WHERE user_id=:uid),:uid,:uid"
+                + " FROM emg_duty_document WHERE document_id=:id",
+                new MapSqlParameterSource().addValue("id", id).addValue("uid", p.userId()));
+    }
+
+    /**
+     * 上传收发文附件，仅登记人可上传。
+     *
+     * @param id   收发文ID
+     * @param file 附件
+     * @return 详情
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> uploadAttachment(long id, MultipartFile file) {
+        AuthPrincipal p = writable();
+        owned(id, p);
+        if (file == null || file.isEmpty()) throw new ServiceException("请选择要上传的附件");
+        String originalName = StringUtils.hasText(file.getOriginalFilename())
+                ? java.nio.file.Paths.get(file.getOriginalFilename()).getFileName().toString() : "附件";
+        originalName = originalName.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
+        if (originalName.length() > 120) originalName = originalName.substring(originalName.length() - 120);
+        String suffix = "";
+        int dot = originalName.lastIndexOf('.');
+        if (dot >= 0) suffix = originalName.substring(dot);
+        String storedName = java.util.UUID.randomUUID().toString().replace("-", "") + suffix;
+        java.nio.file.Path root = attachmentRoot();
+        try {
+            java.nio.file.Files.createDirectories(root);
+            try (java.io.InputStream inputStream = file.getInputStream()) {
+                java.nio.file.Files.copy(inputStream, root.resolve(storedName), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (java.io.IOException e) {
+            throw new ServiceException("附件保存失败");
+        }
+        jdbc.update("INSERT INTO emg_duty_document_attachment(org_id,document_id,file_name,stored_name,file_size,content_type,uploaded_by,create_by,update_by)"
+                        + " VALUES(:org,:doc,:name,:stored,:size,:type,:uid,:uid,:uid)",
+                new MapSqlParameterSource().addValue("org", p.orgId()).addValue("doc", id)
+                        .addValue("name", originalName).addValue("stored", storedName)
+                        .addValue("size", file.getSize()).addValue("type", file.getContentType())
+                        .addValue("uid", p.userId()));
+        return detail(id);
+    }
+
+    /**
+     * 下载收发文附件。
+     *
+     * @param attachmentId 附件ID
+     * @return 文件流
+     */
+    public org.springframework.http.ResponseEntity<org.springframework.core.io.Resource> downloadAttachment(long attachmentId) {
+        AuthPrincipal p = principal();
+        Set<Long> orgIds = p.includeChildren() ? orgScopeService.getOrgAndDescendantIds(p.orgId()) : java.util.Set.of(p.orgId());
+        var params = new MapSqlParameterSource().addValue("id", attachmentId).addValue("orgIds", orgIds);
+        Map<String, Object> row;
+        try {
+            row = jdbc.queryForMap("SELECT a.stored_name storedName,a.file_name fileName,a.content_type contentType"
+                    + " FROM emg_duty_document_attachment a JOIN emg_duty_document d ON d.document_id=a.document_id"
+                    + " WHERE a.attachment_id=:id AND a.deleted=0 AND d.deleted=0 AND a.org_id IN (:orgIds)", params);
+        } catch (org.springframework.dao.EmptyResultDataAccessException e) {
+            throw new ServiceException("附件不存在或不在当前范围");
+        }
+        java.nio.file.Path root = attachmentRoot();
+        java.nio.file.Path file = root.resolve(String.valueOf(row.get("storedName"))).normalize();
+        if (!file.startsWith(root) || !java.nio.file.Files.exists(file)) {
+            throw new ServiceException("附件文件不存在");
+        }
+        try {
+            java.io.InputStream inputStream = java.nio.file.Files.newInputStream(file);
+            String encodedName = java.net.URLEncoder.encode(String.valueOf(row.get("fileName")),
+                    java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20");
+            org.springframework.http.MediaType mediaType = StringUtils.hasText((String) row.get("contentType"))
+                    ? org.springframework.http.MediaType.parseMediaType((String) row.get("contentType"))
+                    : org.springframework.http.MediaType.APPLICATION_OCTET_STREAM;
+            return org.springframework.http.ResponseEntity.ok()
+                    .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
+                            "attachment; filename*=UTF-8''" + encodedName)
+                    .contentType(mediaType)
+                    .body(new org.springframework.core.io.InputStreamResource(inputStream));
+        } catch (java.io.IOException e) {
+            throw new ServiceException("附件读取失败");
+        }
+    }
+
+    private java.nio.file.Path attachmentRoot() {
+        return java.nio.file.Paths.get(uploadDir, "duty-document").toAbsolutePath().normalize();
     }
     private void log(AuthPrincipal p,long id,String action,String from,String to,String remark){
         jdbc.update("INSERT INTO emg_duty_document_log(document_id,org_id,action,actor_id,actor_name,remark,from_status,to_status,create_by,update_by) VALUES(:id,:org,:action,:uid,(SELECT nick_name FROM sys_user WHERE user_id=:uid),:remark,:from,:to,:uid,:uid)",new MapSqlParameterSource().addValue("id",id).addValue("org",p.orgId()).addValue("action",action).addValue("uid",p.userId()).addValue("remark",remark).addValue("from",from).addValue("to",to));

@@ -1,0 +1,91 @@
+package com.jtzn.emergency.duty.service;
+
+import com.jtzn.emergency.common.page.PageResult;
+import com.jtzn.emergency.duty.entity.DutyAssuranceTask;
+import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceActionRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceAssignRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceCreateRequest;
+import com.jtzn.emergency.duty.pojo.response.dutyAssurance.DutyAssuranceVO;
+import com.jtzn.emergency.system.pojo.response.UserOption;
+import org.springframework.core.io.Resource;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.util.List;
+
+/**
+ * 保障任务服务。
+ */
+public interface DutyAssuranceService {
+
+    /**
+     * 分页查询保障任务。
+     *
+     * @param status  状态
+     * @param keyword 关键词
+     * @param mine    只看我承办
+     * @param todo    只看待我办理
+     * @param page    页码
+     * @param size    每页条数
+     * @return 分页结果
+     */
+    PageResult<DutyAssuranceTask> list(String status, String keyword, boolean mine, boolean todo, int page, int size);
+
+    /**
+     * 任务详情。
+     *
+     * @param taskId 任务ID
+     * @return 详情
+     */
+    DutyAssuranceVO detail(Long taskId);
+
+    /**
+     * 可承办人员。
+     *
+     * @return 人员选项
+     */
+    List<UserOption> candidates();
+
+    /**
+     * 新建任务。
+     *
+     * @param request 请求
+     * @return 详情
+     */
+    DutyAssuranceVO create(DutyAssuranceCreateRequest request);
+
+    /**
+     * 重新分配承办人。
+     *
+     * @param taskId  任务ID
+     * @param request 请求
+     * @return 详情
+     */
+    DutyAssuranceVO assign(Long taskId, DutyAssuranceAssignRequest request);
+
+    /**
+     * 办理动作。
+     *
+     * @param taskId  任务ID
+     * @param request 请求
+     * @return 详情
+     */
+    DutyAssuranceVO act(Long taskId, DutyAssuranceActionRequest request);
+
+    /**
+     * 上传附件。
+     *
+     * @param taskId 任务ID
+     * @param file   文件
+     * @return 附件ID
+     */
+    Long uploadAttachment(Long taskId, MultipartFile file);
+
+    /**
+     * 下载附件。
+     *
+     * @param attachmentId 附件ID
+     * @return 文件流
+     */
+    ResponseEntity<Resource> downloadAttachment(Long attachmentId);
+}

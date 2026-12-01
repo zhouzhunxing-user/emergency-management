@@ -25,6 +25,7 @@ import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverSubmitRequest
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordAssignRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverAttachmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverItemVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverStatsVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverTrackVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPendingShiftVO;
@@ -69,6 +70,7 @@ import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -1008,6 +1010,85 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             throw new ServiceException("只有草稿或退回补正的交接单可以编辑");
         }
         return handover;
+    }
+
+    @Override
+    public DutyHandoverStatsVO stats() {
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        YearMonth startMonth = YearMonth.from(now).minusMonths(5);
+        List<DutyHandover> list = handoverMapper.selectList(new LambdaQueryWrapper<DutyHandover>()
+                .in(DutyHandover::getOrgId, readableOrgIds())
+                .ge(DutyHandover::getHandoverDate, startMonth.atDay(1)));
+        DutyHandoverStatsVO vo = new DutyHandoverStatsVO();
+        long total = list.size();
+        long confirmed = 0;
+        long pendingReview = 0;
+        long returned = 0;
+        long overdue = 0;
+        long confirmMinutes = 0;
+        long confirmCount = 0;
+        Map<String, long[]> monthly = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < 6; i++) {
+            monthly.put(startMonth.plusMonths(i).toString(), new long[]{0, 0});
+        }
+        for (DutyHandover handover : list) {
+            if (STATUS_CONFIRMED.equals(handover.getHandoverStatus())) {
+                confirmed++;
+            } else if (STATUS_REVIEW.equals(handover.getHandoverStatus())) {
+                pendingReview++;
+            } else if (STATUS_RETURNED.equals(handover.getHandoverStatus())) {
+                returned++;
+            }
+            if (!STATUS_CONFIRMED.equals(handover.getHandoverStatus())
+                    && handover.getDueAt() != null && handover.getDueAt().isBefore(now)) {
+                overdue++;
+            }
+            if (handover.getSubmittedAt() != null && handover.getConfirmedAt() != null
+                    && !handover.getConfirmedAt().isBefore(handover.getSubmittedAt())) {
+                confirmMinutes += java.time.Duration.between(
+                        handover.getSubmittedAt(), handover.getConfirmedAt()).toMinutes();
+                confirmCount++;
+            }
+            if (handover.getHandoverDate() != null) {
+                long[] bucket = monthly.get(YearMonth.from(handover.getHandoverDate()).toString());
+                if (bucket != null) {
+                    bucket[0]++;
+                    if (STATUS_CONFIRMED.equals(handover.getHandoverStatus())) {
+                        bucket[1]++;
+                    }
+                }
+            }
+        }
+        vo.setTotal(total);
+        vo.setConfirmed(confirmed);
+        vo.setPendingReview(pendingReview);
+        vo.setReturned(returned);
+        vo.setOverdue(overdue);
+        vo.setAvgConfirmHours(confirmCount == 0 ? java.math.BigDecimal.ZERO
+                : java.math.BigDecimal.valueOf(confirmMinutes / 60.0 / confirmCount)
+                .setScale(1, java.math.RoundingMode.HALF_UP));
+        monthly.forEach((month, bucket) -> vo.getMonthly().add(
+                new DutyHandoverStatsVO.Trend(month, bucket[0], bucket[1])));
+        return vo;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyHandoverVO feedback(Long handoverId, String remark) {
+        DutyHandover handover = getCurrentOrg(handoverId);
+        if (!STATUS_CONFIRMED.equals(handover.getHandoverStatus())) {
+            throw new ServiceException("交接单签字后才可提交反馈");
+        }
+        Long userId = requireUserId();
+        if (!Objects.equals(userId, handover.getOutgoingLeaderId())
+                && !Objects.equals(userId, handover.getIncomingLeaderId())) {
+            throw new AccessDeniedException("仅交接双方可以提交反馈");
+        }
+        if (!StringUtils.hasText(remark)) {
+            throw new ServiceException("请填写反馈内容");
+        }
+        addEvent(handover, "FEEDBACK", remark, LocalDateTime.now(BUSINESS_ZONE));
+        return toVO(handover, true);
     }
 
     private Set<Long> readableOrgIds() {

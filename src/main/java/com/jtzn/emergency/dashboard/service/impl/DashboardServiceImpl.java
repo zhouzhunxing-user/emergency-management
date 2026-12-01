@@ -9,6 +9,7 @@ import com.jtzn.emergency.dashboard.pojo.response.DashboardSummaryVO;
 import com.jtzn.emergency.dashboard.pojo.response.WorkbenchVO;
 import com.jtzn.emergency.dashboard.service.DashboardService;
 import com.jtzn.emergency.duty.entity.DutyAttendanceApplication;
+import com.jtzn.emergency.duty.entity.DutyAssuranceTask;
 import com.jtzn.emergency.duty.entity.DutyCall;
 import com.jtzn.emergency.duty.entity.DutyComplaint;
 import com.jtzn.emergency.duty.entity.DutyGroup;
@@ -22,6 +23,7 @@ import com.jtzn.emergency.duty.entity.DutyScheduleShift;
 import com.jtzn.emergency.duty.entity.DutyShift;
 import com.jtzn.emergency.duty.entity.DutyTransferTask;
 import com.jtzn.emergency.duty.mapper.DutyAttendanceApplicationMapper;
+import com.jtzn.emergency.duty.mapper.DutyAssuranceTaskMapper;
 import com.jtzn.emergency.duty.mapper.DutyCallMapper;
 import com.jtzn.emergency.duty.mapper.DutyComplaintMapper;
 import com.jtzn.emergency.duty.mapper.DutyGroupMapper;
@@ -126,6 +128,7 @@ public class DashboardServiceImpl implements DashboardService {
     private final DutyGroupMemberMapper groupMemberMapper;
     private final DutyHandoverMapper handoverMapper;
     private final DutyAttendanceApplicationMapper applicationMapper;
+    private final DutyAssuranceTaskMapper assuranceTaskMapper;
     private final DutyPatrolTaskMapper patrolTaskMapper;
     private final DutyTransferTaskMapper transferTaskMapper;
     private final DutyCallMapper callMapper;
@@ -494,6 +497,22 @@ public class DashboardServiceImpl implements DashboardService {
                     .in(DutyComplaint::getStatus, List.of("ASSIGNED", "INVESTIGATING")));
             addTodo(vo, "complaint-work", "投诉工单待办理", "调查核实并反馈处理结果", count,
                     "/duty/communications?tab=COMPLAINTS");
+        }
+        if (authorities.contains("emg:duty:assurance:work")) {
+            long count = assuranceTaskMapper.selectCount(new LambdaQueryWrapper<DutyAssuranceTask>()
+                    .eq(DutyAssuranceTask::getOrgId, orgId)
+                    .eq(DutyAssuranceTask::getOwnerId, userId)
+                    .in(DutyAssuranceTask::getStatus, List.of("ASSIGNED", "IN_PROGRESS", "RETURNED")));
+            addTodo(vo, "assurance-work", "保障任务待办理", "按任务要求推进并提交验收", count,
+                    "/duty/assurance?scope=todo");
+        }
+        if (authorities.contains("emg:duty:assurance:accept")) {
+            long count = assuranceTaskMapper.selectCount(new LambdaQueryWrapper<DutyAssuranceTask>()
+                    .eq(DutyAssuranceTask::getOrgId, orgId)
+                    .eq(DutyAssuranceTask::getStatus, "PENDING_ACCEPT")
+                    .ne(DutyAssuranceTask::getOwnerId, userId));
+            addTodo(vo, "assurance-accept", "保障任务待验收", "承办人已提交，等待验收", count,
+                    "/duty/assurance?scope=accept");
         }
         if (authorities.contains("emg:duty:document:approve")) {
             long count = documentService.pendingApprovalCount();

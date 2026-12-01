@@ -80,7 +80,8 @@ public class DutyDirectoryService {
             int count = mapper.update(null, writable(current, id, version)
                     .set(DutyContact::getDisplayName, updated.getDisplayName())
                     .set(DutyContact::getPhone, updated.getPhone()).set(DutyContact::getCategory, updated.getCategory())
-                    .set(DutyContact::getRemark, updated.getRemark()).set(DutyContact::getUpdateBy, current.userId())
+                    .set(DutyContact::getRemark, updated.getRemark()).set(DutyContact::getBirthday, updated.getBirthday())
+                    .set(DutyContact::getUpdateBy, current.userId())
                     .set(DutyContact::getVersion, version + 1).set(DutyContact::getUpdateTime, LocalDateTime.now()));
             if (count != 1) throw new ServiceException("联系人已变更，请刷新后重试");
         } catch (DuplicateKeyException ex) {
@@ -90,6 +91,7 @@ public class DutyDirectoryService {
         saved.setPhone(updated.getPhone());
         saved.setCategory(updated.getCategory());
         saved.setRemark(updated.getRemark());
+        saved.setBirthday(updated.getBirthday());
         saved.setVersion(version + 1);
         saved.setUpdateTime(LocalDateTime.now());
         return toContact(saved);
@@ -148,6 +150,7 @@ public class DutyDirectoryService {
         entity.setPhone(phone);
         entity.setCategory(request.category() == null || request.category().isBlank() ? "未分组" : request.category().strip());
         entity.setRemark(request.remark() == null ? "" : request.remark().strip());
+        entity.setBirthday(request.birthday());
         return entity;
     }
 

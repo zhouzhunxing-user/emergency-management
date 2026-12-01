@@ -87,6 +87,15 @@ public class DutyAttendance extends BaseEntity {
     /** 接入时间 */
     private LocalDateTime syncTime;
 
+    /** 是否补签：0否，1是 */
+    private Integer makeupFlag;
+
+    /** 补签操作人 */
+    private Long makeupBy;
+
+    /** 补签时间 */
+    private LocalDateTime makeupTime;
+
     /** 外部原始报文 */
     private String rawPayload;
 }

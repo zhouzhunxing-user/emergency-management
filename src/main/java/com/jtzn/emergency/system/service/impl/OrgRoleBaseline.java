@@ -32,22 +32,27 @@ final class OrgRoleBaseline {
 
     /** 值班长：本班运行管理。排班只做“设置组长”，生成/调整/发布/撤回留给管理员 */
     private static final Set<String> LEADER_DUTY = Set.of(
-            "emg:duty:schedule:list", "emg:duty:schedule:leader",
+            "emg:duty:schedule:list", "emg:duty:schedule:leader", "emg:duty:schedule:export",
             "emg:duty:attendance:list", "emg:duty:attendance:handle", "emg:duty:attendance:export",
             "emg:duty:attendance:apply", "emg:duty:attendance:approve",
+            "emg:duty:attendance:assess", "emg:duty:attendance:makeup",
             "emg:duty:attendance:registry:list", "emg:duty:attendance:registry:edit", "emg:duty:attendance:registry:export",
             "emg:duty:record:list", "emg:duty:record:view", "emg:duty:record:create", "emg:duty:record:edit",
             "emg:duty:record:delete", "emg:duty:record:process", "emg:duty:record:assign", "emg:duty:record:focus",
             "emg:duty:record:archive", "emg:duty:record:export", "emg:duty:record:attachment", "emg:duty:record:review",
             "emg:duty:document:list", "emg:duty:document:create", "emg:duty:document:approve", "emg:duty:document:distribute",
+            "emg:duty:document:export", "emg:duty:document:attachment",
             "emg:duty:comm:list", "emg:duty:comm:register",
             "emg:duty:complaint:dispatch", "emg:duty:complaint:work",
             "emg:duty:directory:list", "emg:duty:directory:edit", "emg:duty:directory:export",
             "emg:duty:transfer:dispatch", "emg:duty:transfer:approve", "emg:duty:transfer:work",
             "emg:duty:patrol:list", "emg:duty:patrol:report", "emg:duty:patrol:create", "emg:duty:patrol:assign",
-            "emg:duty:patrol:review",
+            "emg:duty:patrol:review", "emg:duty:patrol:stats",
+            "emg:duty:assurance:list", "emg:duty:assurance:create", "emg:duty:assurance:assign",
+            "emg:duty:assurance:work", "emg:duty:assurance:accept", "emg:duty:assurance:export",
             "emg:duty:handover:list", "emg:duty:handover:create", "emg:duty:handover:sign", "emg:duty:handover:assign",
-            "emg:duty:handover:export", "emg:duty:handover:delete");
+            "emg:duty:handover:export", "emg:duty:handover:delete", "emg:duty:handover:stats",
+            "emg:duty:handover:feedback");
 
     private static final Set<String> LEADER_EXTRA = Set.of(DASHBOARD, "sys:system:view", "sys:audit:list", "sys:audit:export");
 
@@ -60,11 +65,13 @@ final class OrgRoleBaseline {
             "emg:duty:record:delete", "emg:duty:record:process", "emg:duty:record:assign", "emg:duty:record:export",
             "emg:duty:record:attachment",
             "emg:duty:document:list", "emg:duty:document:create", "emg:duty:document:distribute",
+            "emg:duty:document:attachment",
             "emg:duty:comm:list", "emg:duty:comm:register",
             "emg:duty:complaint:work",
             "emg:duty:directory:list", "emg:duty:directory:edit", "emg:duty:directory:export",
             "emg:duty:transfer:dispatch", "emg:duty:transfer:work",
             "emg:duty:patrol:list", "emg:duty:patrol:report",
+            "emg:duty:assurance:list", "emg:duty:assurance:work",
             "emg:duty:handover:list");
 
     /**

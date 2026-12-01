@@ -46,6 +46,9 @@ public class DutyPatrolTask extends BaseEntity {
     /** TODO/RECTIFYING/ACCEPTED */
     private String taskStatus;
 
+    /** 优先级 LOW/NORMAL/HIGH/URGENT */
+    private String priority;
+
     /** 问题类别：EQUIPMENT/ROAD */
     private String issueType;
 

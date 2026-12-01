@@ -13,6 +13,7 @@ import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.duty.entity.DutyPatrolReviewLog;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolReviewRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolCameraVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolStatsVO;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolCompleteRequest;
 import com.jtzn.emergency.system.service.OrgScopeService;
@@ -37,6 +38,7 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.HashMap;
@@ -132,6 +134,11 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         task.setPlanTime(request.getPlanTime());
         task.setOwnerId(owner.getUserId());
         task.setOwnerName(owner.getNickName());
+        String priority = StringUtils.hasText(request.getPriority()) ? request.getPriority() : "NORMAL";
+        if (!Set.of("LOW", "NORMAL", "HIGH", "URGENT").contains(priority)) {
+            throw new ServiceException("优先级无效");
+        }
+        task.setPriority(priority);
     }
 
     @Override
@@ -405,6 +412,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         vo.setOwnerId(task.getOwnerId());
         vo.setOwnerName(task.getOwnerName());
         vo.setTaskStatus(task.getTaskStatus());
+        vo.setPriority(task.getPriority());
         vo.setIssueType(task.getIssueType());
         vo.setIssueDesc(task.getIssueDesc());
         vo.setRecordId(task.getRecordId());
@@ -448,6 +456,97 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
             throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再操作");
         }
+    }
+
+    @Override
+    public DutyPatrolStatsVO stats() {
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        YearMonth startMonth = YearMonth.from(now).minusMonths(5);
+        List<DutyPatrolTask> tasks = taskMapper.selectList(new LambdaQueryWrapper<DutyPatrolTask>()
+                .in(DutyPatrolTask::getOrgId, readableOrgIds())
+                .ge(DutyPatrolTask::getPlanTime, startMonth.atDay(1).atStartOfDay()));
+        DutyPatrolStatsVO vo = new DutyPatrolStatsVO();
+        long total = tasks.size();
+        long todo = 0;
+        long normal = 0;
+        long rectifying = 0;
+        long accepted = 0;
+        long pendingReview = 0;
+        long overdue = 0;
+        long highPriority = 0;
+        long issue = 0;
+        long rectifyMinutes = 0;
+        long rectifyCount = 0;
+        Map<String, long[]> monthly = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < 6; i++) {
+            monthly.put(startMonth.plusMonths(i).toString(), new long[]{0, 0});
+        }
+        for (DutyPatrolTask task : tasks) {
+            switch (String.valueOf(task.getTaskStatus())) {
+                case "TODO" -> todo++;
+                case "NORMAL" -> normal++;
+                case "RECTIFYING" -> rectifying++;
+                case "ACCEPTED" -> accepted++;
+                case "PENDING_REVIEW" -> pendingReview++;
+                default -> {
+                    // 其它状态不单独统计
+                }
+            }
+            if ("TODO".equals(task.getTaskStatus()) && task.getPlanTime() != null && task.getPlanTime().isBefore(now)) {
+                overdue++;
+            }
+            if (Set.of("HIGH", "URGENT").contains(String.valueOf(task.getPriority()))) {
+                highPriority++;
+            }
+            if (StringUtils.hasText(task.getIssueType()) || task.getDeadline() != null) {
+                issue++;
+            }
+            if (task.getExecutedAt() != null && task.getAcceptedAt() != null
+                    && !task.getAcceptedAt().isBefore(task.getExecutedAt())) {
+                rectifyMinutes += java.time.Duration.between(task.getExecutedAt(), task.getAcceptedAt()).toMinutes();
+                rectifyCount++;
+            }
+            if (task.getPlanTime() != null) {
+                long[] bucket = monthly.get(YearMonth.from(task.getPlanTime()).toString());
+                if (bucket != null) {
+                    bucket[0]++;
+                    if ("ACCEPTED".equals(task.getTaskStatus())) {
+                        bucket[1]++;
+                    }
+                }
+            }
+        }
+        vo.setTotal(total);
+        vo.setTodo(todo);
+        vo.setNormal(normal);
+        vo.setRectifying(rectifying);
+        vo.setAccepted(accepted);
+        vo.setPendingReview(pendingReview);
+        vo.setOverdue(overdue);
+        vo.setHighPriority(highPriority);
+        vo.setCompletionRate(percent(normal + accepted, total));
+        vo.setIssueRate(percent(issue, total));
+        vo.setAvgRectifyHours(rectifyCount == 0 ? java.math.BigDecimal.ZERO
+                : java.math.BigDecimal.valueOf(rectifyMinutes / 60.0 / rectifyCount)
+                .setScale(1, java.math.RoundingMode.HALF_UP));
+        monthly.forEach((month, bucket) -> vo.getMonthly().add(
+                new DutyPatrolStatsVO.Trend(month, bucket[0], bucket[1])));
+        return vo;
+    }
+
+    /**
+     * 计算百分比，保留一位小数。
+     *
+     * @param part  分子
+     * @param total 分母
+     * @return 百分比
+     */
+    private java.math.BigDecimal percent(long part, long total) {
+        if (total <= 0) {
+            return java.math.BigDecimal.ZERO;
+        }
+        return java.math.BigDecimal.valueOf(part * 100.0 / total)
+                .setScale(1, java.math.RoundingMode.HALF_UP);
     }
 
     private void assertManager() {

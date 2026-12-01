@@ -34,4 +34,8 @@ public class DutyPatrolCreateRequest {
     /** 责任人ID */
     @NotNull(message = "请选择责任人")
     private Long ownerId;
+
+    /** 优先级 LOW/NORMAL/HIGH/URGENT，默认 NORMAL */
+    @Size(max = 16)
+    private String priority;
 }

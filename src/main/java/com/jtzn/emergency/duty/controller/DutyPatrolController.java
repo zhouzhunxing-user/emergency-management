@@ -4,6 +4,7 @@ import com.jtzn.emergency.common.ApiResult;
 import com.jtzn.emergency.duty.entity.DutyPatrolReviewLog;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolReviewRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolCameraVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolStatsVO;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolCompleteRequest;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -52,6 +53,17 @@ public class DutyPatrolController {
         param.setDate(date);
         param.setTaskStatus(taskStatus);
         return ApiResult.ok(dutyPatrolService.list(param));
+    }
+
+    /**
+     * 巡查统计。
+     *
+     * @return 统计结果
+     */
+    @GetMapping("/stats")
+    @PreAuthorize("hasAuthority('emg:duty:patrol:stats')")
+    public ApiResult<DutyPatrolStatsVO> stats() {
+        return ApiResult.ok(dutyPatrolService.stats());
     }
 
     /**

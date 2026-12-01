@@ -4,6 +4,7 @@ import com.jtzn.emergency.common.ApiResult;
 import com.jtzn.emergency.duty.entity.DutyAttendanceSyncLog;
 import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendanceHandleRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendancePushRequest;
+import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendanceAssessmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendancePushResultVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceSummaryVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceVO;
@@ -71,6 +72,33 @@ public class DutyAttendanceController {
     public ApiResult<Void> handle(@PathVariable Long id,
                                   @RequestBody @Valid AttendanceHandleRequest request) {
         attendanceService.handle(id, request);
+        return ApiResult.ok();
+    }
+
+    /**
+     * 月度出勤考核汇总。
+     *
+     * @param month 月份 yyyy-MM
+     * @return 按人员汇总
+     */
+    @GetMapping("/emgDutyAttendance/assessment")
+    @PreAuthorize("hasAuthority('emg:duty:attendance:assess')")
+    public ApiResult<List<AttendanceAssessmentVO>> assessment(@RequestParam String month) {
+        return ApiResult.ok(attendanceService.assessment(month));
+    }
+
+    /**
+     * 补签：标记异常考勤已补签，不改写外部原始记录。
+     *
+     * @param id      考勤ID
+     * @param request 补签说明
+     * @return 操作结果
+     */
+    @PostMapping("/emgDutyAttendance/{id}/makeup")
+    @PreAuthorize("hasAuthority('emg:duty:attendance:makeup')")
+    public ApiResult<Void> makeup(@PathVariable Long id,
+                                  @RequestBody @Valid AttendanceHandleRequest request) {
+        attendanceService.makeup(id, request.getRemark());
         return ApiResult.ok();
     }
 

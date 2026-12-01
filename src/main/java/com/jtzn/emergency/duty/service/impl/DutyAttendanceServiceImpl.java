@@ -10,6 +10,7 @@ import com.jtzn.emergency.duty.mapper.DutyAttendanceMapper;
 import com.jtzn.emergency.duty.mapper.DutyAttendanceSyncLogMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendanceHandleRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendancePushRequest;
+import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendanceAssessmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendancePushResultVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceSummaryVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceVO;
@@ -32,6 +33,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -206,6 +209,87 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         }
         attendance.setExceptionHandled(1);
         attendance.setExceptionRemark(request.getRemark());
+        attendance.setHandledBy(currentUserId());
+        attendance.setHandledTime(LocalDateTime.now());
+        attendanceMapper.updateById(attendance);
+    }
+
+    @Override
+    public List<AttendanceAssessmentVO> assessment(String month) {
+        YearMonth yearMonth = parseMonth(month);
+        List<DutyAttendanceVO> records = loadPeriod(yearMonth.atDay(1), yearMonth.atEndOfMonth(), null);
+        Map<Long, List<DutyAttendanceVO>> byUser = records.stream()
+                .filter(item -> ALLOWED_STATUS.contains(item.getAttendanceStatus()))
+                .collect(Collectors.groupingBy(DutyAttendanceVO::getUserId));
+        List<AttendanceAssessmentVO> result = new ArrayList<>();
+        byUser.forEach((userId, list) -> {
+            AttendanceAssessmentVO vo = new AttendanceAssessmentVO();
+            vo.setUserId(userId);
+            vo.setNickName(list.get(0).getNickName());
+            vo.setOrgName(list.get(0).getOrgName());
+            int normal = 0;
+            int late = 0;
+            int early = 0;
+            int absent = 0;
+            int leave = 0;
+            for (DutyAttendanceVO item : list) {
+                switch (item.getAttendanceStatus()) {
+                    case "NORMAL" -> normal++;
+                    case "LATE" -> late++;
+                    case "EARLY" -> early++;
+                    case "ABSENT" -> absent++;
+                    case "LEAVE" -> leave++;
+                    default -> {
+                        // 未知状态不参与考核
+                    }
+                }
+            }
+            int expected = normal + late + early + absent;
+            vo.setExpected(expected);
+            vo.setNormal(normal);
+            vo.setLate(late);
+            vo.setEarly(early);
+            vo.setAbsent(absent);
+            vo.setLeave(leave);
+            vo.setExceptionCount(late + early + absent);
+            BigDecimal rate = expected == 0
+                    ? BigDecimal.valueOf(100)
+                    : BigDecimal.valueOf(normal * 100.0 / expected).setScale(1, RoundingMode.HALF_UP);
+            vo.setAttendanceRate(rate);
+            vo.setPass(rate.compareTo(BigDecimal.valueOf(95)) >= 0);
+            result.add(vo);
+        });
+        result.sort(Comparator.comparing(AttendanceAssessmentVO::getAttendanceRate)
+                .thenComparing(AttendanceAssessmentVO::getNickName,
+                        Comparator.nullsLast(Comparator.naturalOrder())));
+        return result;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void makeup(Long attendanceId, String remark) {
+        if (SecurityUtils.getCurrentIncludeChildren().orElse(false) || isOperator()) {
+            throw new AccessDeniedException("仅允许在当前机构办理补签");
+        }
+        if (!StringUtils.hasText(remark)) {
+            throw new ServiceException("请填写补签说明");
+        }
+        DutyAttendance attendance = attendanceMapper.selectOne(new LambdaQueryWrapper<DutyAttendance>()
+                .eq(DutyAttendance::getAttendanceId, attendanceId)
+                .eq(DutyAttendance::getOrgId, currentOrgId()).last("FOR UPDATE"));
+        if (attendance == null) {
+            throw new ServiceException("考勤记录不存在或不属于当前机构");
+        }
+        if (!DutyAttendanceStatus.isException(attendance.getAttendanceStatus(),
+                attendance.getLateMinutes(), attendance.getEarlyMinutes())
+                || Integer.valueOf(1).equals(attendance.getMakeupFlag())) {
+            throw new ServiceException("该考勤不是待补签记录");
+        }
+        attendance.setMakeupFlag(1);
+        attendance.setMakeupBy(currentUserId());
+        attendance.setMakeupTime(LocalDateTime.now());
+        attendance.setExceptionHandled(1);
+        attendance.setExceptionRemark("补签：" + remark.strip());
         attendance.setHandledBy(currentUserId());
         attendance.setHandledTime(LocalDateTime.now());
         attendanceMapper.updateById(attendance);

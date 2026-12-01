@@ -9,6 +9,9 @@ import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.core.io.Resource;
+import org.springframework.http.ResponseEntity;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +47,32 @@ public class DutyDocumentController {
     public ApiResult<Map<String,Object>> acknowledge(@PathVariable long id,@RequestBody(required=false) RemarkRequest r){return ApiResult.ok(service.acknowledge(id,r==null?null:r.remark()));}
     @PostMapping("/{id}/archive") @PreAuthorize("hasAuthority('emg:duty:document:distribute')")
     public ApiResult<Map<String,Object>> archive(@PathVariable long id,@Valid @RequestBody VersionRequest r){return ApiResult.ok(service.archive(id,r.version()));}
+
+    /**
+     * 上传收发文附件。
+     *
+     * @param id   收发文ID
+     * @param file 附件
+     * @return 详情
+     */
+    @PostMapping("/{id}/attachment")
+    @PreAuthorize("hasAuthority('emg:duty:document:attachment')")
+    public ApiResult<Map<String,Object>> uploadAttachment(@PathVariable long id,
+                                                          @RequestParam("file") MultipartFile file) {
+        return ApiResult.ok(service.uploadAttachment(id, file));
+    }
+
+    /**
+     * 下载收发文附件。
+     *
+     * @param attachmentId 附件ID
+     * @return 文件流
+     */
+    @GetMapping("/attachment/{attachmentId}/download")
+    @PreAuthorize("hasAuthority('emg:duty:document:list')")
+    public ResponseEntity<Resource> downloadAttachment(@PathVariable long attachmentId) {
+        return service.downloadAttachment(attachmentId);
+    }
 
     public record DocumentRequest(@NotBlank @Size(max=80) String documentNo,@NotBlank String documentType,
         @NotBlank @Size(max=40) String category,@NotBlank @Size(max=200) String title,

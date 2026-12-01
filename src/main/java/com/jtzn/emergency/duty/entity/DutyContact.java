@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /** 按单位与登录账号隔离的个人联系人。 */
@@ -19,6 +20,7 @@ public class DutyContact {
     private String phone;
     private String category;
     private String remark;
+    private LocalDate birthday;
     private String dataSource;
     private String sourceKey;
     private Integer version;

@@ -3,6 +3,7 @@ package com.jtzn.emergency.duty.service;
 import com.jtzn.emergency.duty.entity.DutyPatrolReviewLog;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolReviewRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolCameraVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolStatsVO;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolCompleteRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolCreateRequest;
@@ -55,6 +56,13 @@ public interface DutyPatrolService {
     List<DutyPatrolCameraVO> cameras();
 
     List<DutyPatrolReviewLog> reviewHistory(Long taskId);
+
+    /**
+     * 巡查统计。
+     *
+     * @return 统计结果
+     */
+    DutyPatrolStatsVO stats();
 
     DutyPatrolTaskVO review(Long taskId, DutyPatrolReviewRequest request);
 

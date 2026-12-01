@@ -33,6 +33,9 @@ public class DutyPatrolTaskVO {
     /** TODO/RECTIFYING/PENDING_REVIEW/RETURNED/ACCEPTED/UNAVAILABLE */
     private String taskStatus;
 
+    /** 优先级 LOW/NORMAL/HIGH/URGENT */
+    private String priority;
+
     /** 问题类别 */
     private String issueType;
 

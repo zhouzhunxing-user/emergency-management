@@ -10,6 +10,7 @@ import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverItemAddReques
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverQueryRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverSubmitRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverAttachmentVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverStatsVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverTrackVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPendingShiftVO;
@@ -18,6 +19,8 @@ import com.jtzn.emergency.duty.service.DutyHandoverService;
 import com.jtzn.emergency.system.pojo.response.UserOption;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -98,6 +101,31 @@ public class DutyHandoverController {
     }
 
     /**
+     * 交接班统计。
+     *
+     * @return 统计结果
+     */
+    @GetMapping("/stats")
+    @PreAuthorize("hasAuthority('emg:duty:handover:stats')")
+    public ApiResult<DutyHandoverStatsVO> stats() {
+        return ApiResult.ok(handoverService.stats());
+    }
+
+    /**
+     * 提交交接反馈。
+     *
+     * @param id      交接单ID
+     * @param request 反馈内容
+     * @return 详情
+     */
+    @PostMapping("/{id}/feedback")
+    @PreAuthorize("hasAuthority('emg:duty:handover:feedback')")
+    public ApiResult<DutyHandoverVO> feedback(@PathVariable Long id,
+                                              @RequestBody @Valid FeedbackRequest request) {
+        return ApiResult.ok(handoverService.feedback(id, request.remark()));
+    }
+
+    /**
      * 当前时刻的当班与下一班值班长，用于发起交接前展示。
      */
     @GetMapping("/shift-context")
@@ -166,6 +194,14 @@ public class DutyHandoverController {
     public ApiResult<DutyHandoverAttachmentVO> uploadAttachment(@PathVariable Long id,
                                                                 @RequestParam("file") MultipartFile file) {
         return ApiResult.ok(handoverService.uploadAttachment(id, file));
+    }
+
+    /**
+     * 交接反馈请求。
+     *
+     * @param remark 反馈内容
+     */
+    public record FeedbackRequest(@NotBlank(message = "请填写反馈内容") @Size(max = 1000) String remark) {
     }
 
     @GetMapping("/attachment/{attachmentId}/download")

@@ -10,6 +10,7 @@ import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverSubmitRequest
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverAttachmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverTrackVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverStatsVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPendingShiftVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyShiftContextVO;
 import com.jtzn.emergency.system.pojo.response.UserOption;
@@ -136,4 +137,20 @@ public interface DutyHandoverService {
      * @return 候选值班长
      */
     List<UserOption> leaderCandidates(Long handoverId);
+
+    /**
+     * 交接班统计。
+     *
+     * @return 统计结果
+     */
+    DutyHandoverStatsVO stats();
+
+    /**
+     * 提交交接反馈。
+     *
+     * @param handoverId 交接单ID
+     * @param remark     反馈内容
+     * @return 详情
+     */
+    DutyHandoverVO feedback(Long handoverId, String remark);
 }

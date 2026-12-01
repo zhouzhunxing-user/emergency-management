@@ -8,6 +8,8 @@ import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
 import com.jtzn.emergency.duty.support.DutyNoticeMessage;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -18,6 +20,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -36,6 +39,7 @@ public class DutyAlertScheduler {
     private static final String SCENE_HANDOVER_OVERDUE = "HANDOVER_OVERDUE";
     private static final String SCENE_PATROL_OVERDUE = "PATROL_OVERDUE";
     private static final String SCENE_PATROL_RECTIFY = "PATROL_RECTIFY_DUE";
+    private static final String SCENE_DOCUMENT_OVERDUE = "DOCUMENT_APPROVAL_OVERDUE";
     private static final int BATCH_LIMIT = 200;
     private static final int PATROL_GRACE_MINUTES = 30;
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("MM-dd HH:mm");
@@ -43,6 +47,7 @@ public class DutyAlertScheduler {
     private final DutyHandoverMapper handoverMapper;
     private final DutyPatrolTaskMapper patrolTaskMapper;
     private final DutyNoticeService dutyNoticeService;
+    private final NamedParameterJdbcTemplate jdbc;
 
     /**
      * 每分钟扫描一次到期事项，单个场景失败不影响其他场景。
@@ -65,6 +70,50 @@ public class DutyAlertScheduler {
             scanRectifyDue(now);
         } catch (RuntimeException ex) {
             log.warn("整改到期扫描失败", ex);
+        }
+        try {
+            scanDocumentApproval(now);
+        } catch (RuntimeException ex) {
+            log.warn("收发文审批超时扫描失败", ex);
+        }
+    }
+
+    /**
+     * 收发文提交审批超过两小时仍未处理，提醒有审批权限的人员。
+     *
+     * @param now 当前时间
+     */
+    private void scanDocumentApproval(LocalDateTime now) {
+        List<Map<String, Object>> docs = jdbc.queryForList(
+                "SELECT document_id documentId,org_id orgId,document_no documentNo,title,create_by createBy,update_time updateTime"
+                        + " FROM emg_duty_document WHERE deleted=0 AND status='PENDING_APPROVAL'"
+                        + " AND update_time < :deadline ORDER BY update_time LIMIT " + BATCH_LIMIT,
+                new MapSqlParameterSource("deadline", now.minusHours(2)));
+        for (Map<String, Object> doc : docs) {
+            Long orgId = ((Number) doc.get("orgId")).longValue();
+            Long docId = ((Number) doc.get("documentId")).longValue();
+            Set<Long> receivers = new LinkedHashSet<>(
+                    dutyNoticeService.receiversByPermission(orgId, "emg:duty:document:approve"));
+            if (doc.get("createBy") != null) {
+                receivers.remove(((Number) doc.get("createBy")).longValue());
+            }
+            receivers.remove(null);
+            if (receivers.isEmpty()) {
+                continue;
+            }
+            long hours = Math.max(2, Duration.between(
+                    ((java.sql.Timestamp) doc.get("updateTime")).toLocalDateTime(), now).toHours());
+            dutyNoticeService.push(DutyNoticeMessage.builder()
+                    .sceneCode(SCENE_DOCUMENT_OVERDUE)
+                    .orgId(orgId)
+                    .bizType("DOCUMENT")
+                    .bizId(docId)
+                    .bizPath("/duty/records?documents=1&documentStatus=PENDING_APPROVAL")
+                    .title("收发文 " + doc.get("documentNo") + " 待审批已超 " + hours + " 小时")
+                    .content(String.valueOf(doc.get("title")) + " 已提交审批，请尽快处理")
+                    .dedupKey("DOCUMENT_APPROVAL_OVERDUE:" + docId)
+                    .receiverIds(new ArrayList<>(receivers))
+                    .build());
         }
     }
 
