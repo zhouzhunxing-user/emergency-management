@@ -330,6 +330,7 @@ public class ResourceMaterialService {
         request.setOrgId(material.getOrgId());
         request.setWarehouseId(request.getWarehouseId() == null ? material.getWarehouseId() : request.getWarehouseId());
         request.setOperator(support.userName());
+        request.setApplicantId(support.userId());
         request.setMoveTime(request.getMoveTime() == null ? LocalDateTime.now() : request.getMoveTime());
         request.setStatus("PENDING");
         request.setMoveNo(nextNo(("IN".equals(request.getMoveType()) ? "RK-" : "CK-"), moveMapper.selectCount(
@@ -366,6 +367,7 @@ public class ResourceMaterialService {
         }
         move.setNote(appendRemark(move.getNote(), remark));
         moveMapper.updateById(move);
+        notifyMoveResult(move, approved);
         log.info("出入库审批：moveId={}，approved={}", moveId, approved);
     }
 
@@ -443,6 +445,7 @@ public class ResourceMaterialService {
         request.setToOrgId(toOrg);
         request.setFromLocation(material.getLocation());
         request.setApplicant(support.userName());
+        request.setApplicantId(support.userId());
         request.setStatus("PENDING");
         request.setTransferNo(nextNo("DB-", transferMapper.selectCount(
                 new LambdaQueryWrapper<ResourceTransfer>())));
@@ -473,6 +476,7 @@ public class ResourceMaterialService {
         transferMapper.updateById(transfer);
         appendTransferLog(transfer, approved ? "APPROVE" : "REJECT",
                 approved ? "审批通过" : "驳回：" + reason);
+        notifyTransferResult(transfer, approved);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -789,6 +793,60 @@ public class ResourceMaterialService {
         check.setApprovedAt(LocalDateTime.now());
         check.setNote(appendRemark(check.getNote(), remark));
         checkMapper.updateById(check);
+    }
+
+    private void notifyMoveResult(ResourceStockMove move, boolean approved) {
+        if (move.getApplicantId() == null) {
+            return;
+        }
+        ResourceMaterial material = materialMapper.selectById(move.getMaterialId());
+        Map<String, String> vars = new LinkedHashMap<>();
+        vars.put("orgName", support.orgName(move.getOrgId()));
+        vars.put("moveNo", move.getMoveNo());
+        vars.put("materialName", material == null ? "物资" : material.getMaterialName());
+        vars.put("quantity", decimal(move.getQuantity()));
+        vars.put("unit", material == null ? "" : material.getUnit());
+        vars.put("result", approved ? "审批通过" : "被驳回");
+        pushToUser(move.getOrgId(), move.getApplicantId(), "RESOURCE_STOCK_RESULT", "RESOURCE_STOCK",
+                move.getMoveId(), "/resource/materials?tab=move",
+                "RESOURCE_STOCK_RESULT:" + move.getMoveId(), vars);
+    }
+
+    private void notifyTransferResult(ResourceTransfer transfer, boolean approved) {
+        if (transfer.getApplicantId() == null) {
+            return;
+        }
+        ResourceMaterial material = materialMapper.selectById(transfer.getMaterialId());
+        Map<String, String> vars = new LinkedHashMap<>();
+        vars.put("orgName", support.orgName(transfer.getOrgId()));
+        vars.put("transferNo", transfer.getTransferNo());
+        vars.put("materialName", material == null ? "物资" : material.getMaterialName());
+        vars.put("quantity", decimal(transfer.getQuantity()));
+        vars.put("unit", material == null ? "" : material.getUnit());
+        vars.put("result", approved ? "审批通过" : "被驳回");
+        pushToUser(transfer.getOrgId(), transfer.getApplicantId(), "RESOURCE_TRANSFER_RESULT",
+                "RESOURCE_TRANSFER", transfer.getTransferId(), "/resource/materials?tab=transfer",
+                "RESOURCE_TRANSFER_RESULT:" + transfer.getTransferId(), vars);
+    }
+
+    private void pushToUser(Long orgId, Long userId, String scene, String bizType, Long bizId,
+                            String path, String dedupKey, Map<String, String> vars) {
+        String title = templateService.title(orgId, scene, vars);
+        if (!StringUtils.hasText(title)) {
+            return;
+        }
+        String content = templateService.content(orgId, scene, vars);
+        noticeService.push(DutyNoticeMessage.builder()
+                .sceneCode(scene)
+                .orgId(orgId)
+                .bizType(bizType)
+                .bizId(bizId)
+                .bizPath(path)
+                .title(title)
+                .content(content)
+                .dedupKey(dedupKey)
+                .receiverIds(List.of(userId))
+                .build());
     }
 
     private void notifyStockApproval(ResourceStockMove move, ResourceMaterial material) {

@@ -116,6 +116,29 @@ public class ResourceAttachmentService {
         return attachment.getAttachmentId();
     }
 
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long attachmentId) {
+        ResourceAttachment attachment = attachmentMapper.selectById(attachmentId);
+        if (attachment == null) {
+            throw new ServiceException("附件不存在");
+        }
+        assertBiz(attachment.getBizType(), attachment.getBizId());
+        boolean admin = support.hasPermission("resource:material:edit");
+        if (!admin && !support.userId().equals(attachment.getUploadedBy())) {
+            throw new ServiceException("只能删除本人上传的附件");
+        }
+        attachmentMapper.deleteById(attachmentId);
+        Path root = root();
+        Path file = root.resolve(attachment.getStoredName()).normalize();
+        if (file.startsWith(root)) {
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException ex) {
+                log.warn("附件文件删除失败：{}", file, ex);
+            }
+        }
+    }
+
     public ResponseEntity<Resource> download(Long attachmentId) {
         ResourceAttachment attachment = attachmentMapper.selectById(attachmentId);
         if (attachment == null) {

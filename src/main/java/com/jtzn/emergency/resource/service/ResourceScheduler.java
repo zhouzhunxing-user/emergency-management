@@ -46,7 +46,7 @@ public class ResourceScheduler {
                 .ne(ResourceSetting::getCheckCycle, "NONE"));
         for (ResourceSetting setting : settings) {
             try {
-                if (!shouldRun(today, setting.getCheckCycle()) || today.equals(setting.getLastCheckDate())) {
+                if (!shouldRun(today, setting)) {
                     continue;
                 }
                 generateForOrg(setting, today);
@@ -105,13 +105,15 @@ public class ResourceScheduler {
                 .build());
     }
 
-    private boolean shouldRun(LocalDate date, String cycle) {
-        if (date.getDayOfMonth() != 1) {
-            return false;
-        }
-        return switch (cycle) {
-            case "MONTHLY" -> true;
-            case "QUARTERLY" -> (date.getMonthValue() - 1) % 3 == 0;
+    private boolean shouldRun(LocalDate date, ResourceSetting setting) {
+        LocalDate last = setting.getLastCheckDate();
+        return switch (setting.getCheckCycle()) {
+            case "MONTHLY" -> last == null || last.isBefore(date.withDayOfMonth(1));
+            case "QUARTERLY" -> {
+                int startMonth = ((date.getMonthValue() - 1) / 3) * 3 + 1;
+                LocalDate quarterStart = LocalDate.of(date.getYear(), startMonth, 1);
+                yield last == null || last.isBefore(quarterStart);
+            }
             default -> false;
         };
     }
