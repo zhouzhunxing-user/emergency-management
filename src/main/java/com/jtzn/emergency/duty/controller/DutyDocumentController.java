@@ -24,8 +24,9 @@ public class DutyDocumentController {
     @PreAuthorize("hasAuthority('emg:duty:document:list')")
     public ApiResult<List<Map<String,Object>>> list(@RequestParam(required=false) String keyword,
             @RequestParam(required=false) String type,@RequestParam(required=false) String status,
+            @RequestParam(defaultValue="false") boolean ack,
             @RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size) {
-        return ApiResult.ok(service.list(keyword,type,status,page,size));
+        return ApiResult.ok(service.list(keyword,type,status,ack,page,size));
     }
     @GetMapping("/{id}") @PreAuthorize("hasAuthority('emg:duty:document:list')")
     public ApiResult<Map<String,Object>> detail(@PathVariable long id){return ApiResult.ok(service.detail(id));}

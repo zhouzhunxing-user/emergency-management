@@ -10,6 +10,7 @@ import com.jtzn.emergency.dashboard.pojo.response.WorkbenchVO;
 import com.jtzn.emergency.dashboard.service.DashboardService;
 import com.jtzn.emergency.duty.entity.DutyAttendanceApplication;
 import com.jtzn.emergency.duty.entity.DutyCall;
+import com.jtzn.emergency.duty.entity.DutyComplaint;
 import com.jtzn.emergency.duty.entity.DutyGroup;
 import com.jtzn.emergency.duty.entity.DutyGroupMember;
 import com.jtzn.emergency.duty.entity.DutyHandover;
@@ -22,6 +23,7 @@ import com.jtzn.emergency.duty.entity.DutyShift;
 import com.jtzn.emergency.duty.entity.DutyTransferTask;
 import com.jtzn.emergency.duty.mapper.DutyAttendanceApplicationMapper;
 import com.jtzn.emergency.duty.mapper.DutyCallMapper;
+import com.jtzn.emergency.duty.mapper.DutyComplaintMapper;
 import com.jtzn.emergency.duty.mapper.DutyGroupMapper;
 import com.jtzn.emergency.duty.mapper.DutyGroupMemberMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverMapper;
@@ -34,6 +36,7 @@ import com.jtzn.emergency.duty.mapper.DutyShiftMapper;
 import com.jtzn.emergency.duty.mapper.DutyTransferTaskMapper;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
 import com.jtzn.emergency.duty.pojo.response.dutyNotice.DutyNoticeVO;
+import com.jtzn.emergency.duty.service.DutyDocumentService;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
@@ -126,6 +129,8 @@ public class DashboardServiceImpl implements DashboardService {
     private final DutyPatrolTaskMapper patrolTaskMapper;
     private final DutyTransferTaskMapper transferTaskMapper;
     private final DutyCallMapper callMapper;
+    private final DutyComplaintMapper complaintMapper;
+    private final DutyDocumentService documentService;
     private final DutyNoticeService dutyNoticeService;
     private final ObjectMapper objectMapper;
 
@@ -442,7 +447,7 @@ public class DashboardServiceImpl implements DashboardService {
                     .eq(DutyAttendanceApplication::getStatus, STATUS_PENDING)
                     .ne(DutyAttendanceApplication::getApplicantId, userId));
             addTodo(vo, "attendance-approve", "考勤申请待审批", "请假、加班与异常申诉", count,
-                    "/duty/attendance");
+                    "/duty/attendance?applications=1&team=1");
         }
         if (authorities.contains("emg:duty:patrol:review")) {
             long count = patrolTaskMapper.selectCount(new LambdaQueryWrapper<DutyPatrolTask>()
@@ -450,7 +455,7 @@ public class DashboardServiceImpl implements DashboardService {
                     .eq(DutyPatrolTask::getPlanReviewStatus, STATUS_PENDING)
                     .ne(DutyPatrolTask::getCreateBy, userId));
             addTodo(vo, "patrol-review", "巡查任务待审批", "计划审核通过后才可执行", count,
-                    "/duty/patrols");
+                    "/duty/patrols?review=1");
         }
         long patrolTodo = patrolTaskMapper.selectCount(new LambdaQueryWrapper<DutyPatrolTask>()
                 .eq(DutyPatrolTask::getOrgId, orgId)
@@ -474,6 +479,31 @@ public class DashboardServiceImpl implements DashboardService {
                     .eq(DutyTransferTask::getAssigneeId, userId));
             addTodo(vo, "transfer-work", "转接咨诉待办理", "按办理要求反馈承办结果", count,
                     "/duty/communications?tab=TRANSFER");
+        }
+        if (authorities.contains("emg:duty:complaint:dispatch")) {
+            long count = complaintMapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
+                    .eq(DutyComplaint::getOrgId, orgId)
+                    .eq(DutyComplaint::getStatus, "ACCEPTED"));
+            addTodo(vo, "complaint-dispatch", "投诉工单待分派", "受理后指派承办人并跟踪办理", count,
+                    "/duty/communications?tab=COMPLAINTS");
+        }
+        if (authorities.contains("emg:duty:complaint:work")) {
+            long count = complaintMapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
+                    .eq(DutyComplaint::getOrgId, orgId)
+                    .eq(DutyComplaint::getAssigneeId, userId)
+                    .in(DutyComplaint::getStatus, List.of("ASSIGNED", "INVESTIGATING")));
+            addTodo(vo, "complaint-work", "投诉工单待办理", "调查核实并反馈处理结果", count,
+                    "/duty/communications?tab=COMPLAINTS");
+        }
+        if (authorities.contains("emg:duty:document:approve")) {
+            long count = documentService.pendingApprovalCount();
+            addTodo(vo, "document-approve", "收发文待审批", "登记人提交后等待审批", count,
+                    "/duty/records?documents=1&documentStatus=PENDING_APPROVAL");
+        }
+        if (authorities.contains("emg:duty:document:list")) {
+            long count = documentService.pendingAcknowledgeCount();
+            addTodo(vo, "document-ack", "收发文待签收", "传阅文件等待你确认签收", count,
+                    "/duty/records?documents=1&documentScope=ack");
         }
     }
 

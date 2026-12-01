@@ -24,15 +24,19 @@ public class DutyDocumentService {
     private final NamedParameterJdbcTemplate jdbc;
     private final OrgScopeService orgScopeService;
 
-    public List<Map<String, Object>> list(String keyword, String type, String status, int page, int size) {
+    public List<Map<String, Object>> list(String keyword, String type, String status, boolean ack, int page, int size) {
         AuthPrincipal p = principal();
         Set<Long> orgIds = p.includeChildren() ? orgScopeService.getOrgAndDescendantIds(p.orgId()) : java.util.Set.of(p.orgId());
         if (orgIds.isEmpty()) return List.of();
         var params = new MapSqlParameterSource().addValue("orgIds", orgIds)
                 .addValue("keyword", contains(keyword)).addValue("type", blankToNull(type)).addValue("status", blankToNull(status))
+                .addValue("uid", p.userId())
                 .addValue("offset", Math.max(0, page - 1) * Math.min(Math.max(size, 1), 100))
                 .addValue("limit", Math.min(Math.max(size, 1), 100));
-        return jdbc.queryForList("SELECT d.document_id documentId,d.document_no documentNo,d.document_type documentType,d.category,d.title,d.confidentiality,d.status,d.version,d.approved_at approvedAt,d.archived_at archivedAt,d.retention_until retentionUntil,d.create_by createBy,d.create_time createTime, (SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0) recipientCount, (SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0 AND r.received_at IS NOT NULL) receivedCount FROM emg_duty_document d WHERE d.deleted=0 AND d.org_id IN (:orgIds) AND (:type IS NULL OR d.document_type=:type) AND (:status IS NULL OR d.status=:status) AND (:keyword IS NULL OR d.document_no LIKE :keyword OR d.title LIKE :keyword OR d.content LIKE :keyword) ORDER BY d.create_time DESC,d.document_id DESC LIMIT :offset,:limit", params);
+        String ackClause = ack
+                ? " AND d.status='DISTRIBUTED' AND EXISTS (SELECT 1 FROM emg_duty_document_recipient r2 WHERE r2.document_id=d.document_id AND r2.user_id=:uid AND r2.received_at IS NULL AND r2.deleted=0)"
+                : "";
+        return jdbc.queryForList("SELECT d.document_id documentId,d.document_no documentNo,d.document_type documentType,d.category,d.title,d.confidentiality,d.status,d.version,d.approved_at approvedAt,d.archived_at archivedAt,d.retention_until retentionUntil,d.create_by createBy,d.create_time createTime, (SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0) recipientCount, (SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0 AND r.received_at IS NOT NULL) receivedCount FROM emg_duty_document d WHERE d.deleted=0 AND d.org_id IN (:orgIds) AND (:type IS NULL OR d.document_type=:type) AND (:status IS NULL OR d.status=:status) AND (:keyword IS NULL OR d.document_no LIKE :keyword OR d.title LIKE :keyword OR d.content LIKE :keyword)" + ackClause + " ORDER BY d.create_time DESC,d.document_id DESC LIMIT :offset,:limit", params);
     }
 
     public Map<String, Object> detail(long id) {
@@ -50,6 +54,39 @@ public class DutyDocumentService {
         AuthPrincipal p = principal();
         if (p.includeChildren()) return List.of();
         return jdbc.queryForList("SELECT user_id userId,nick_name nickName FROM sys_user WHERE org_id=:orgId AND status=1 AND deleted=0 ORDER BY nick_name", new MapSqlParameterSource("orgId", p.orgId()));
+    }
+
+    /**
+     * 待当前用户审批的收发文数量，不含本人登记的文件。
+     *
+     * @return 待审批数量
+     */
+    public long pendingApprovalCount() {
+        AuthPrincipal p = principal();
+        if (p.includeChildren()) return 0;
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM emg_duty_document WHERE deleted=0 AND org_id=:orgId"
+                        + " AND status='PENDING_APPROVAL' AND create_by<>:uid",
+                new MapSqlParameterSource().addValue("orgId", p.orgId()).addValue("uid", p.userId()),
+                Long.class);
+        return count == null ? 0 : count;
+    }
+
+    /**
+     * 待当前用户签收的收发文数量。
+     *
+     * @return 待签收数量
+     */
+    public long pendingAcknowledgeCount() {
+        AuthPrincipal p = principal();
+        if (p.includeChildren()) return 0;
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM emg_duty_document_recipient r"
+                        + " JOIN emg_duty_document d ON d.document_id=r.document_id AND d.deleted=0 AND d.status='DISTRIBUTED'"
+                        + " WHERE r.deleted=0 AND r.org_id=:orgId AND r.user_id=:uid AND r.received_at IS NULL",
+                new MapSqlParameterSource().addValue("orgId", p.orgId()).addValue("uid", p.userId()),
+                Long.class);
+        return count == null ? 0 : count;
     }
 
     @Transactional(rollbackFor = Exception.class)
