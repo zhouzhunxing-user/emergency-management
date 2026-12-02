@@ -48,7 +48,7 @@ public class PlanAttachmentController {
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('plan:doc:edit', 'plan:ref:edit')")
+    @PreAuthorize("hasAnyAuthority('plan:doc:edit', 'plan:ref:edit', 'plan:event:generate', 'plan:event:push')")
     public ApiResult<Void> delete(@PathVariable Long id) {
         attachmentService.delete(id);
         return ApiResult.ok();

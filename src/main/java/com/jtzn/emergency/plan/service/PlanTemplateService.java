@@ -152,6 +152,10 @@ public class PlanTemplateService {
         if (used > 0) {
             throw new ServiceException("该模板已被预案引用，不能删除");
         }
+        logMapper.delete(new LambdaQueryWrapper<PlanTemplateLog>()
+                .eq(PlanTemplateLog::getTemplateId, id));
+        feedbackMapper.delete(new LambdaQueryWrapper<PlanTemplateFeedback>()
+                .eq(PlanTemplateFeedback::getTemplateId, id));
         templateMapper.deleteById(id);
     }
 

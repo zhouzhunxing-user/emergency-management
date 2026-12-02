@@ -405,6 +405,13 @@ public class ResourceLedgerService {
     public void deleteStaff(Long id) {
         support.assertLocalWrite();
         requireStaff(id);
+        long activeTasks = taskMapper.selectCount(new LambdaQueryWrapper<RescueTask>()
+                .eq(RescueTask::getStaffId, id)
+                .in(RescueTask::getTaskStatus, List.of("PENDING", "ACCEPTED")));
+        if (activeTasks > 0) {
+            throw new ServiceException("该人员还有未完成任务，不能删除");
+        }
+        certMapper.delete(new LambdaQueryWrapper<StaffCert>().eq(StaffCert::getStaffId, id));
         staffMapper.deleteById(id);
     }
 

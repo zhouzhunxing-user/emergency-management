@@ -133,6 +133,8 @@ public class ResourceKnowledgeService {
     public void deleteDoc(Long docId) {
         support.assertLocalWrite();
         requireDoc(docId);
+        versionMapper.delete(new LambdaQueryWrapper<KnowledgeVersion>()
+                .eq(KnowledgeVersion::getDocId, docId));
         docMapper.deleteById(docId);
     }
 

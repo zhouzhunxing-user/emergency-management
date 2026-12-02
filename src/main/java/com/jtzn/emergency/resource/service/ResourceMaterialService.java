@@ -1,5 +1,8 @@
 package com.jtzn.emergency.resource.service;
 
+import cn.hutool.core.io.IORuntimeException;
+import cn.hutool.core.text.csv.CsvReadConfig;
+import cn.hutool.core.text.csv.CsvRow;
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
@@ -21,18 +24,26 @@ import com.jtzn.emergency.resource.mapper.ResourceStockMoveMapper;
 import com.jtzn.emergency.resource.mapper.ResourceTransferLogMapper;
 import com.jtzn.emergency.resource.mapper.ResourceTransferMapper;
 import com.jtzn.emergency.resource.mapper.ResourceWarehouseMapper;
+import com.jtzn.emergency.system.entity.SysOrg;
+import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
+import java.io.StringReader;
 import java.io.StringWriter;
 import java.math.BigDecimal;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -51,9 +62,13 @@ public class ResourceMaterialService {
 
     private static final DateTimeFormatter NO_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final BigDecimal ZERO = BigDecimal.ZERO;
+    private static final int MAX_IMPORT_ROWS = 200;
+    private static final List<String> MATERIAL_HEADER = List.of("物资名称", "分类", "规格型号", "单位", "库存",
+            "预警阈值", "仓库", "货位", "负责人", "联系方式", "是否可归还");
 
     private final ResourceCategoryMapper categoryMapper;
     private final ResourceWarehouseMapper warehouseMapper;
+    private final SysOrgMapper orgMapper;
     private final ResourceMaterialMapper materialMapper;
     private final ResourceStockMoveMapper moveMapper;
     private final ResourceTransferMapper transferMapper;
@@ -67,7 +82,8 @@ public class ResourceMaterialService {
     public record CheckItem(Long materialId, BigDecimal realQty) {
     }
 
-    public record CheckCreateRequest(Long warehouseId, LocalDate checkDate, String note, List<CheckItem> items) {
+    public record CheckCreateRequest(Long warehouseId, LocalDate checkDate, String checkMethod, String assignee,
+                                     String note, List<CheckItem> items) {
     }
 
     // ------------------------------------------------------------------ 分类
@@ -152,6 +168,11 @@ public class ResourceMaterialService {
         if (used > 0) {
             throw new ServiceException("仓库下还有物资，不能删除");
         }
+        long checks = checkMapper.selectCount(new LambdaQueryWrapper<ResourceStockCheck>()
+                .eq(ResourceStockCheck::getWarehouseId, id));
+        if (checks > 0) {
+            throw new ServiceException("仓库已有盘点记录，不能删除");
+        }
         warehouseMapper.deleteById(id);
     }
 
@@ -170,6 +191,7 @@ public class ResourceMaterialService {
                         .in(ResourceWarehouse::getOrgId, orgIds)).stream()
                 .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, ResourceWarehouse::getWarehouseName, (a, b) -> a));
         String key = keyword == null ? "" : keyword.strip();
+        Map<Long, BigDecimal> monthUsage = monthUsage(orgIds);
         return list.stream().filter(item -> {
             if (Boolean.TRUE.equals(warnOnly) && !isWarn(item)) {
                 return false;
@@ -196,7 +218,7 @@ public class ResourceMaterialService {
             row.put("batchNo", item.getBatchNo());
             row.put("dataSource", item.getDataSource());
             row.put("returnable", item.getReturnable());
-            row.put("monthUse", item.getMonthUse());
+            row.put("monthUse", monthUsage.getOrDefault(item.getMaterialId(), ZERO));
             row.put("status", item.getStatus());
             row.put("warn", isWarn(item));
             return row;
@@ -245,13 +267,36 @@ public class ResourceMaterialService {
     public void deleteMaterial(Long id) {
         support.assertLocalWrite();
         requireMaterial(id);
-        long pending = transferMapper.selectCount(new LambdaQueryWrapper<ResourceTransfer>()
-                .eq(ResourceTransfer::getMaterialId, id)
-                .in(ResourceTransfer::getStatus, List.of("PENDING", "APPROVED", "OUTBOUND")));
-        if (pending > 0) {
-            throw new ServiceException("该物资还有未完成的调拨单，不能删除");
+        long records = moveMapper.selectCount(new LambdaQueryWrapper<ResourceStockMove>()
+                .eq(ResourceStockMove::getMaterialId, id));
+        records += checkItemMapper.selectCount(new LambdaQueryWrapper<ResourceStockCheckItem>()
+                .eq(ResourceStockCheckItem::getMaterialId, id));
+        records += transferMapper.selectCount(new LambdaQueryWrapper<ResourceTransfer>()
+                .eq(ResourceTransfer::getMaterialId, id));
+        if (records > 0) {
+            throw new ServiceException("该物资已有出入库、盘点或调拨记录，不能删除；如需停用请调整库存为 0");
         }
         materialMapper.deleteById(id);
+    }
+
+    /**
+     * 本月使用量：已通过的出库单 + 已出库调拨，按物资汇总。
+     */
+    private Map<Long, BigDecimal> monthUsage(Set<Long> orgIds) {
+        LocalDateTime monthStart = LocalDate.now().withDayOfMonth(1).atStartOfDay();
+        Map<Long, BigDecimal> usage = new HashMap<>();
+        moveMapper.selectList(new LambdaQueryWrapper<ResourceStockMove>()
+                        .in(ResourceStockMove::getOrgId, orgIds)
+                        .eq(ResourceStockMove::getMoveType, "OUT")
+                        .eq(ResourceStockMove::getStatus, "ACCEPTED")
+                        .ge(ResourceStockMove::getMoveTime, monthStart))
+                .forEach(item -> usage.merge(item.getMaterialId(), item.getQuantity(), BigDecimal::add));
+        transferMapper.selectList(new LambdaQueryWrapper<ResourceTransfer>()
+                        .in(ResourceTransfer::getOrgId, orgIds)
+                        .in(ResourceTransfer::getStatus, List.of("OUTBOUND", "SIGNED", "RETURNED"))
+                        .ge(ResourceTransfer::getOutTime, monthStart))
+                .forEach(item -> usage.merge(item.getMaterialId(), item.getQuantity(), BigDecimal::add));
+        return usage;
     }
 
     public String exportMaterialsCsv() {
@@ -350,6 +395,9 @@ public class ResourceMaterialService {
         if (!"PENDING".equals(move.getStatus())) {
             throw new ServiceException("该单据已处理");
         }
+        if (move.getApplicantId() != null && Objects.equals(move.getApplicantId(), support.userId())) {
+            throw new ServiceException("不能审批本人提交的出入库单，请由其他审批人处理");
+        }
         if (approved) {
             ResourceMaterial material = requireMaterial(move.getMaterialId());
             BigDecimal after = "IN".equals(move.getMoveType())
@@ -422,6 +470,25 @@ public class ResourceMaterialService {
         }).toList();
     }
 
+    /**
+     * 可选的调入机构：所有启用的机构（支持跨集团、跨路段调拨）。
+     */
+    public List<Map<String, Object>> listTransferTargets() {
+        return orgMapper.selectList(new LambdaQueryWrapper<SysOrg>()
+                        .eq(SysOrg::getStatus, 1)
+                        .orderByAsc(SysOrg::getOrgLevel)
+                        .orderByAsc(SysOrg::getSortOrder)
+                        .orderByAsc(SysOrg::getOrgId)).stream()
+                .map(org -> {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("orgId", org.getOrgId());
+                    row.put("orgName", org.getOrgName());
+                    row.put("parentId", org.getParentId());
+                    row.put("orgLevel", org.getOrgLevel());
+                    return row;
+                }).toList();
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public Long createTransfer(ResourceTransfer request) {
         support.assertLocalWrite();
@@ -437,8 +504,9 @@ public class ResourceMaterialService {
         }
         Long fromOrg = support.currentOrgId();
         Long toOrg = request.getToOrgId() == null ? fromOrg : request.getToOrgId();
-        if (!support.accessibleOrgIds().contains(toOrg)) {
-            throw new ServiceException("调入机构不在当前可访问范围");
+        SysOrg targetOrg = orgMapper.selectById(toOrg);
+        if (targetOrg == null || !Integer.valueOf(1).equals(targetOrg.getStatus())) {
+            throw new ServiceException("调入机构不存在或已停用");
         }
         request.setOrgId(fromOrg);
         request.setFromOrgId(fromOrg);
@@ -462,6 +530,9 @@ public class ResourceMaterialService {
         ResourceTransfer transfer = requireOutboundTransfer(id);
         if (!"PENDING".equals(transfer.getStatus())) {
             throw new ServiceException("该调拨单已处理");
+        }
+        if (transfer.getApplicantId() != null && Objects.equals(transfer.getApplicantId(), support.userId())) {
+            throw new ServiceException("不能审批本人提交的调拨单，请由其他审批人处理");
         }
         if (approved) {
             transfer.setStatus("APPROVED");
@@ -644,7 +715,9 @@ public class ResourceMaterialService {
             row.put("warehouseId", item.getWarehouseId());
             row.put("warehouseName", warehouses.getOrDefault(item.getWarehouseId(), "—"));
             row.put("checkDate", item.getCheckDate());
+            row.put("checkMethod", item.getCheckMethod());
             row.put("checker", item.getChecker());
+            row.put("assignee", item.getAssignee());
             row.put("status", item.getStatus());
             row.put("approver", item.getApprover());
             row.put("approvedAt", item.getApprovedAt());
@@ -688,7 +761,9 @@ public class ResourceMaterialService {
         check.setOrgId(warehouse.getOrgId());
         check.setWarehouseId(warehouse.getWarehouseId());
         check.setCheckDate(request.checkDate() == null ? LocalDate.now() : request.checkDate());
+        check.setCheckMethod(StringUtils.hasText(request.checkMethod()) ? request.checkMethod() : "FULL");
         check.setChecker(support.userName());
+        check.setAssignee(request.assignee());
         check.setNote(request.note());
         check.setCheckNo(nextNo("PD-", checkMapper.selectCount(new LambdaQueryWrapper<>())));
         boolean diff = false;
@@ -744,6 +819,7 @@ public class ResourceMaterialService {
         check.setOrgId(orgId);
         check.setWarehouseId(warehouseId);
         check.setCheckDate(LocalDate.now());
+        check.setCheckMethod("FULL");
         check.setChecker("系统周期盘点");
         check.setNote("MONTHLY".equals(cycle) ? "月度周期盘点" : "季度周期盘点");
         check.setCheckNo(nextNo("PD-", checkMapper.selectCount(new LambdaQueryWrapper<>())));
@@ -1199,6 +1275,129 @@ public class ResourceMaterialService {
             throw new ServiceException("仅调入机构可以签收或归还");
         }
         return entity;
+    }
+
+    /**
+     * 物资导入模板。
+     */
+    public String materialTemplateCsv() {
+        StringWriter output = new StringWriter();
+        try (var csv = CsvUtil.getWriter(output)) {
+            csv.writeLine(MATERIAL_HEADER.toArray(String[]::new));
+        }
+        return "\uFEFF" + output;
+    }
+
+    /**
+     * 导入物资台账 CSV，分类与仓库按名称匹配本机构数据。
+     *
+     * @param file CSV 文件
+     * @return 导入条数
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int importMaterials(MultipartFile file) {
+        support.assertLocalWrite();
+        List<CsvRow> rows = readMaterialCsv(file);
+        Map<String, Long> categories = listCategories().stream()
+                .collect(Collectors.toMap(ResourceCategory::getCategoryName, ResourceCategory::getCategoryId,
+                        (a, b) -> b));
+        Map<String, Long> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
+                        .eq(ResourceWarehouse::getOrgId, support.currentOrgId())).stream()
+                .collect(Collectors.toMap(ResourceWarehouse::getWarehouseName, ResourceWarehouse::getWarehouseId,
+                        (a, b) -> a));
+        int count = 0;
+        for (CsvRow row : rows) {
+            long line = row.getOriginalLineNumber() + 1;
+            List<String> cells = row.getRawList().stream().map(String::strip).toList();
+            String name = cells.get(0);
+            if (name.isEmpty()) {
+                throw new ServiceException("第 " + line + " 行：物资名称不能为空");
+            }
+            Long categoryId = categories.get(cells.get(1));
+            if (categoryId == null) {
+                throw new ServiceException("第 " + line + " 行：分类不存在，请先在分类中维护");
+            }
+            if (cells.get(3).isEmpty()) {
+                throw new ServiceException("第 " + line + " 行：计量单位不能为空");
+            }
+            Long warehouseId = null;
+            if (!cells.get(6).isEmpty()) {
+                warehouseId = warehouses.get(cells.get(6));
+                if (warehouseId == null) {
+                    throw new ServiceException("第 " + line + " 行：仓库不存在，请先在仓库中维护");
+                }
+            }
+            ResourceMaterial material = new ResourceMaterial();
+            material.setOrgId(support.currentOrgId());
+            material.setMaterialName(name);
+            material.setCategoryId(categoryId);
+            material.setSpec(cells.get(2).isEmpty() ? null : cells.get(2));
+            material.setUnit(cells.get(3));
+            material.setQuantity(decimal(cells.get(4), line, "库存"));
+            material.setWarnThreshold(decimal(cells.get(5), line, "预警阈值"));
+            material.setWarehouseId(warehouseId);
+            material.setLocation(cells.get(7).isEmpty() ? null : cells.get(7));
+            material.setOwnerName(cells.get(8).isEmpty() ? null : cells.get(8));
+            material.setOwnerPhone(cells.get(9).isEmpty() ? null : cells.get(9));
+            material.setReturnable(isYes(cells.get(10)) ? 1 : 0);
+            material.setMonthUse(ZERO);
+            material.setDataSource("IMPORT");
+            material.setStatus(1);
+            materialMapper.insert(material);
+            count++;
+        }
+        return count;
+    }
+
+    private List<CsvRow> readMaterialCsv(MultipartFile file) {
+        if (file == null || file.isEmpty() || file.getSize() > 512 * 1024) {
+            throw new ServiceException("请选择不超过 512KB 的 CSV 文件");
+        }
+        try {
+            String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(file.getBytes())).toString();
+            if (text.startsWith("\uFEFF")) {
+                text = text.substring(1);
+            }
+            var reader = CsvUtil.getReader(CsvReadConfig.defaultConfig().setSkipEmptyRows(true));
+            var data = reader.read(new StringReader(text));
+            if (data.getRowCount() == 0
+                    || !MATERIAL_HEADER.equals(data.getRow(0).getRawList().stream().map(String::strip).toList())) {
+                throw new ServiceException("物资导入表头不正确，请先下载模板");
+            }
+            if (data.getRowCount() < 2 || data.getRowCount() > MAX_IMPORT_ROWS + 1) {
+                throw new ServiceException("每次导入须含 1 至 200 条物资");
+            }
+            List<CsvRow> rows = new ArrayList<>();
+            for (int i = 1; i < data.getRowCount(); i++) {
+                CsvRow row = data.getRow(i);
+                if (row.size() != MATERIAL_HEADER.size()) {
+                    throw new ServiceException("第 " + (i + 1) + " 行：列数不正确");
+                }
+                rows.add(row);
+            }
+            return rows;
+        } catch (IOException | IORuntimeException ex) {
+            throw new ServiceException("无法读取文件，请使用 UTF-8 编码的 CSV 模板");
+        }
+    }
+
+    private BigDecimal decimal(String text, long line, String label) {
+        if (!StringUtils.hasText(text)) {
+            return ZERO;
+        }
+        try {
+            BigDecimal value = new BigDecimal(text.strip());
+            if (value.compareTo(ZERO) < 0) {
+                throw new ServiceException("第 " + line + " 行：" + label + "不能为负数");
+            }
+            return value;
+        } catch (NumberFormatException ex) {
+            throw new ServiceException("第 " + line + " 行：" + label + "格式不正确");
+        }
+    }
+
+    private boolean isYes(String text) {
+        return "1".equals(text) || "是".equals(text) || "Y".equalsIgnoreCase(text) || "YES".equalsIgnoreCase(text);
     }
 
     private boolean isWarn(ResourceMaterial item) {

@@ -173,6 +173,9 @@ public class PlanDocService {
         if (!"PENDING".equals(doc.getStatus())) {
             throw new ServiceException("该预案不在待审核状态");
         }
+        if (doc.getOwnerId() != null && Objects.equals(doc.getOwnerId(), support.userId())) {
+            throw new ServiceException("不能审核本人编制的预案，请由其他审核人处理");
+        }
         doc.setApprover(support.userName());
         doc.setApproveTime(LocalDateTime.now());
         doc.setApproveRemark(remark);
@@ -265,6 +268,8 @@ public class PlanDocService {
         if ("PUBLISHED".equals(doc.getStatus())) {
             throw new ServiceException("已发布预案不能删除，请先废止");
         }
+        versionMapper.delete(new LambdaQueryWrapper<PlanVersion>()
+                .eq(PlanVersion::getPlanId, id));
         planMapper.deleteById(id);
     }
 

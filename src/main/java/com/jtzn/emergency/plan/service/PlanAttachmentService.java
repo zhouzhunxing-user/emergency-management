@@ -121,7 +121,8 @@ public class PlanAttachmentService {
             throw new ServiceException("附件不存在");
         }
         assertBiz(attachment.getBizType(), attachment.getBizId());
-        boolean manager = support.hasPermission("plan:doc:edit") || support.hasPermission("plan:ref:edit");
+        boolean manager = support.hasPermission("plan:doc:edit") || support.hasPermission("plan:ref:edit")
+                || support.hasPermission("plan:event:generate") || support.hasPermission("plan:event:push");
         if (!manager && !support.userId().equals(attachment.getUploadedBy())) {
             throw new ServiceException("只能删除本人上传的附件");
         }

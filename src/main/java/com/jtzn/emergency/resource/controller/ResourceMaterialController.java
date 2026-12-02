@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -135,6 +136,22 @@ public class ResourceMaterialController {
                 .body(content.getBytes(StandardCharsets.UTF_8));
     }
 
+    @GetMapping("/materials/template")
+    @PreAuthorize("hasAuthority('resource:material:import')")
+    public ResponseEntity<byte[]> materialTemplate() {
+        String content = materialService.materialTemplateCsv();
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"resource-material-template.csv\"")
+                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .body(content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @PostMapping("/materials/import")
+    @PreAuthorize("hasAuthority('resource:material:import')")
+    public ApiResult<Integer> importMaterials(@RequestParam("file") MultipartFile file) {
+        return ApiResult.ok(materialService.importMaterials(file));
+    }
+
     // ------------------------------------------------------------------ 出入库
 
     @GetMapping("/moves")
@@ -159,6 +176,12 @@ public class ResourceMaterialController {
     }
 
     // ------------------------------------------------------------------ 调拨
+
+    @GetMapping("/transfers/targets")
+    @PreAuthorize("hasAuthority('resource:material:list')")
+    public ApiResult<List<Map<String, Object>>> transferTargets() {
+        return ApiResult.ok(materialService.listTransferTargets());
+    }
 
     @GetMapping("/transfers")
     @PreAuthorize("hasAuthority('resource:material:list')")

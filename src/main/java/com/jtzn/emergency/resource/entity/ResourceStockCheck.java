@@ -26,7 +26,9 @@ public class ResourceStockCheck extends BaseEntity {
     private String checkNo;
     private Long warehouseId;
     private LocalDate checkDate;
+    private String checkMethod;
     private String checker;
+    private String assignee;
     private String status;
     private String approver;
     private LocalDateTime approvedAt;
