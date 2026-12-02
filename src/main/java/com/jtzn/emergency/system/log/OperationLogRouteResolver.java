@@ -52,6 +52,7 @@ public class OperationLogRouteResolver {
         ROUTES.put("/emgDutyAttendance", new String[]{"考勤管理", "考勤记录"});
         ROUTES.put("/emgDutyConfig", new String[]{"业务配置", "值守配置"});
         ROUTES.put("/open/attendance", new String[]{"考勤管理", "考勤推送"});
+        ROUTES.put("/emgAttachment", new String[]{"附件管理", "附件"});
         ROUTES.put("/sys/user", new String[]{"系统管理", "用户"});
         ROUTES.put("/sys/org", new String[]{"系统管理", "机构"});
         ROUTES.put("/sys/dept", new String[]{"系统管理", "部门"});

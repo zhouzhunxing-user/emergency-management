@@ -25,12 +25,12 @@ import java.util.Map;
 public class PlanAttachmentController {
 
     @jakarta.annotation.Resource
-    private PlanAttachmentService attachmentService;
+    private PlanAttachmentService planAttachmentService;
 
     @GetMapping
     @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:event:list', 'plan:trace:view')")
     public ApiResult<List<Map<String, Object>>> list(@RequestParam String bizType, @RequestParam Long bizId) {
-        return ApiResult.ok(attachmentService.list(bizType, bizId));
+        return ApiResult.ok(planAttachmentService.list(bizType, bizId));
     }
 
     @PostMapping
@@ -38,19 +38,19 @@ public class PlanAttachmentController {
     public ApiResult<Long> upload(@RequestParam String bizType, @RequestParam Long bizId,
                                   @RequestParam(required = false) String category,
                                   @RequestParam("file") MultipartFile file) {
-        return ApiResult.ok(attachmentService.upload(bizType, bizId, category, file));
+        return ApiResult.ok(planAttachmentService.upload(bizType, bizId, category, file));
     }
 
     @GetMapping("/{id}/download")
     @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:event:list', 'plan:trace:view')")
     public ResponseEntity<Resource> download(@PathVariable Long id) {
-        return attachmentService.download(id);
+        return planAttachmentService.download(id);
     }
 
     @DeleteMapping("/{id}")
     @PreAuthorize("hasAnyAuthority('plan:doc:edit', 'plan:ref:edit', 'plan:event:generate', 'plan:event:push')")
     public ApiResult<Void> delete(@PathVariable Long id) {
-        attachmentService.delete(id);
+        planAttachmentService.delete(id);
         return ApiResult.ok();
     }
 }

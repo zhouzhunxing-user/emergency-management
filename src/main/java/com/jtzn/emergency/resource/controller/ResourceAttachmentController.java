@@ -25,13 +25,13 @@ import java.util.Map;
 public class ResourceAttachmentController {
 
     @Resource
-    private ResourceAttachmentService attachmentService;
+    private ResourceAttachmentService resourceAttachmentService;
 
     @GetMapping
     @PreAuthorize("hasAnyAuthority('resource:material:list', 'resource:ledger:view')")
     public ApiResult<List<Map<String, Object>>> list(@RequestParam String bizType,
                                                      @RequestParam Long bizId) {
-        return ApiResult.ok(attachmentService.list(bizType, bizId));
+        return ApiResult.ok(resourceAttachmentService.list(bizType, bizId));
     }
 
     @PostMapping
@@ -39,20 +39,20 @@ public class ResourceAttachmentController {
             + " 'resource:transfer:create', 'resource:check:create')")
     public ApiResult<Long> upload(@RequestParam String bizType, @RequestParam Long bizId,
                                   @RequestParam("file") MultipartFile file) {
-        return ApiResult.ok(attachmentService.upload(bizType, bizId, file));
+        return ApiResult.ok(resourceAttachmentService.upload(bizType, bizId, file));
     }
 
     @GetMapping("/{id}/download")
     @PreAuthorize("hasAnyAuthority('resource:material:list', 'resource:ledger:view')")
     public ResponseEntity<org.springframework.core.io.Resource> download(@PathVariable Long id) {
-        return attachmentService.download(id);
+        return resourceAttachmentService.download(id);
     }
 
     @DeleteMapping("/{id}")
     @PreAuthorize("hasAnyAuthority('resource:stock:in', 'resource:stock:out', 'resource:material:edit',"
             + " 'resource:transfer:create', 'resource:check:create')")
     public ApiResult<Void> delete(@PathVariable Long id) {
-        attachmentService.delete(id);
+        resourceAttachmentService.delete(id);
         return ApiResult.ok();
     }
 }
