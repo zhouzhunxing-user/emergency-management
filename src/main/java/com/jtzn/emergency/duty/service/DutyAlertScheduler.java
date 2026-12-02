@@ -14,6 +14,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -242,8 +243,7 @@ public class DutyAlertScheduler {
             if (receivers.isEmpty()) {
                 continue;
             }
-            long hours = Math.max(2, Duration.between(
-                    ((java.sql.Timestamp) doc.get("updateTime")).toLocalDateTime(), now).toHours());
+            long hours = Math.max(2, Duration.between(toLocalDateTime(doc.get("updateTime")), now).toHours());
             dutyNoticeService.push(DutyNoticeMessage.builder()
                     .sceneCode(SCENE_DOCUMENT_OVERDUE)
                     .orgId(orgId)
@@ -256,6 +256,22 @@ public class DutyAlertScheduler {
                     .receiverIds(new ArrayList<>(receivers))
                     .build());
         }
+    }
+
+    /**
+     * 兼容不同 JDBC 驱动对 DATETIME 列的返回类型。
+     *
+     * @param value 数据库时间字段
+     * @return 本地时间
+     */
+    private LocalDateTime toLocalDateTime(Object value) {
+        if (value instanceof LocalDateTime dateTime) {
+            return dateTime;
+        }
+        if (value instanceof Timestamp timestamp) {
+            return timestamp.toLocalDateTime();
+        }
+        throw new IllegalArgumentException("无法解析更新时间：" + value);
     }
 
     /**
