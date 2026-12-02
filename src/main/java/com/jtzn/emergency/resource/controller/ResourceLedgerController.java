@@ -180,7 +180,7 @@ public class ResourceLedgerController {
     }
 
     @GetMapping("/staff/export")
-    @PreAuthorize("hasAuthority('resource:ledger:view')")
+    @PreAuthorize("hasAuthority('resource:staff:export')")
     public ResponseEntity<byte[]> exportStaff() {
         return csv("rescue-staff.csv", ledgerService.exportStaffCsv());
     }
@@ -318,7 +318,7 @@ public class ResourceLedgerController {
     }
 
     @GetMapping("/vehicles/export")
-    @PreAuthorize("hasAuthority('resource:ledger:view')")
+    @PreAuthorize("hasAuthority('resource:transport:export')")
     public ResponseEntity<byte[]> exportVehicles() {
         return csv("transport-vehicles.csv", ledgerService.exportVehiclesCsv());
     }

@@ -70,7 +70,7 @@ public class PlanEventController {
     }
 
     @GetMapping("/{id}/matches")
-    @PreAuthorize("hasAuthority('plan:event:list')")
+    @PreAuthorize("hasAuthority('plan:event:match')")
     public ApiResult<Map<String, Object>> matches(@PathVariable Long id) {
         return ApiResult.ok(eventService.matches(id));
     }

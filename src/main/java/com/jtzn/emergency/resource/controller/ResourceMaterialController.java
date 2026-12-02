@@ -232,8 +232,7 @@ public class ResourceMaterialController {
     }
 
     @PostMapping("/transfers/{id}/exception")
-    @PreAuthorize("hasAnyAuthority('resource:transfer:create', 'resource:transfer:approve',"
-            + " 'resource:transfer:outbound', 'resource:transfer:sign')")
+    @PreAuthorize("hasAuthority('resource:transfer:exception')")
     public ApiResult<Void> markTransferException(@PathVariable Long id,
                                                  @RequestBody ExceptionRequest request) {
         materialService.markTransferException(id, request.note());

@@ -64,7 +64,7 @@ public class PlanCaseController {
     }
 
     @GetMapping("/export")
-    @PreAuthorize("hasAuthority('plan:trace:export')")
+    @PreAuthorize("hasAuthority('plan:case:export')")
     public ResponseEntity<byte[]> export() {
         String content = caseService.exportCsv();
         return ResponseEntity.ok()
