@@ -6,6 +6,7 @@ import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordAddRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordEditRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordFocusRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordLinkEventRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordProcessRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordReviewRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordQueryRequest;
@@ -211,6 +212,21 @@ public class DutyRecordController {
     @PreAuthorize("hasAuthority('emg:duty:record:archive')")
     public ApiResult<Void> archive(@PathVariable Long id) {
         dutyRecordService.archive(id);
+        return ApiResult.ok();
+    }
+
+    /**
+     * 关联事件：关联已有事件或登记为新事件。
+     *
+     * @param id      记录ID
+     * @param request 关联参数
+     * @return 空结果
+     */
+    @PostMapping("/{id}/link-event")
+    @PreAuthorize("hasAuthority('event:link')")
+    public ApiResult<Void> linkEvent(@PathVariable Long id,
+                                     @RequestBody DutyRecordLinkEventRequest request) {
+        dutyRecordService.linkEvent(id, request);
         return ApiResult.ok();
     }
 

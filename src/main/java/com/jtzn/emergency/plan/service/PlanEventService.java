@@ -2,6 +2,11 @@ package com.jtzn.emergency.plan.service;
 
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.duty.entity.DutyRecord;
+import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
+import com.jtzn.emergency.event.EventClosedEvent;
+import com.jtzn.emergency.event.entity.EventOutcome;
+import com.jtzn.emergency.event.mapper.EventOutcomeMapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanCase;
 import com.jtzn.emergency.plan.entity.PlanDisposal;
@@ -30,8 +35,11 @@ import com.jtzn.emergency.resource.mapper.RescueStaffMapper;
 import com.jtzn.emergency.resource.mapper.RescueTeamMapper;
 import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 import java.io.StringWriter;
@@ -70,6 +78,9 @@ public class PlanEventService {
     private final RescueTeamMapper teamMapper;
     private final ResourceMaterialMapper materialMapper;
     private final PlanSupport support;
+    private final EventOutcomeMapper outcomeMapper;
+    private final DutyRecordMapper dutyRecordMapper;
+    private final ApplicationEventPublisher eventPublisher;
 
     public List<PlanEvent> list(String status, String category, String keyword) {
         String key = keyword == null ? "" : keyword.strip();
@@ -79,10 +90,12 @@ public class PlanEventService {
                 .eq(StringUtils.hasText(category), PlanEvent::getCategory, category)
                 .orderByDesc(PlanEvent::getOccurredAt)
                 .orderByDesc(PlanEvent::getEventId));
-        return list.stream().filter(item -> key.isEmpty() || contains(item.getTitle(), key)
+        List<PlanEvent> rows = list.stream().filter(item -> key.isEmpty() || contains(item.getTitle(), key)
                         || contains(item.getLocation(), key) || contains(item.getKeywords(), key))
                 .peek(item -> item.setOrgName(support.orgName(item.getOrgId())))
                 .toList();
+        fillRecordNo(rows);
+        return rows;
     }
 
     public Map<String, Object> detail(Long id) {
@@ -91,6 +104,7 @@ public class PlanEventService {
             throw new ServiceException("事件不存在或无权查看");
         }
         event.setOrgName(support.orgName(event.getOrgId()));
+        fillRecordNo(List.of(event));
         PlanDisposal disposal = disposalByEvent(id);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("event", event);
@@ -114,9 +128,16 @@ public class PlanEventService {
         }
         request.setEventId(null);
         request.setOrgId(support.currentOrgId());
-        request.setEventNo(support.nextNo("EV", eventMapper.selectCount(new LambdaQueryWrapper<>())));
+        request.setEventNo(nextEventNo());
         request.setStatus("PENDING");
+        String sourceType = StringUtils.hasText(request.getSourceType()) ? request.getSourceType() : "MANUAL";
+        request.setSourceType(sourceType);
+        request.setDataSource(StringUtils.hasText(request.getDataSource()) ? request.getDataSource()
+                : ("HISTORY_IMPORT".equals(sourceType) ? "HISTORY_IMPORT" : "MANUAL"));
+        request.setIsHistory("HISTORY_IMPORT".equals(sourceType) ? 1 : 0);
+        request.setOutcomeStatus("NONE");
         request.setOccurredAt(request.getOccurredAt() == null ? LocalDateTime.now() : request.getOccurredAt());
+        request.setReportedAt(request.getReportedAt() == null ? LocalDateTime.now() : request.getReportedAt());
         request.setLevelSource(StringUtils.hasText(request.getLevel()) ? "上游推送" : "待人工确认");
         request.setImpactSource(StringUtils.hasText(request.getImpactDegree()) ? "上游推送" : "待人工确认");
         eventMapper.insert(request);
@@ -139,6 +160,7 @@ public class PlanEventService {
         event.setImpactDegree(StringUtils.hasText(impactDegree) ? impactDegree : event.getImpactDegree());
         event.setLevelSource("人工确认");
         event.setImpactSource("人工确认");
+        event.setConfirmedAt(LocalDateTime.now());
         eventMapper.updateById(event);
         addLog(event, "CONFIRM", "人工确认级别",
                 "确认级别 " + safe(event.getLevel()) + "、影响程度 " + safe(event.getImpactDegree()), support.userName());
@@ -332,6 +354,7 @@ public class PlanEventService {
             throw new ServiceException("仅已推送事件可以开始处置");
         }
         event.setStatus("HANDLING");
+        event.setStartedAt(LocalDateTime.now());
         eventMapper.updateById(event);
         addLog(event, "START", "开始处置", "现场处置启动，进入处置跟踪", support.userName());
     }
@@ -343,9 +366,15 @@ public class PlanEventService {
         if (!"PUSHED".equals(event.getStatus()) && !"HANDLING".equals(event.getStatus())) {
             throw new ServiceException("仅已推送或处置中的事件可以闭环");
         }
+        if (outcomeByEvent(eventId) == null) {
+            throw new ServiceException("请先登记事件处置结果再闭环");
+        }
+        LocalDateTime now = LocalDateTime.now();
         event.setStatus("CLOSED");
+        event.setClosedAt(now);
         eventMapper.updateById(event);
         addLog(event, "CLOSE", "事件闭环", "处置完成，事件闭环", support.userName());
+        publishClosed(event);
     }
 
     public List<PlanEventLog> timeline(Long eventId) {
@@ -409,8 +438,8 @@ public class PlanEventService {
         planCase.setCaseDate(event.getOccurredAt() == null ? LocalDate.now() : event.getOccurredAt().toLocalDate());
         planCase.setLocation(event.getLocation());
         planCase.setPlanId(event.getLinkedPlanId());
-        planCase.setDuration(disposal.getPushedAt() == null || event.getOccurredAt() == null ? "—"
-                : duration(event.getOccurredAt(), disposal.getPushedAt()));
+        planCase.setDuration(event.getClosedAt() == null || event.getOccurredAt() == null ? "—"
+                : duration(event.getOccurredAt(), event.getClosedAt()));
         planCase.setSummary(event.getDescription());
         planCase.setResources(resources.stream().map(item -> safe(item.get("name")) + " " + safe(item.get("qty"))
                 + safe(item.get("unit"))).reduce((a, b) -> a + "、" + b).orElse("—"));
@@ -800,6 +829,47 @@ public class PlanEventService {
             throw new ServiceException("只能办理本机构的事件");
         }
         return event;
+    }
+
+    private EventOutcome outcomeByEvent(Long eventId) {
+        List<EventOutcome> rows = outcomeMapper.selectList(new LambdaQueryWrapper<EventOutcome>()
+                .eq(EventOutcome::getEventId, eventId)
+                .last("LIMIT 1"));
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private String nextEventNo() {
+        List<PlanEvent> last = eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
+                .orderByDesc(PlanEvent::getEventId)
+                .last("LIMIT 1"));
+        long next = (last.isEmpty() ? 0L : last.get(0).getEventId()) + 1;
+        return "EV-" + LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE) + "-"
+                + String.format("%03d", next);
+    }
+
+    private void publishClosed(PlanEvent event) {
+        EventClosedEvent payload = new EventClosedEvent(event.getEventId(), event.getOrgId(), event.getClosedAt());
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    eventPublisher.publishEvent(payload);
+                }
+            });
+        } else {
+            eventPublisher.publishEvent(payload);
+        }
+    }
+
+    private void fillRecordNo(List<PlanEvent> events) {
+        Set<Long> ids = events.stream().map(PlanEvent::getRecordId).filter(Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet());
+        if (ids.isEmpty()) {
+            return;
+        }
+        Map<Long, String> numbers = dutyRecordMapper.selectBatchIds(ids).stream()
+                .collect(java.util.stream.Collectors.toMap(DutyRecord::getRecordId, DutyRecord::getRecordNo));
+        events.forEach(item -> item.setRecordNo(numbers.get(item.getRecordId())));
     }
 
     private void addLog(PlanEvent event, String action, String title, String content, String operator) {

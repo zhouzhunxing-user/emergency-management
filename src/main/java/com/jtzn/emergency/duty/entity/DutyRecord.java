@@ -33,6 +33,9 @@ public class DutyRecord extends BaseEntity {
     /** 记录类型 */
     private String recordType;
 
+    /** 关联事件ID */
+    private Long eventId;
+
     /** 记录内容 */
     private String recordContent;
 

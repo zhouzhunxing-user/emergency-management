@@ -7,6 +7,7 @@ import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordAddRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordEditRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordFocusRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordLinkEventRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordProcessRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordReviewRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordQueryRequest;
@@ -128,6 +129,14 @@ public interface DutyRecordService extends IService<DutyRecord> {
      * @return 台账记录
      */
     DutyRecordVO createFromSource(DutyRecordSourceCommand command);
+
+    /**
+     * 关联事件：关联已有事件或登记为新事件。
+     *
+     * @param recordId 记录ID
+     * @param request  关联参数
+     */
+    void linkEvent(Long recordId, DutyRecordLinkEventRequest request);
 
     /**
      * 上传附件

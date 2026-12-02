@@ -23,7 +23,13 @@ public class PlanEvent extends BaseEntity {
     @TableId(type = IdType.AUTO)
     private Long eventId;
     private Long orgId;
+    /** 来源：SYSTEM_PUSH/DUTY_RECORD/MANUAL/HISTORY_IMPORT */
+    private String sourceType;
     private String eventNo;
+    /** 外部系统事件编号，用于推送去重 */
+    private String externalEventNo;
+    /** 关联值班记录ID */
+    private Long recordId;
     private String title;
     private String category;
     private String eventType;
@@ -38,6 +44,18 @@ public class PlanEvent extends BaseEntity {
     private String location;
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime occurredAt;
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
+    private LocalDateTime reportedAt;
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
+    private LocalDateTime confirmedAt;
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
+    private LocalDateTime startedAt;
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
+    private LocalDateTime closedAt;
+    private Integer isHistory;
+    private String dataSource;
+    /** 处置结果登记状态：NONE 未登记、CONFIRMED 已确认 */
+    private String outcomeStatus;
     private String sourceSystem;
     private String reporter;
     private String status;
@@ -56,4 +74,7 @@ public class PlanEvent extends BaseEntity {
 
     @com.baomidou.mybatisplus.annotation.TableField(exist = false)
     private String orgName;
+    /** 关联值班记录编号，仅展示用 */
+    @com.baomidou.mybatisplus.annotation.TableField(exist = false)
+    private String recordNo;
 }

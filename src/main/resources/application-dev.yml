@@ -1,4 +1,7 @@
 spring:
+  flyway:
+    # 本地库已到 V91，补做 V90 事件中心时允许乱序执行；生产库按版本顺序执行
+    out-of-order: true
   datasource:
     dynamic:
       datasource:

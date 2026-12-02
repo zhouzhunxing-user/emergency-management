@@ -20,6 +20,7 @@ import com.jtzn.emergency.duty.mapper.DutyRecordLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.duty.mapper.DutyShiftMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordAddRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordLinkEventRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordEditRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordFocusRequest;
@@ -33,7 +34,10 @@ import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordSummaryVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordTypeCountVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
 import com.jtzn.emergency.duty.service.DutyRecordService;
+import com.jtzn.emergency.event.service.EventQueryService;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.plan.entity.PlanEvent;
+import com.jtzn.emergency.plan.service.PlanEventService;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
@@ -104,6 +108,8 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private final DutyRecordLogMapper recordLogMapper;
     private final OrgScopeService orgScopeService;
     private final ObjectMapper objectMapper;
+    private final PlanEventService planEventService;
+    private final EventQueryService eventQueryService;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -919,6 +925,52 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         }
     }
 
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void linkEvent(Long recordId, DutyRecordLinkEventRequest request) {
+        DutyRecord record = getById(recordId);
+        if (record == null) {
+            throw new ServiceException("记录不存在");
+        }
+        if (!Objects.equals(requireCurrentOrgId(), record.getOrgId())) {
+            throw new ServiceException("只能关联本机构的记录");
+        }
+        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
+            throw new ServiceException("含下级监管视图只读，请切换为本级后再操作");
+        }
+        if (request == null) {
+            throw new ServiceException("请选择事件或填写新事件");
+        }
+        Long eventId = request.getEventId();
+        String eventNo;
+        if (eventId != null) {
+            PlanEvent event = eventQueryService.requireLocal(eventId);
+            eventQueryService.bindRecord(eventId, recordId);
+            eventNo = event.getEventNo();
+        } else {
+            if (!StringUtils.hasText(request.getTitle()) || !StringUtils.hasText(request.getCategory())) {
+                throw new ServiceException("请填写事件标题与事件类别");
+            }
+            PlanEvent event = new PlanEvent();
+            event.setTitle(request.getTitle().trim());
+            event.setCategory(request.getCategory());
+            event.setLevel(request.getLevel());
+            event.setOccurredAt(request.getOccurredAt() == null ? record.getHappenTime() : request.getOccurredAt());
+            event.setLocation(StringUtils.hasText(request.getLocation()) ? request.getLocation() : record.getLocation());
+            event.setDescription(StringUtils.hasText(request.getDescription())
+                    ? request.getDescription() : record.getRecordContent());
+            event.setSourceSystem("值班记录");
+            event.setSourceType("DUTY_RECORD");
+            event.setRecordId(recordId);
+            event.setReporter(record.getOwnerName());
+            eventId = planEventService.create(event);
+            eventNo = event.getEventNo();
+        }
+        record.setEventId(eventId);
+        updateById(record);
+        addLog(recordId, "LINK_EVENT", "关联事件 " + eventNo);
+    }
+
     private Path attachmentRoot() {
         return Paths.get(uploadDir, "duty-record").toAbsolutePath().normalize();
     }
@@ -1006,6 +1058,9 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         DutyRecordVO vo = new DutyRecordVO();
         BeanUtil.copyProperties(entity, vo, CopyOptions.create().setIgnoreProperties("extraFields"));
         vo.setExtraFields(readExtraFields(entity.getExtraFields()));
+        if (entity.getEventId() != null) {
+            vo.setEventNo(eventQueryService.eventNo(entity.getEventId()));
+        }
         if (detail) {
             vo.setAttachments(attachmentMapper.selectList(new LambdaQueryWrapper<DutyRecordAttachment>()
                             .eq(DutyRecordAttachment::getRecordId, entity.getRecordId())

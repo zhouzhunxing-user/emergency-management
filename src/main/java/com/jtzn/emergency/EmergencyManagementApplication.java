@@ -14,7 +14,7 @@ import org.springframework.security.config.annotation.method.configuration.Enabl
 @EnableMethodSecurity
 @MapperScan({"com.jtzn.emergency.duty.mapper", "com.jtzn.emergency.system.mapper",
         "com.jtzn.emergency.resource.mapper", "com.jtzn.emergency.plan.mapper",
-        "com.jtzn.emergency.common.attachment.mapper"})
+        "com.jtzn.emergency.event.mapper", "com.jtzn.emergency.common.attachment.mapper"})
 public class EmergencyManagementApplication {
 
     /**
