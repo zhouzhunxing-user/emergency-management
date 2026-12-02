@@ -179,6 +179,9 @@ public class DutyAttendanceApplicationService {
             attendance.setExceptionRemark(remark);
             attendance.setHandledBy(actor.userId());
             attendance.setHandledTime(now);
+            if (appeal) {
+                attendance.setAppealPassed(1);
+            }
             if (leave) {
                 attendance.setAttendanceStatus(DutyAttendanceStatus.LEAVE);
                 attendance.setLateMinutes(0);

@@ -53,4 +53,7 @@ public class IntegrationCapabilityVO {
 
     /** 当前状态的补充说明 */
     private String note;
+
+    /** 是否允许生成演示数据（仅演示开关打开时的考勤能力） */
+    private boolean demoEnabled;
 }

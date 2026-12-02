@@ -5,6 +5,7 @@ import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendanceHandleReque
 import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendancePushRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendanceAssessmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendancePushResultVO;
+import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendanceSourceStatusVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceSummaryVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceVO;
 
@@ -26,6 +27,13 @@ public interface DutyAttendanceService {
      * @return 处理结果
      */
     AttendancePushResultVO ingest(AttendancePushRequest request, String dataSource);
+
+    /**
+     * 考勤数据来源与最近同步状态。
+     *
+     * @return 来源状态
+     */
+    AttendanceSourceStatusVO sourceStatus();
 
     boolean canGenerateDemo();
 

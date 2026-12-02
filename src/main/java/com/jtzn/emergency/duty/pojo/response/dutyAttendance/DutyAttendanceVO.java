@@ -40,6 +40,10 @@ public class DutyAttendanceVO {
     private LocalDateTime checkOutTime;
 
     private String attendanceStatus;
+    /** 业务状态：未到班/无打卡记录/正常/迟到/早退/缺勤/请假/申诉通过 */
+    private String businessStatus;
+    /** 申诉是否已通过：1是，0否 */
+    private Integer appealPassed;
     private Integer lateMinutes;
     private Integer earlyMinutes;
     private Integer workMinutes;

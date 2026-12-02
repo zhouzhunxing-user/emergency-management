@@ -6,6 +6,7 @@ import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendanceHandleReque
 import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendancePushRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendanceAssessmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendancePushResultVO;
+import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendanceSourceStatusVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceSummaryVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceVO;
 import com.jtzn.emergency.duty.service.DutyAttendanceService;
@@ -43,6 +44,17 @@ public class DutyAttendanceController {
     @PreAuthorize("hasAuthority('emg:duty:attendance:list')")
     public ApiResult<DutyAttendanceSummaryVO> daily(@RequestParam String date) {
         return ApiResult.ok(attendanceService.daily(LocalDate.parse(date)));
+    }
+
+    /**
+     * 考勤数据来源与最近同步状态。
+     *
+     * @return 来源状态
+     */
+    @GetMapping("/emgDutyAttendance/source-status")
+    @PreAuthorize("hasAuthority('emg:duty:attendance:list')")
+    public ApiResult<AttendanceSourceStatusVO> sourceStatus() {
+        return ApiResult.ok(attendanceService.sourceStatus());
     }
 
     /** 仅在启用演示的环境生成本级已发布排班的测试数据。 */

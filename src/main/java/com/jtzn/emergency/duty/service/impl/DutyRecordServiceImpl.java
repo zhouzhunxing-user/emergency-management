@@ -120,6 +120,9 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         assertLocalView();
         Long userId = requireUserId();
         List<String> roles = currentRoles(userId);
+        if (roles.contains("SYS_ADMIN")) {
+            throw new ServiceException("系统管理员不参与值班登记，请使用值班账号操作");
+        }
         if (!canRegister(roles)) {
             throw new AccessDeniedException("当前角色不能登记信息记录");
         }
@@ -395,6 +398,9 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         assertLocalView();
         Long userId = requireUserId();
         List<String> roles = currentRoles(userId);
+        if (roles.contains("SYS_ADMIN")) {
+            throw new ServiceException("系统管理员不参与值班登记，请使用值班账号操作");
+        }
         if (!canRegister(roles)) {
             throw new AccessDeniedException("当前角色不能登记信息记录");
         }

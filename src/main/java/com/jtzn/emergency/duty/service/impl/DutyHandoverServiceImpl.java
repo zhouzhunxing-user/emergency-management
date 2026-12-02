@@ -30,6 +30,7 @@ import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverTrackVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPendingShiftVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyShiftContextVO;
+import com.jtzn.emergency.duty.service.DutyConfigService;
 import com.jtzn.emergency.duty.service.DutyHandoverService;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
 import com.jtzn.emergency.duty.service.DutyRecordService;
@@ -117,6 +118,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     private final DutyNoticeService dutyNoticeService;
     private final DutyRecordService recordService;
     private final DutyScheduleService scheduleService;
+    private final DutyConfigService dutyConfigService;
     private final PasswordEncoder passwordEncoder;
 
     @Value("${emergency.file.upload-dir:./uploads}")
@@ -392,7 +394,9 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         if (expected != null && !Objects.equals(expected, incoming.getUserId())) {
             throw new ServiceException("接班人必须是下一班次值班长 " + displayName(requireUserName(expected)));
         }
-        if (!handoverMapper.hasIndependentReviewer(handover.getOrgId(), requireUserId(), incoming.getUserId())) {
+        boolean reviewRequired = isReviewRequired(handover.getOrgId());
+        if (reviewRequired
+                && !handoverMapper.hasIndependentReviewer(handover.getOrgId(), requireUserId(), incoming.getUserId())) {
             throw new ServiceException("当前单位没有可独立审核此单的人员，请联系管理员分配审核权限");
         }
         boolean resubmitted = STATUS_RETURNED.equals(handover.getHandoverStatus());
@@ -409,13 +413,50 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         handover.setIncomingLeaderId(incoming.getUserId());
         handover.setIncomingLeaderName(incoming.getNickName());
         handover.setNotes(notes);
-        handover.setHandoverStatus(STATUS_REVIEW);
+        handover.setHandoverStatus(reviewRequired ? STATUS_REVIEW : STATUS_PENDING);
         handover.setSubmittedAt(now);
         handover.setDueAt(now.plusMinutes(Math.max(1, dueMinutes)));
         handoverMapper.updateById(handover);
         addEvent(handover, resubmitted ? "RESUBMIT" : "SUBMIT", null, now);
-        notifySubmitted(handover);
+        if (reviewRequired) {
+            notifySubmitted(handover);
+        } else {
+            notifyIncomingSign(handover);
+        }
         return toVO(handover, true);
+    }
+
+    /**
+     * 机构是否要求交接主管审核，默认关闭。
+     *
+     * @param orgId 机构ID
+     * @return 是否需要审核
+     */
+    private boolean isReviewRequired(Long orgId) {
+        return Integer.valueOf(1).equals(dutyConfigService.getAttendanceRule(orgId).getHandoverReviewRequired());
+    }
+
+    /**
+     * 无需主管审核时，提交后直接通知接班人核对签字。
+     *
+     * @param handover 交接单
+     */
+    private void notifyIncomingSign(DutyHandover handover) {
+        if (handover.getIncomingLeaderId() == null) {
+            return;
+        }
+        dutyNoticeService.push(DutyNoticeMessage.builder()
+                .sceneCode("HANDOVER_APPROVED")
+                .orgId(handover.getOrgId())
+                .bizType("HANDOVER")
+                .bizId(handover.getHandoverId())
+                .bizPath("/duty/handovers?handoverId=" + handover.getHandoverId())
+                .title("交接单 " + handover.getHandoverNo() + " 待签字")
+                .content("交接单已提交，请核对交接事项后签字归档")
+                .dedupKey("HANDOVER_SIGN:" + handover.getHandoverId())
+                .receiverIds(List.of(handover.getIncomingLeaderId()))
+                .excludeUserId(requireUserId())
+                .build());
     }
 
     @Override

@@ -43,4 +43,10 @@ public class DutyAttendanceRule extends BaseEntity {
 
     /** 是否启用考勤提醒：1是，0否 */
     private Integer reminderEnabled;
+
+    /** 交接是否需要主管审核：1是，0否 */
+    private Integer handoverReviewRequired;
+
+    /** 考勤考核达标线（百分比） */
+    private Integer assessmentPassRate;
 }

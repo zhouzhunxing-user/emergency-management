@@ -12,12 +12,16 @@ import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendanceHandleReque
 import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendancePushRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendanceAssessmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendancePushResultVO;
+import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendanceSourceStatusVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceSummaryVO;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceVO;
 import com.jtzn.emergency.duty.service.DutyAttendanceService;
 import com.jtzn.emergency.duty.service.DutyAttendanceStatus;
 import com.jtzn.emergency.duty.service.DutyConfigService;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.integration.ExternalCapability;
+import com.jtzn.emergency.integration.entity.IntegrationSyncLog;
+import com.jtzn.emergency.integration.service.IntegrationSyncLogService;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysOrg;
 import com.jtzn.emergency.system.entity.SysUser;
@@ -69,6 +73,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     private final OrgScopeService orgScopeService;
     private final DutyAttendanceApplicationMapper applicationMapper;
     private final DutyConfigService configService;
+    private final IntegrationSyncLogService integrationSyncLogService;
 
     @Value("${emergency.duty.demo-enabled:false}")
     private boolean demoEnabled;
@@ -162,6 +167,32 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     }
 
     @Override
+    public AttendanceSourceStatusVO sourceStatus() {
+        AttendanceSourceStatusVO vo = new AttendanceSourceStatusVO();
+        vo.setProvider("物联中台");
+        vo.setDemoEnabled(demoEnabled);
+        List<IntegrationSyncLog> unified = integrationSyncLogService.list(ExternalCapability.ATTENDANCE.name(), 1);
+        if (!unified.isEmpty()) {
+            IntegrationSyncLog log = unified.get(0);
+            vo.setLastSyncTime(log.getReceivedAt());
+            vo.setLastStatus(log.getStatus());
+            vo.setLastMessage(log.getErrorMsg());
+            return vo;
+        }
+        List<DutyAttendanceSyncLog> legacy = syncLogMapper.selectList(new LambdaQueryWrapper<DutyAttendanceSyncLog>()
+                .orderByDesc(DutyAttendanceSyncLog::getSyncTime)
+                .last("LIMIT 1"));
+        if (!legacy.isEmpty()) {
+            DutyAttendanceSyncLog log = legacy.get(0);
+            vo.setLastSyncTime(log.getSyncTime());
+            vo.setLastStatus(log.getFailedCount() == null || log.getFailedCount() == 0 ? "SUCCESS"
+                    : log.getSuccessCount() == null || log.getSuccessCount() == 0 ? "FAILED" : "PARTIAL");
+            vo.setLastMessage(log.getMessage());
+        }
+        return vo;
+    }
+
+    @Override
     public DutyAttendanceSummaryVO daily(LocalDate date) {
         if (date == null) {
             throw new ServiceException("考勤日期不能为空");
@@ -242,6 +273,10 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
             int absent = 0;
             int leave = 0;
             for (DutyAttendanceVO item : list) {
+                if (Integer.valueOf(1).equals(item.getAppealPassed())) {
+                    normal++;
+                    continue;
+                }
                 switch (item.getAttendanceStatus()) {
                     case "NORMAL" -> normal++;
                     case "LATE" -> late++;
@@ -265,7 +300,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
                     ? BigDecimal.valueOf(100)
                     : BigDecimal.valueOf(normal * 100.0 / expected).setScale(1, RoundingMode.HALF_UP);
             vo.setAttendanceRate(rate);
-            vo.setPass(rate.compareTo(BigDecimal.valueOf(95)) >= 0);
+            vo.setPass(rate.compareTo(passRate()) >= 0);
             result.add(vo);
         });
         result.sort(Comparator.comparing(AttendanceAssessmentVO::getAttendanceRate)
@@ -437,7 +472,12 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
                     .collect(Collectors.groupingBy(AttendanceDay::of));
             planned.stream().filter(row -> syncedByDay.getOrDefault(AttendanceDay.of(row), List.of()).stream()
                     .noneMatch(synced -> matchesShift(synced, row)))
-                    .forEach(result::add);
+                    .forEach(row -> {
+                        row.setAppealPassed(0);
+                        row.setBusinessStatus(businessStatus(row.getAttendanceStatus(), 0,
+                                row.getScheduledStart(), row.getScheduledEnd()));
+                        result.add(row);
+                    });
         }
         markApprovedLeave(result, orgIds, scopedUserId, start, end);
         result.sort(Comparator.comparing(DutyAttendanceVO::getAttendanceDate).reversed()
@@ -526,6 +566,9 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
             vo.setCheckInTime(record.getCheckInTime());
             vo.setCheckOutTime(record.getCheckOutTime());
             vo.setAttendanceStatus(record.getAttendanceStatus());
+            vo.setAppealPassed(record.getAppealPassed());
+            vo.setBusinessStatus(businessStatus(record.getAttendanceStatus(), record.getAppealPassed(),
+                    record.getScheduledStart(), record.getScheduledEnd()));
             vo.setLateMinutes(record.getLateMinutes());
             vo.setEarlyMinutes(record.getEarlyMinutes());
             vo.setWorkMinutes(record.getWorkMinutes());
@@ -543,7 +586,54 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     }
 
     private int countStatus(List<DutyAttendanceVO> records, String status) {
-        return (int) records.stream().filter(item -> status.equals(item.getAttendanceStatus())).count();
+        return (int) records.stream().filter(item -> {
+            if (Integer.valueOf(1).equals(item.getAppealPassed())) {
+                return "NORMAL".equals(status);
+            }
+            return status.equals(item.getAttendanceStatus());
+        }).count();
+    }
+
+    /**
+     * 业务状态：未打卡班次按时间显示未到班或无打卡记录，申诉通过单独标识。
+     *
+     * @param status        考勤状态
+     * @param appealPassed  申诉是否通过
+     * @param scheduledStart 应上班时间
+     * @param scheduledEnd  应下班时间
+     * @return 业务状态
+     */
+    private String businessStatus(String status, Integer appealPassed,
+                                  LocalDateTime scheduledStart, LocalDateTime scheduledEnd) {
+        if (Integer.valueOf(1).equals(appealPassed)) {
+            return "申诉通过";
+        }
+        if (!"NOT_SYNCED".equals(status)) {
+            return switch (status) {
+                case "NORMAL" -> "正常";
+                case "LATE" -> "迟到";
+                case "EARLY" -> "早退";
+                case "ABSENT" -> "缺勤";
+                case "LEAVE" -> "请假";
+                default -> "未到班";
+            };
+        }
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        if (scheduledStart != null && now.isBefore(scheduledStart)) {
+            return "未到班";
+        }
+        if (scheduledEnd != null && now.isAfter(scheduledEnd)) {
+            return "无打卡记录";
+        }
+        return "未到班";
+    }
+
+    /**
+     * 机构配置的考核达标线，默认 95%。
+     */
+    private BigDecimal passRate() {
+        Integer configured = configService.getAttendanceRule().getAssessmentPassRate();
+        return BigDecimal.valueOf(configured == null ? 95 : configured);
     }
 
     private int safe(Integer value) {

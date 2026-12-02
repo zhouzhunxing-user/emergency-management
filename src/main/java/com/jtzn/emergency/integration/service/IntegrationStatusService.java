@@ -6,6 +6,7 @@ import com.jtzn.emergency.integration.entity.IntegrationOutboundLog;
 import com.jtzn.emergency.integration.entity.IntegrationSyncLog;
 import com.jtzn.emergency.integration.pojo.IntegrationCapabilityVO;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -29,6 +30,9 @@ public class IntegrationStatusService {
     private final IntegrationProperties properties;
     private final IntegrationSyncLogService syncLogService;
     private final IntegrationOutboundLogService outboundLogService;
+
+    @Value("${emergency.duty.demo-enabled:false}")
+    private boolean demoEnabled;
 
     /**
      * 全部外部能力的状态。
@@ -61,6 +65,7 @@ public class IntegrationStatusService {
         vo.setUsage(capability.getUsage());
         vo.setImportable(capability.isImportSupported());
         vo.setImportFormat(capability.getImportFormat() == null ? null : capability.getImportFormat().name());
+        vo.setDemoEnabled(capability == ExternalCapability.ATTENDANCE && demoEnabled);
         return vo;
     }
 

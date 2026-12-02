@@ -43,4 +43,12 @@ public class DutyAttendanceRuleRequest {
 
     /** 是否启用考勤提醒：1是，0否（当前业务未消费，可不传；不传保持原值） */
     private Integer reminderEnabled;
+
+    /** 交接是否需要主管审核：1是，0否；默认关闭 */
+    private Integer handoverReviewRequired;
+
+    /** 考勤考核达标线（百分比），默认 95 */
+    @Min(value = 0, message = "达标线不能小于0")
+    @Max(value = 100, message = "达标线不能超过100")
+    private Integer assessmentPassRate;
 }

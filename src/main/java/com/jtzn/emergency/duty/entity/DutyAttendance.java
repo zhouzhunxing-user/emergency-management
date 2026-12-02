@@ -96,6 +96,9 @@ public class DutyAttendance extends BaseEntity {
     /** 补签时间 */
     private LocalDateTime makeupTime;
 
+    /** 申诉是否已通过：1是，0否 */
+    private Integer appealPassed;
+
     /** 外部原始报文 */
     private String rawPayload;
 }

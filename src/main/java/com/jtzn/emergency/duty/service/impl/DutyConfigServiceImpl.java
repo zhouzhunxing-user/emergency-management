@@ -153,6 +153,12 @@ public class DutyConfigServiceImpl implements DutyConfigService {
         if (request.getWorkHoursPerDay() != null) entity.setWorkHoursPerDay(request.getWorkHoursPerDay());
         if (request.getCheckinRequired() != null) entity.setCheckinRequired(request.getCheckinRequired());
         if (request.getReminderEnabled() != null) entity.setReminderEnabled(request.getReminderEnabled());
+        if (request.getHandoverReviewRequired() != null) {
+            entity.setHandoverReviewRequired(request.getHandoverReviewRequired());
+        }
+        if (request.getAssessmentPassRate() != null) {
+            entity.setAssessmentPassRate(request.getAssessmentPassRate());
+        }
         if (insert) {
             attendanceRuleMapper.insert(entity);
         } else {
@@ -333,6 +339,8 @@ public class DutyConfigServiceImpl implements DutyConfigService {
         rule.setOvertimeMonthlyLimit(36);
         rule.setCheckinRequired(1);
         rule.setReminderEnabled(1);
+        rule.setHandoverReviewRequired(0);
+        rule.setAssessmentPassRate(95);
         return rule;
     }
 
