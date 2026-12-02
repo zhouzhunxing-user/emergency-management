@@ -16,6 +16,7 @@ import com.jtzn.emergency.resource.entity.ResourceStockMove;
 import com.jtzn.emergency.resource.entity.ResourceTransfer;
 import com.jtzn.emergency.resource.entity.ResourceTransferLog;
 import com.jtzn.emergency.resource.entity.ResourceWarehouse;
+import com.jtzn.emergency.resource.integration.WarehouseIotRecord;
 import com.jtzn.emergency.resource.mapper.ResourceCategoryMapper;
 import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
 import com.jtzn.emergency.resource.mapper.ResourceStockCheckItemMapper;
@@ -150,11 +151,15 @@ public class ResourceMaterialService {
         }
         if (request.getWarehouseId() == null) {
             request.setOrgId(support.currentOrgId());
+            request.setIotStatus("UNKNOWN");
+            request.setLastSync(null);
             warehouseMapper.insert(request);
             return request.getWarehouseId();
         }
         ResourceWarehouse entity = requireWarehouse(request.getWarehouseId());
         request.setOrgId(entity.getOrgId());
+        request.setIotStatus(entity.getIotStatus());
+        request.setLastSync(entity.getLastSync());
         warehouseMapper.updateById(request);
         return entity.getWarehouseId();
     }
@@ -174,6 +179,102 @@ public class ResourceMaterialService {
             throw new ServiceException("仓库已有盘点记录，不能删除");
         }
         warehouseMapper.deleteById(id);
+    }
+
+    /**
+     * 应用仓储物联推送的实时库存：更新仓库物联状态与最近同步时间，库存有变化时生成来源为物联的流水。
+     * <p>
+     * 只允许接入层调用，页面表单不再提供物联状态与库存直接改写入口。
+     *
+     * @param orgId  数据归属机构
+     * @param record 物联库存记录
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void applyIotStock(Long orgId, WarehouseIotRecord record) {
+        if (orgId == null || record == null) {
+            throw new ServiceException("物联库存记录不能为空");
+        }
+        ResourceWarehouse warehouse = resolveIotWarehouse(orgId, record);
+        if (warehouse == null) {
+            throw new ServiceException("仓库未匹配，请先在仓库台账中维护");
+        }
+        warehouse.setIotStatus("ONLINE");
+        warehouse.setLastSync(LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
+        warehouseMapper.updateById(warehouse);
+        boolean hasMaterial = record.getMaterialId() != null || StringUtils.hasText(record.getMaterialName());
+        if (!hasMaterial) {
+            return;
+        }
+        if (record.getQuantity() == null || record.getQuantity().compareTo(ZERO) < 0) {
+            throw new ServiceException("库存数量不能为空或小于0");
+        }
+        ResourceMaterial material = resolveIotMaterial(orgId, warehouse.getWarehouseId(), record);
+        if (material == null) {
+            throw new ServiceException("物资未匹配");
+        }
+        BigDecimal before = material.getQuantity() == null ? ZERO : material.getQuantity();
+        BigDecimal after = record.getQuantity();
+        if (after.compareTo(before) == 0) {
+            return;
+        }
+        material.setQuantity(after);
+        if (StringUtils.hasText(record.getBatchNo())) {
+            material.setBatchNo(record.getBatchNo());
+        }
+        material.setDataSource("IOT");
+        materialMapper.updateById(material);
+        ResourceStockMove move = new ResourceStockMove();
+        move.setOrgId(orgId);
+        move.setMoveNo(nextNo("IOT-", moveMapper.selectCount(new LambdaQueryWrapper<ResourceStockMove>()
+                .eq(ResourceStockMove::getDataSource, "IOT"))));
+        move.setMoveType(after.compareTo(before) > 0 ? "IN" : "OUT");
+        move.setMaterialId(material.getMaterialId());
+        move.setQuantity(after.subtract(before).abs());
+        move.setBatchNo(record.getBatchNo());
+        move.setWarehouseId(warehouse.getWarehouseId());
+        move.setOperator("物联中台");
+        move.setMoveTime(record.getOccurredAt() == null ? LocalDateTime.now() : record.getOccurredAt());
+        move.setStatus("ACCEPTED");
+        move.setDataSource("IOT");
+        move.setNote("物联库存同步：原库存 " + before.stripTrailingZeros().toPlainString() + material.getUnit());
+        moveMapper.insert(move);
+    }
+
+    private ResourceWarehouse resolveIotWarehouse(Long orgId, WarehouseIotRecord record) {
+        if (record.getWarehouseId() != null) {
+            ResourceWarehouse warehouse = warehouseMapper.selectById(record.getWarehouseId());
+            if (warehouse == null || !orgId.equals(warehouse.getOrgId())) {
+                throw new ServiceException("仓库不属于该机构");
+            }
+            return warehouse;
+        }
+        if (!StringUtils.hasText(record.getWarehouseName())) {
+            throw new ServiceException("仓库不能为空");
+        }
+        List<ResourceWarehouse> list = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
+                .eq(ResourceWarehouse::getOrgId, orgId)
+                .eq(ResourceWarehouse::getWarehouseName, record.getWarehouseName().strip())
+                .last("LIMIT 1"));
+        return list.isEmpty() ? null : list.get(0);
+    }
+
+    private ResourceMaterial resolveIotMaterial(Long orgId, Long warehouseId, WarehouseIotRecord record) {
+        if (record.getMaterialId() != null) {
+            ResourceMaterial material = materialMapper.selectById(record.getMaterialId());
+            if (material == null || !orgId.equals(material.getOrgId())) {
+                throw new ServiceException("物资不属于该机构");
+            }
+            if (material.getWarehouseId() != null && !warehouseId.equals(material.getWarehouseId())) {
+                throw new ServiceException("物资不在该仓库");
+            }
+            return material;
+        }
+        List<ResourceMaterial> list = materialMapper.selectList(new LambdaQueryWrapper<ResourceMaterial>()
+                .eq(ResourceMaterial::getOrgId, orgId)
+                .eq(ResourceMaterial::getWarehouseId, warehouseId)
+                .eq(ResourceMaterial::getMaterialName, record.getMaterialName().strip())
+                .last("LIMIT 1"));
+        return list.isEmpty() ? null : list.get(0);
     }
 
     // ------------------------------------------------------------------ 物资
@@ -353,6 +454,7 @@ public class ResourceMaterialService {
             row.put("operator", item.getOperator());
             row.put("moveTime", item.getMoveTime());
             row.put("status", item.getStatus());
+            row.put("dataSource", item.getDataSource());
             row.put("note", item.getNote());
             row.put("attachmentName", item.getAttachmentName());
             return row;

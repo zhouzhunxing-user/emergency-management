@@ -8,6 +8,8 @@ import com.jtzn.emergency.event.EventClosedEvent;
 import com.jtzn.emergency.event.entity.EventOutcome;
 import com.jtzn.emergency.event.mapper.EventOutcomeMapper;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.integration.pojo.PortResult;
+import com.jtzn.emergency.integration.port.DispatchPushPort;
 import com.jtzn.emergency.plan.entity.PlanCase;
 import com.jtzn.emergency.plan.entity.PlanDisposal;
 import com.jtzn.emergency.plan.entity.PlanDoc;
@@ -81,6 +83,7 @@ public class PlanEventService {
     private final EventOutcomeMapper outcomeMapper;
     private final DutyRecordMapper dutyRecordMapper;
     private final ApplicationEventPublisher eventPublisher;
+    private final DispatchPushPort dispatchPushPort;
 
     public List<PlanEvent> list(String status, String category, String keyword) {
         String key = keyword == null ? "" : keyword.strip();
@@ -144,6 +147,88 @@ public class PlanEventService {
         addLog(request, "REPORT", "事件上报",
                 "来源：" + safe(request.getSourceSystem()) + "；" + safe(request.getDescription()), "上游系统");
         return request.getEventId();
+    }
+
+    /**
+     * 外部系统推送事件：按外部事件编号去重，重复推送按更新处理。
+     *
+     * @param request 外部事件，orgId 与 externalEventNo 必填
+     * @return 事件ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Long pushExternal(PlanEvent request) {
+        if (request.getOrgId() == null) {
+            throw new ServiceException("事件归属机构不能为空");
+        }
+        if (!StringUtils.hasText(request.getExternalEventNo())) {
+            throw new ServiceException("外部事件编号不能为空");
+        }
+        if (!StringUtils.hasText(request.getTitle())) {
+            throw new ServiceException("事件标题不能为空");
+        }
+        if (!StringUtils.hasText(request.getCategory())) {
+            throw new ServiceException("事件类别不能为空");
+        }
+        PlanEvent existing = eventMapper.selectOne(new LambdaQueryWrapper<PlanEvent>()
+                .eq(PlanEvent::getOrgId, request.getOrgId())
+                .eq(PlanEvent::getExternalEventNo, request.getExternalEventNo())
+                .last("LIMIT 1"));
+        if (existing != null) {
+            mergeExternal(existing, request);
+            existing.setDataSource("EXTERNAL");
+            eventMapper.updateById(existing);
+            addLog(existing, "PUSH_UPDATE", "外部事件更新",
+                    "外部编号 " + request.getExternalEventNo() + "，来源 " + safe(request.getSourceSystem()), "上游系统");
+            return existing.getEventId();
+        }
+        request.setEventId(null);
+        request.setEventNo(nextEventNo());
+        request.setStatus("PENDING");
+        request.setSourceType("SYSTEM_PUSH");
+        request.setDataSource("EXTERNAL");
+        request.setIsHistory(0);
+        request.setOutcomeStatus("NONE");
+        request.setOccurredAt(request.getOccurredAt() == null ? LocalDateTime.now() : request.getOccurredAt());
+        request.setReportedAt(request.getReportedAt() == null ? LocalDateTime.now() : request.getReportedAt());
+        request.setLevelSource(StringUtils.hasText(request.getLevel()) ? "上游推送" : "待人工确认");
+        request.setImpactSource(StringUtils.hasText(request.getImpactDegree()) ? "上游推送" : "待人工确认");
+        eventMapper.insert(request);
+        addLog(request, "REPORT", "事件上报",
+                "来源：外部推送（" + safe(request.getSourceSystem()) + "），外部编号 " + request.getExternalEventNo(),
+                "上游系统");
+        return request.getEventId();
+    }
+
+    /**
+     * 重复推送时更新事件的描述字段，不改动状态与处置结果。
+     */
+    private void mergeExternal(PlanEvent target, PlanEvent source) {
+        target.setTitle(source.getTitle());
+        target.setCategory(source.getCategory());
+        if (StringUtils.hasText(source.getEventType())) {
+            target.setEventType(source.getEventType());
+        }
+        if (StringUtils.hasText(source.getLevel())) {
+            target.setLevel(source.getLevel());
+            target.setLevelSource("上游推送");
+        }
+        if (StringUtils.hasText(source.getImpactDegree())) {
+            target.setImpactDegree(source.getImpactDegree());
+            target.setImpactSource("上游推送");
+        }
+        target.setImpactScope(source.getImpactScope() == null ? target.getImpactScope() : source.getImpactScope());
+        target.setRoad(source.getRoad() == null ? target.getRoad() : source.getRoad());
+        target.setDirection(source.getDirection() == null ? target.getDirection() : source.getDirection());
+        target.setRegion(source.getRegion() == null ? target.getRegion() : source.getRegion());
+        target.setLocation(source.getLocation() == null ? target.getLocation() : source.getLocation());
+        target.setOccurredAt(source.getOccurredAt() == null ? target.getOccurredAt() : source.getOccurredAt());
+        target.setReportedAt(source.getReportedAt() == null ? target.getReportedAt() : source.getReportedAt());
+        target.setSourceSystem(source.getSourceSystem() == null ? target.getSourceSystem() : source.getSourceSystem());
+        target.setReporter(source.getReporter() == null ? target.getReporter() : source.getReporter());
+        target.setDescription(source.getDescription() == null ? target.getDescription() : source.getDescription());
+        target.setCasualties(source.getCasualties() == null ? target.getCasualties() : source.getCasualties());
+        target.setWeather(source.getWeather() == null ? target.getWeather() : source.getWeather());
+        target.setVehicles(source.getVehicles() == null ? target.getVehicles() : source.getVehicles());
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -315,7 +400,17 @@ public class PlanEventService {
         }
         List<Map<String, Object>> nodes = support.parseMapList(disposal.getNodesJson());
         List<Map<String, Object>> tasks = support.parseMapList(disposal.getTasksJson());
-        String receipt = "%s已接收，任务 %d 项，流程节点 %d 个".formatted(PUSH_TARGET, tasks.size(), nodes.size());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("eventNo", event.getEventNo());
+        payload.put("title", event.getTitle());
+        payload.put("level", event.getLevel());
+        payload.put("taskCount", tasks.size());
+        payload.put("nodeCount", nodes.size());
+        PortResult portResult = dispatchPushPort.push(disposal.getDisposalId(), payload);
+        if (portResult.isFailed()) {
+            throw new ServiceException("推送失败：" + portResult.message());
+        }
+        String receipt = portResult.message();
         LocalDateTime now = LocalDateTime.now();
         disposal.setStatus("PUSHED");
         disposal.setPushedAt(now);
@@ -334,7 +429,7 @@ public class PlanEventService {
         push.setNodes(nodes.size());
         push.setOperator(support.userName());
         push.setPushTime(now);
-        push.setStatus("SUCCESS");
+        push.setStatus(portResult.result());
         push.setReceipt(receipt);
         pushMapper.insert(push);
 

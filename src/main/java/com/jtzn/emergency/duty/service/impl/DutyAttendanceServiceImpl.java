@@ -129,26 +129,35 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
 
     @Override
     public AttendancePushResultVO ingest(AttendancePushRequest request) {
+        return ingest(request, "EXTERNAL");
+    }
+
+    @Override
+    public AttendancePushResultVO ingest(AttendancePushRequest request, String dataSource) {
+        String source = "IMPORT".equals(dataSource) ? "IMPORT" : "EXTERNAL";
         AttendancePushResultVO result = new AttendancePushResultVO();
         result.setBatchNo(request.getBatchNo());
         result.setTotal(request.getRecords().size());
         int success = 0;
+        int index = 0;
         List<String> errors = new ArrayList<>();
         for (AttendancePushRequest.AttendancePushRecord record : request.getRecords()) {
+            index++;
             try {
-                ingestRecord(record);
+                ingestRecord(record, source);
                 success++;
             } catch (Exception e) {
-                errors.add(record.getEmployeeNo() + ": " + e.getMessage());
+                errors.add("第 " + index + " 条（" + record.getEmployeeNo() + "）：" + e.getMessage());
             }
         }
         result.setSuccess(success);
         result.setFailed(request.getRecords().size() - success);
         String message = errors.isEmpty() ? "全部成功" : String.join("; ", errors);
         result.setMessage(message.length() > 1000 ? message.substring(0, 1000) : message);
-        saveSyncLog(request.getBatchNo(), request.getRecords().size(), success, result.getFailed(), result.getMessage());
-        log.info("考勤推送完成：batchNo={}，total={}，success={}，failed={}",
-                request.getBatchNo(), result.getTotal(), success, result.getFailed());
+        saveSyncLog(request.getBatchNo(), source, request.getRecords().size(), success, result.getFailed(),
+                result.getMessage());
+        log.info("考勤推送完成：batchNo={}，source={}，total={}，success={}，failed={}",
+                request.getBatchNo(), source, result.getTotal(), success, result.getFailed());
         return result;
     }
 
@@ -305,7 +314,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
                 .last("LIMIT 20"));
     }
 
-    private void ingestRecord(AttendancePushRequest.AttendancePushRecord record) {
+    private void ingestRecord(AttendancePushRequest.AttendancePushRecord record, String dataSource) {
         if (!StringUtils.hasText(record.getRecordId())) {
             throw new ServiceException("记录ID为空");
         }
@@ -351,6 +360,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         entity.setOrgId(user.getOrgId());
         entity.setUserId(user.getUserId());
         entity.setExternalEmployeeNo(record.getEmployeeNo());
+        entity.setDataSource(dataSource);
         entity.setAttendanceDate(record.getAttendanceDate());
         entity.setShiftName(record.getShiftName());
         entity.setScheduledStart(record.getScheduledStart());
@@ -373,7 +383,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         }
     }
 
-    private void saveSyncLog(String batchNo, int total, int success, int failed, String message) {
+    private void saveSyncLog(String batchNo, String source, int total, int success, int failed, String message) {
         DutyAttendanceSyncLog syncLog = syncLogMapper.selectOne(new LambdaQueryWrapper<DutyAttendanceSyncLog>()
                 .eq(DutyAttendanceSyncLog::getBatchNo, batchNo)
                 .last("LIMIT 1"));
@@ -381,8 +391,8 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         if (insert) {
             syncLog = new DutyAttendanceSyncLog();
             syncLog.setBatchNo(batchNo);
-            syncLog.setSource("EXTERNAL");
         }
+        syncLog.setSource(source);
         syncLog.setTotalCount(total);
         syncLog.setSuccessCount(success);
         syncLog.setFailedCount(failed);

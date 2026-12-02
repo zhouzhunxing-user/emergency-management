@@ -3,6 +3,8 @@ package com.jtzn.emergency.resource.service;
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.integration.pojo.PortResult;
+import com.jtzn.emergency.integration.port.CrossProvinceSharePort;
 import com.jtzn.emergency.resource.entity.KnowledgeDoc;
 import com.jtzn.emergency.resource.entity.KnowledgeVersion;
 import com.jtzn.emergency.resource.entity.ResourceShareRecord;
@@ -41,6 +43,7 @@ public class ResourceKnowledgeService {
     private final ResourceShareRecordMapper shareRecordMapper;
     private final ResourceMaterialService materialService;
     private final ResourceSupport support;
+    private final CrossProvinceSharePort crossProvinceSharePort;
 
     // ------------------------------------------------------------------ 文献
 
@@ -234,9 +237,17 @@ public class ResourceKnowledgeService {
                 .collect(Collectors.joining("、")));
         record.setFormat(StringUtils.hasText(format) ? format : "CSV");
         record.setShareTime(LocalDateTime.now());
-        record.setRecordStatus("PENDING".equals(mode) ? "PENDING" : "SENT");
+        record.setRecordStatus("PENDING");
         record.setOperator(support.userName());
         shareRecordMapper.insert(record);
+        String status = "PENDING".equals(mode) ? "PENDING" : "SENT";
+        if ("邻省推送".equals(record.getChannel())) {
+            PortResult result = crossProvinceSharePort.push(record.getRecordId());
+            status = PortResult.SUCCESS.equals(result.result()) ? "SENT"
+                    : PortResult.FAILED.equals(result.result()) ? "FAILED" : "PENDING";
+        }
+        record.setRecordStatus(status);
+        shareRecordMapper.updateById(record);
         log.info("资源共享导出：orgId={}，target={}，count={}", record.getOrgId(), target, rows.size());
         return "\uFEFF" + output;
     }

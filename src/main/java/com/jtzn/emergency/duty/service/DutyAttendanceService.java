@@ -18,6 +18,15 @@ public interface DutyAttendanceService {
 
     AttendancePushResultVO ingest(AttendancePushRequest request);
 
+    /**
+     * 按指定来源接收考勤数据。
+     *
+     * @param request    推送参数
+     * @param dataSource 来源 EXTERNAL/IMPORT
+     * @return 处理结果
+     */
+    AttendancePushResultVO ingest(AttendancePushRequest request, String dataSource);
+
     boolean canGenerateDemo();
 
     int generateDemo(LocalDate date);

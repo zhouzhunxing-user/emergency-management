@@ -10,6 +10,7 @@ import com.jtzn.emergency.duty.pojo.response.dutyNotice.DutyNoticeVO;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
 import com.jtzn.emergency.duty.support.DutyNoticeCsv;
 import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import com.jtzn.emergency.integration.port.SmsEmailPort;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
@@ -47,6 +48,7 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
     private final DutyNoticeMapper noticeMapper;
     private final DutyNoticeRuleMapper ruleMapper;
     private final SysUserMapper userMapper;
+    private final SmsEmailPort smsEmailPort;
 
     @Override
     public void push(DutyNoticeMessage message) {
@@ -59,7 +61,12 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
             return;
         }
         List<String> channels = DutyNoticeCsv.toTextList(rule.getChannels());
-        if (!channels.contains(CHANNEL_SITE)) {
+        boolean siteChannel = channels.contains(CHANNEL_SITE);
+        List<String> externalChannels = channels.stream()
+                .filter(channel -> !CHANNEL_SITE.equals(channel))
+                .distinct()
+                .collect(Collectors.toList());
+        if (!siteChannel && externalChannels.isEmpty()) {
             return;
         }
         Set<Long> receivers = resolveReceivers(rule, message);
@@ -69,6 +76,18 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
         List<SysUser> users = userMapper.selectBatchIds(receivers).stream()
                 .filter(user -> Integer.valueOf(1).equals(user.getStatus()))
                 .collect(Collectors.toList());
+        if (siteChannel) {
+            pushSiteNotices(rule, message, users);
+        }
+        if (!externalChannels.isEmpty()) {
+            pushExternalNotices(message, users, externalChannels);
+        }
+    }
+
+    /**
+     * 投递站内通知，同一接收人同一去重键只投递一次。
+     */
+    private void pushSiteNotices(DutyNoticeRule rule, DutyNoticeMessage message, List<SysUser> users) {
         for (SysUser user : users) {
             DutyNotice notice = new DutyNotice();
             notice.setOrgId(message.getOrgId());
@@ -88,6 +107,24 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
                 log.debug("通知已投递，跳过重复：{}", message.getDedupKey());
             } catch (RuntimeException ex) {
                 log.warn("通知投递失败，场景={}，接收人={}", message.getSceneCode(), user.getUserId(), ex);
+            }
+        }
+    }
+
+    /**
+     * 短信、邮件、企业微信走接入层出站端口；未接入时如实记录模拟结果，不再静默忽略。
+     */
+    private void pushExternalNotices(DutyNoticeMessage message, List<SysUser> users, List<String> channels) {
+        List<String> receivers = users.stream()
+                .map(user -> StringUtils.hasText(user.getNickName()) ? user.getNickName()
+                        : String.valueOf(user.getUserId()))
+                .collect(Collectors.toList());
+        for (String channel : channels) {
+            try {
+                smsEmailPort.send(channel, receivers, truncate(message.getTitle(), TITLE_LIMIT),
+                        truncate(message.getContent(), CONTENT_LIMIT));
+            } catch (RuntimeException ex) {
+                log.warn("外部通知发送失败：channel={}，场景={}", channel, message.getSceneCode(), ex);
             }
         }
     }

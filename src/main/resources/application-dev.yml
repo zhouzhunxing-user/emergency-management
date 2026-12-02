@@ -20,5 +20,21 @@ emergency:
     demo-enabled: ${EMERGENCY_DUTY_DEMO_ENABLED:true}
   attendance:
     push-token: ${EMERGENCY_ATTENDANCE_TOKEN:dev-attendance-token}
+  integration:
+    # 外部平台推送签名：HMAC-SHA256(secret, app + timestamp + body)，时间戳允许偏差 5 分钟
+    signature-skew-minutes: 5
+    apps:
+      demo-platform:
+        secret: ${EMERGENCY_INTEGRATION_SECRET:dev-integration-secret}
+        capabilities:
+          - ATTENDANCE
+          - EVENT_PUSH
+          - WAREHOUSE_IOT
+    # 出站能力模式：MOCK 为模拟并写日志，LIVE 表示已接入真实系统（未实现时调用会报“尚未接入”）
+    modes:
+      SMS_EMAIL: MOCK
+      DISPATCH_PUSH: MOCK
+      E_SIGN: MOCK
+      CROSS_PROVINCE_SHARE: MOCK
   file:
     upload-dir: ${EMERGENCY_UPLOAD_DIR:./uploads}

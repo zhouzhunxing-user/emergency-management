@@ -1,0 +1,126 @@
+package com.jtzn.emergency.integration.service;
+
+import com.jtzn.emergency.integration.ExternalCapability;
+import com.jtzn.emergency.integration.IntegrationProperties;
+import com.jtzn.emergency.integration.entity.IntegrationOutboundLog;
+import com.jtzn.emergency.integration.entity.IntegrationSyncLog;
+import com.jtzn.emergency.integration.pojo.IntegrationCapabilityVO;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 外部接入状态：按能力给出与配置、日志一致的真实状态，不把模拟显示成已接入。
+ */
+@Service
+@RequiredArgsConstructor
+public class IntegrationStatusService {
+
+    /** 已接入 */
+    public static final String STATUS_LIVE = "LIVE";
+    /** 模拟 */
+    public static final String STATUS_MOCK = "MOCK";
+    /** 未接入 */
+    public static final String STATUS_NOT_CONNECTED = "NOT_CONNECTED";
+
+    private final IntegrationProperties properties;
+    private final IntegrationSyncLogService syncLogService;
+    private final IntegrationOutboundLogService outboundLogService;
+
+    /**
+     * 全部外部能力的状态。
+     *
+     * @return 能力状态列表
+     */
+    public List<IntegrationCapabilityVO> status() {
+        Map<String, IntegrationSyncLog> syncLogs = syncLogService.latestByCapability();
+        Map<String, IntegrationOutboundLog> outboundLogs = outboundLogService.latestByCapability();
+        List<IntegrationCapabilityVO> rows = new ArrayList<>();
+        for (ExternalCapability capability : ExternalCapability.values()) {
+            IntegrationCapabilityVO vo = base(capability);
+            switch (capability.getKind()) {
+                case SELF -> fillSelf(vo);
+                case INBOUND -> fillInbound(vo, capability, syncLogs.get(capability.name()));
+                case OUTBOUND -> fillOutbound(vo, capability, outboundLogs.get(capability.name()));
+                default -> fillNotConnected(vo, capability);
+            }
+            rows.add(vo);
+        }
+        return rows;
+    }
+
+    private IntegrationCapabilityVO base(ExternalCapability capability) {
+        IntegrationCapabilityVO vo = new IntegrationCapabilityVO();
+        vo.setCapability(capability.name());
+        vo.setName(capability.getCapabilityName());
+        vo.setProvider(capability.getProvider());
+        vo.setAccessMode(capability.getAccessMode());
+        vo.setUsage(capability.getUsage());
+        vo.setImportable(capability.isImportSupported());
+        vo.setImportFormat(capability.getImportFormat() == null ? null : capability.getImportFormat().name());
+        return vo;
+    }
+
+    private void fillSelf(IntegrationCapabilityVO vo) {
+        vo.setMode("SELF");
+        vo.setStatus(STATUS_LIVE);
+        vo.setStatusText("已接入");
+        vo.setNote("本系统自建，不依赖外部平台");
+    }
+
+    private void fillInbound(IntegrationCapabilityVO vo, ExternalCapability capability, IntegrationSyncLog log) {
+        vo.setMode("PUSH");
+        if (log == null) {
+            vo.setStatus(STATUS_NOT_CONNECTED);
+            vo.setStatusText("未接入");
+            vo.setNote("尚未收到外部推送，推送地址 /open/integration/" + capability.name() + "/push");
+            return;
+        }
+        vo.setLastSyncTime(log.getReceivedAt());
+        vo.setLastResult(log.getStatus());
+        vo.setLastMessage(log.getErrorMsg());
+        boolean failed = "FAILED".equals(log.getStatus());
+        vo.setStatus(failed ? STATUS_NOT_CONNECTED : STATUS_LIVE);
+        vo.setStatusText(failed ? "未接入" : "已接入");
+        if (failed) {
+            vo.setNote("最近一次推送全部失败");
+        }
+    }
+
+    private void fillOutbound(IntegrationCapabilityVO vo, ExternalCapability capability, IntegrationOutboundLog log) {
+        vo.setMode(properties.modeOf(capability));
+        if (log != null) {
+            vo.setLastSyncTime(log.getCreatedAt());
+            vo.setLastResult(log.getResult());
+            vo.setLastMessage(log.getErrorMsg() == null ? log.getContent() : log.getErrorMsg());
+        }
+        if (capability.getMockBehavior() == ExternalCapability.MockBehavior.UNAVAILABLE) {
+            vo.setStatus(STATUS_NOT_CONNECTED);
+            vo.setStatusText("未接入");
+            vo.setNote("接口已预留，外部平台尚未提供接口文档");
+            return;
+        }
+        if (IntegrationProperties.MODE_MOCK.equals(vo.getMode())) {
+            vo.setStatus(STATUS_MOCK);
+            vo.setStatusText("模拟");
+            vo.setNote("调用由模拟实现记录，未真正送达外部系统");
+            return;
+        }
+        boolean live = log != null && "SUCCESS".equals(log.getResult());
+        vo.setStatus(live ? STATUS_LIVE : STATUS_NOT_CONNECTED);
+        vo.setStatusText(live ? "已接入" : "未接入");
+        vo.setNote(live ? null : "已配置为 LIVE，但真实实现尚未完成或最近一次调用未成功");
+    }
+
+    private void fillNotConnected(IntegrationCapabilityVO vo, ExternalCapability capability) {
+        vo.setMode("—");
+        vo.setStatus(STATUS_NOT_CONNECTED);
+        vo.setStatusText("未接入");
+        vo.setNote(capability == ExternalCapability.COMPLAINT_WORKORDER
+                ? "现有投诉进度查询接口仅供查询，工单推送尚未接入"
+                : "外部平台尚未提供接口");
+    }
+}

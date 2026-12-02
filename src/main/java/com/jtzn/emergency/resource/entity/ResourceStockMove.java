@@ -34,6 +34,7 @@ public class ResourceStockMove extends BaseEntity {
     private Long applicantId;
     private LocalDateTime moveTime;
     private String status;
+    private String dataSource;
     private String note;
     private String attachmentName;
 }

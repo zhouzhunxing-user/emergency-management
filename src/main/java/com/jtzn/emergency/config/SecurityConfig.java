@@ -1,5 +1,8 @@
 package com.jtzn.emergency.config;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jtzn.emergency.integration.IntegrationProperties;
+import com.jtzn.emergency.integration.IntegrationSignFilter;
 import com.jtzn.emergency.security.JwtAuthenticationFilter;
 import com.jtzn.emergency.security.RestAccessDeniedHandler;
 import com.jtzn.emergency.security.RestAuthenticationEntryPoint;
@@ -28,6 +31,8 @@ public class SecurityConfig {
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
     private final RestAuthenticationEntryPoint authenticationEntryPoint;
     private final RestAccessDeniedHandler accessDeniedHandler;
+    private final IntegrationProperties integrationProperties;
+    private final ObjectMapper objectMapper;
 
     /**
      * 密码编码器。
@@ -77,7 +82,10 @@ public class SecurityConfig {
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers(org.springframework.http.HttpMethod.POST, "/sys/auth/login").permitAll()
                         .requestMatchers(org.springframework.http.HttpMethod.POST, "/open/attendance/push", "/open/complaints/progress").permitAll()
+                        .requestMatchers(org.springframework.http.HttpMethod.POST, "/open/integration/**").permitAll()
                         .anyRequest().authenticated())
+                .addFilterBefore(new IntegrationSignFilter(integrationProperties, objectMapper),
+                        UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
