@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.jtzn.emergency.common.attachment.pojo.AttachmentVO;
 import com.jtzn.emergency.common.entity.BaseEntity;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -52,4 +53,14 @@ public class Report extends BaseEntity {
 
     @TableField(exist = false)
     private List<ReportVersion> versions;
+
+    @TableField(exist = false)
+    private String orgName;
+
+    @TableField(exist = false)
+    private List<AttachmentVO> attachments;
+
+    /** 打印视图使用，仅展示 */
+    @TableField(exist = false)
+    private String printedAt;
 }

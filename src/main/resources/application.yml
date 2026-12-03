@@ -1,5 +1,7 @@
 server:
   port: 8080
+  # 管理员权限较多时 JWT 较长，放宽请求头上限，避免浏览器请求被容器以 400 拒绝
+  max-http-request-header-size: 32KB
 
 spring:
   application:

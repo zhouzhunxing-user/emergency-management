@@ -84,6 +84,7 @@ public class OperationLogRouteResolver {
         ACTIONS.put("/submit", "提交");
         ACTIONS.put("/publish", "发布");
         ACTIONS.put("/withdraw", "撤回");
+        ACTIONS.put("/revoke", "撤回确认");
         ACTIONS.put("/assign", "转派");
         ACTIONS.put("/process", "处理");
         ACTIONS.put("/review", "复核");
