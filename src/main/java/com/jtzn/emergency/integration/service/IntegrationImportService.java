@@ -4,13 +4,17 @@ import cn.hutool.core.io.IORuntimeException;
 import cn.hutool.core.text.csv.CsvReadConfig;
 import cn.hutool.core.text.csv.CsvRow;
 import cn.hutool.core.text.csv.CsvUtil;
+import com.jtzn.emergency.common.export.ExcelReader;
+import com.jtzn.emergency.common.export.ExcelWriter;
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendancePushRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendancePushResultVO;
 import com.jtzn.emergency.duty.service.DutyAttendanceService;
+import com.jtzn.emergency.event.service.HistoricalEventImportService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.integration.ExternalCapability;
 import com.jtzn.emergency.integration.inbound.InboundContext;
+import com.jtzn.emergency.integration.pojo.ImportFailureVO;
 import com.jtzn.emergency.integration.pojo.IngestResult;
 import com.jtzn.emergency.integration.pojo.IntegrationPushResultVO;
 import com.jtzn.emergency.resource.integration.WarehouseIotInboundHandler;
@@ -43,6 +47,7 @@ public class IntegrationImportService {
 
     private static final int MAX_ROWS = 500;
     private static final int MAX_FILE_SIZE = 512 * 1024;
+    private static final int MAX_EXCEL_SIZE = 2 * 1024 * 1024;
     private static final DateTimeFormatter BATCH_TIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
@@ -55,7 +60,19 @@ public class IntegrationImportService {
     private final DutyAttendanceService attendanceService;
     private final WarehouseIotInboundHandler warehouseHandler;
     private final IntegrationSyncLogService syncLogService;
+    private final HistoricalEventImportService historicalEventImportService;
     private final BizScope bizScope;
+
+    /**
+     * 手工导入模板文件。
+     *
+     * @param content     文件内容
+     * @param fileName    文件名
+     * @param contentType 内容类型
+     */
+    public record TemplateFile(byte[] content, String fileName, String contentType) {
+    }
+
 
     /**
      * 导入指定能力的 CSV 数据。
@@ -74,6 +91,7 @@ public class IntegrationImportService {
         return switch (capability) {
             case ATTENDANCE -> importAttendance(file, batchNo);
             case WAREHOUSE_IOT -> importWarehouse(file, batchNo);
+            case EVENT_PUSH -> importEvents(file, batchNo);
             default -> throw new ServiceException("能力「" + capability.getCapabilityName() + "」暂不支持手工导入");
         };
     }
@@ -82,19 +100,74 @@ public class IntegrationImportService {
      * 导入模板内容。
      *
      * @param capabilityCode 能力编码
-     * @return CSV 模板
+     * @return 模板文件
      */
-    public String template(String capabilityCode) {
+    public TemplateFile template(String capabilityCode) {
         ExternalCapability capability = ExternalCapability.of(capabilityCode);
         if (!capability.isImportSupported()) {
             throw new ServiceException("能力「" + capability.getCapabilityName() + "」暂不支持手工导入");
+        }
+        if (capability == ExternalCapability.EVENT_PUSH) {
+            byte[] content = ExcelWriter.write("历史事件导入模板", HistoricalEventImportService.TEMPLATE_HEADERS,
+                    List.of());
+            return new TemplateFile(content, "EVENT_PUSH-template.xlsx",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         }
         List<String> header = capability == ExternalCapability.ATTENDANCE ? ATTENDANCE_HEADER : WAREHOUSE_HEADER;
         StringWriter output = new StringWriter();
         try (var csv = CsvUtil.getWriter(output)) {
             csv.writeLine(header.toArray(String[]::new));
         }
-        return "\uFEFF" + output;
+        return new TemplateFile(("\uFEFF" + output).getBytes(StandardCharsets.UTF_8),
+                capability.name() + "-template.csv", "text/csv;charset=UTF-8");
+    }
+
+    /**
+     * 历史事件 Excel 导入：逐行校验，失败行返回明细。
+     */
+    private IntegrationPushResultVO importEvents(MultipartFile file, String batchNo) {
+        if (file == null || file.isEmpty() || file.getSize() > MAX_EXCEL_SIZE) {
+            throw new ServiceException("请选择不超过 2MB 的 Excel 文件");
+        }
+        List<String> header;
+        try (var input = file.getInputStream()) {
+            header = ExcelReader.readHeader(input);
+        } catch (IOException ex) {
+            throw new ServiceException("无法读取文件，请使用下载的 Excel 模板");
+        }
+        for (String column : HistoricalEventImportService.TEMPLATE_HEADERS) {
+            if (!header.contains(column)) {
+                throw new ServiceException("导入表头不正确，请先下载模板");
+            }
+        }
+        List<HistoricalEventImportService.ExcelRow> rows;
+        try (var input = file.getInputStream()) {
+            rows = ExcelReader.readIndexed(input,
+                    (rowNumber, values) -> new HistoricalEventImportService.ExcelRow(rowNumber, values));
+        } catch (IOException ex) {
+            throw new ServiceException("无法读取文件，请使用下载的 Excel 模板");
+        }
+        if (rows.isEmpty()) {
+            throw new ServiceException("文件中没有可导入的数据");
+        }
+        if (rows.size() > MAX_ROWS) {
+            throw new ServiceException("每次导入须含 1 至 " + MAX_ROWS + " 条数据");
+        }
+        List<ImportFailureVO> failures = historicalEventImportService.importRows(rows);
+        int success = rows.size() - failures.size();
+        String status = failures.isEmpty() ? "SUCCESS" : success == 0 ? "FAILED" : "PARTIAL";
+        String message = failures.isEmpty() ? "全部成功" : "成功 " + success + " 条，失败 " + failures.size() + " 条";
+        syncLogService.record(ExternalCapability.EVENT_PUSH, batchNo, rows.size(), success, failures.size(),
+                status, failures.isEmpty() ? null : message, null);
+        log.info("历史事件导入：batchNo={}，total={}，success={}", batchNo, rows.size(), success);
+        IntegrationPushResultVO result = new IntegrationPushResultVO();
+        result.setBatchNo(batchNo);
+        result.setTotal(rows.size());
+        result.setSuccess(success);
+        result.setFailed(failures.size());
+        result.setMessage(message);
+        result.setFailures(failures);
+        return result;
     }
 
     /**

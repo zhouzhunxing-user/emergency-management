@@ -1,0 +1,191 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.jtzn.emergency.event.mapper.EventStatMapper">
+
+    <!-- 事件统计的公共筛选条件，别名固定为 e -->
+    <sql id="eventFilter">
+        e.deleted = 0
+        <if test="q.orgIds != null and q.orgIds.size() > 0">
+            AND e.org_id IN
+            <foreach collection="q.orgIds" item="orgId" open="(" separator="," close=")">#{orgId}</foreach>
+        </if>
+        <if test="q.from != null">AND e.occurred_at &gt;= #{q.from}</if>
+        <if test="q.to != null">AND e.occurred_at &lt;= #{q.to}</if>
+        <if test="q.category != null and q.category != ''">AND e.category = #{q.category}</if>
+        <if test="q.level != null and q.level != ''">AND e.level = #{q.level}</if>
+        <if test="q.region != null and q.region != ''">AND e.region = #{q.region}</if>
+        <if test="q.road != null and q.road != ''">AND e.road = #{q.road}</if>
+        <if test="q.includeHistory != null and q.includeHistory == false">AND e.is_history = 0</if>
+    </sql>
+
+    <!-- 时间粒度表达式 -->
+    <sql id="periodExpr">
+        <choose>
+            <when test="q.granularity == 'DAY'">DATE_FORMAT(e.occurred_at, '%Y-%m-%d')</when>
+            <when test="q.granularity == 'WEEK'">DATE_FORMAT(e.occurred_at, '%x-W%v')</when>
+            <when test="q.granularity == 'QUARTER'">CONCAT(YEAR(e.occurred_at), '-Q', QUARTER(e.occurred_at))</when>
+            <when test="q.granularity == 'YEAR'">DATE_FORMAT(e.occurred_at, '%Y')</when>
+            <otherwise>DATE_FORMAT(e.occurred_at, '%Y-%m')</otherwise>
+        </choose>
+    </sql>
+
+    <!-- 事件与处置结果 -->
+    <sql id="eventFromSimple">
+        FROM emg_plan_event e
+        LEFT JOIN emg_event_outcome o ON o.event_id = e.event_id AND o.deleted = 0
+    </sql>
+
+    <!-- 事件、处置结果与已核定处置成本 -->
+    <sql id="eventFrom">
+        <include refid="eventFromSimple"/>
+        LEFT JOIN (
+            SELECT ci.event_id AS event_id, SUM(ci.amount) AS cost
+            FROM emg_eval_cost_item ci
+            INNER JOIN emg_eval_task t ON t.task_id = ci.task_id AND t.deleted = 0
+                AND t.cost_status = 'CONFIRMED'
+            WHERE ci.deleted = 0 AND ci.event_id IS NOT NULL
+            GROUP BY ci.event_id
+        ) c ON c.event_id = e.event_id
+    </sql>
+
+    <select id="selectSummary" resultType="java.util.LinkedHashMap">
+        SELECT
+            COUNT(*) AS eventCount,
+            COUNT(CASE WHEN e.level IN ('Ⅰ级', 'Ⅱ级', 'Ⅲ级') THEN 1 END) AS majorCount,
+            COUNT(o.outcome_id) AS outcomeSampleCount,
+            COUNT(CASE WHEN e.reported_at IS NOT NULL AND e.occurred_at IS NOT NULL THEN 1 END) AS reportSampleCount,
+            AVG(CASE WHEN e.reported_at IS NOT NULL AND e.occurred_at IS NOT NULL
+                THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, e.reported_at) END) AS avgReportMinutes,
+            COUNT(o.arrived_at) AS arriveSampleCount,
+            AVG(CASE WHEN o.arrived_at IS NOT NULL
+                THEN TIMESTAMPDIFF(MINUTE, COALESCE(e.reported_at, e.occurred_at), o.arrived_at) END) AS avgArriveMinutes,
+            COUNT(CASE WHEN o.recovered_at IS NOT NULL AND e.occurred_at IS NOT NULL THEN 1 END) AS disposeSampleCount,
+            AVG(CASE WHEN o.recovered_at IS NOT NULL
+                THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, o.recovered_at) END) AS avgDisposeMinutes,
+            COUNT(o.direct_loss) AS lossSampleCount,
+            COALESCE(SUM(o.direct_loss), 0) AS directLoss,
+            COALESCE(SUM(o.indirect_loss), 0) AS indirectLoss,
+            COUNT(c.cost) AS costSampleCount,
+            COALESCE(SUM(c.cost), 0) AS disposalCost,
+            COALESCE(SUM(o.death_count), 0) + COALESCE(SUM(o.injury_count), 0) AS casualtyCount
+        <include refid="eventFrom"/>
+        WHERE <include refid="eventFilter"/>
+    </select>
+
+    <select id="selectTrend" resultType="java.util.LinkedHashMap">
+        SELECT
+            <include refid="periodExpr"/> AS period,
+            COUNT(*) AS eventCount,
+            COUNT(CASE WHEN e.level IN ('Ⅰ级', 'Ⅱ级', 'Ⅲ级') THEN 1 END) AS majorCount,
+            AVG(CASE WHEN e.reported_at IS NOT NULL AND e.occurred_at IS NOT NULL
+                THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, e.reported_at) END) AS avgReportMinutes,
+            AVG(CASE WHEN o.recovered_at IS NOT NULL AND e.occurred_at IS NOT NULL
+                THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, o.recovered_at) END) AS avgDisposeMinutes
+        <include refid="eventFromSimple"/>
+        WHERE <include refid="eventFilter"/>
+        GROUP BY period
+        ORDER BY MIN(e.occurred_at)
+    </select>
+
+    <select id="selectGroups" resultType="java.util.LinkedHashMap">
+        SELECT
+        <choose>
+            <when test="q.groupBy == 'TIME'"><include refid="periodExpr"/> AS groupName, NULL AS subGroup</when>
+            <when test="q.groupBy == 'REGION'">COALESCE(NULLIF(TRIM(e.region), ''), '') AS groupName, NULL AS subGroup</when>
+            <when test="q.groupBy == 'LEVEL'">COALESCE(NULLIF(TRIM(e.level), ''), '未定级') AS groupName, NULL AS subGroup</when>
+            <when test="q.groupBy == 'TIME_TYPE'"><include refid="periodExpr"/> AS groupName, e.category AS subGroup</when>
+            <when test="q.groupBy == 'REGION_LEVEL'">COALESCE(NULLIF(TRIM(e.region), ''), '') AS groupName,
+                COALESCE(NULLIF(TRIM(e.level), ''), '未定级') AS subGroup</when>
+            <when test="q.groupBy == 'TYPE_LOSS'">e.category AS groupName,
+                CASE
+                    WHEN COALESCE(o.direct_loss, 0) &gt;= 50 THEN '重大'
+                    WHEN COALESCE(o.direct_loss, 0) &gt;= 20 THEN '较大'
+                    WHEN COALESCE(o.direct_loss, 0) &gt;= 5 THEN '一般'
+                    WHEN COALESCE(o.direct_loss, 0) &gt; 0 THEN '轻微'
+                    ELSE '无损失'
+                END AS subGroup</when>
+            <otherwise>e.category AS groupName, NULL AS subGroup</otherwise>
+        </choose>,
+            COUNT(*) AS eventCount,
+            COUNT(CASE WHEN e.level IN ('Ⅰ级', 'Ⅱ级', 'Ⅲ级') THEN 1 END) AS majorCount,
+            COALESCE(SUM(o.direct_loss), 0) AS directLoss,
+            COALESCE(SUM(c.cost), 0) AS disposalCost,
+            AVG(CASE WHEN e.reported_at IS NOT NULL AND e.occurred_at IS NOT NULL
+                THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, e.reported_at) END) AS avgReportMinutes,
+            AVG(CASE WHEN o.recovered_at IS NOT NULL AND e.occurred_at IS NOT NULL
+                THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, o.recovered_at) END) AS avgDisposeMinutes,
+            COALESCE(SUM(o.death_count), 0) + COALESCE(SUM(o.injury_count), 0) AS casualtyCount
+        <include refid="eventFrom"/>
+        WHERE <include refid="eventFilter"/>
+        GROUP BY groupName, subGroup
+        ORDER BY
+        <choose>
+            <when test="q.groupBy == 'TIME'">MIN(e.occurred_at) ASC</when>
+            <when test="q.groupBy == 'TIME_TYPE'">MIN(e.occurred_at) ASC, eventCount DESC</when>
+            <otherwise>eventCount DESC, groupName ASC</otherwise>
+        </choose>
+    </select>
+
+    <select id="selectRegionAggregates" resultType="java.util.LinkedHashMap">
+        SELECT
+            COALESCE(NULLIF(TRIM(e.region), ''), '') AS regionName,
+            COUNT(*) AS eventCount,
+            COUNT(CASE WHEN e.level IN ('Ⅰ级', 'Ⅱ级', 'Ⅲ级') THEN 1 END) AS majorCount,
+            COALESCE(SUM(o.direct_loss), 0) AS directLoss
+        <include refid="eventFromSimple"/>
+        WHERE <include refid="eventFilter"/>
+        GROUP BY regionName
+    </select>
+
+    <select id="selectRegionCategoryCounts" resultType="java.util.LinkedHashMap">
+        SELECT
+            COALESCE(NULLIF(TRIM(e.region), ''), '') AS regionName,
+            e.category AS category,
+            COUNT(*) AS categoryCount
+        <include refid="eventFromSimple"/>
+        WHERE <include refid="eventFilter"/>
+        GROUP BY regionName, e.category
+    </select>
+
+    <select id="selectEventPage" resultType="com.jtzn.emergency.event.pojo.response.EventStatRowVO">
+        SELECT
+            e.event_id AS eventId,
+            e.event_no AS eventNo,
+            e.org_id AS orgId,
+            org.org_name AS orgName,
+            e.title,
+            e.category,
+            e.level,
+            e.region,
+            e.road,
+            e.status,
+            e.occurred_at AS occurredAt,
+            COALESCE(e.reported_at, o.reported_at) AS reportedAt,
+            o.arrived_at AS arrivedAt,
+            o.recovered_at AS recoveredAt,
+            e.closed_at AS closedAt,
+            o.direct_loss AS directLoss,
+            e.is_history AS isHistory,
+            e.outcome_status AS outcomeStatus
+        <include refid="eventFromSimple"/>
+        LEFT JOIN sys_org org ON org.org_id = e.org_id AND org.deleted = 0
+        WHERE <include refid="eventFilter"/>
+        ORDER BY e.occurred_at DESC, e.event_id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="countEvents" resultType="long">
+        SELECT COUNT(*)
+        <include refid="eventFromSimple"/>
+        WHERE <include refid="eventFilter"/>
+    </select>
+
+    <select id="countEffectTasks" resultType="long">
+        SELECT COUNT(DISTINCT t.task_id)
+        FROM emg_plan_event e
+        INNER JOIN emg_eval_task t ON t.event_id = e.event_id AND t.deleted = 0
+            AND t.eval_type = 'EFFECT' AND t.status IN ('CONFIRMED', 'REPORTED', 'ARCHIVED')
+        WHERE <include refid="eventFilter"/>
+    </select>
+</mapper>

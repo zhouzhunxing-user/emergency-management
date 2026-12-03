@@ -32,7 +32,7 @@ public enum ExternalCapability {
     SMS_EMAIL("短信、邮件发送", "业务中台", "调用", "各类提醒", Kind.OUTBOUND, MockBehavior.SIMULATED, null, false),
     E_SIGN("电子签章服务", "业务中台", "调用", "交接签字、报告确认", Kind.OUTBOUND, MockBehavior.SIMULATED, null, false),
     SSO("统一身份认证", "业务中台", "调用", "登录", Kind.SELF, MockBehavior.NONE, null, false),
-    EVENT_PUSH("事件推送", "数据中台", "外部推送", "方案生成、评估、统计", Kind.INBOUND, MockBehavior.NONE, ImportFormat.EXCEL, false),
+    EVENT_PUSH("事件推送", "数据中台", "外部推送", "方案生成、评估、统计", Kind.INBOUND, MockBehavior.NONE, ImportFormat.EXCEL, true),
     WEATHER("气象监测与预警", "数据中台", "外部推送", "天气预警记录", Kind.NONE, MockBehavior.NONE, null, false),
     POWER_ALARM("供配电告警", "物联中台", "外部推送", "电力记录", Kind.NONE, MockBehavior.NONE, null, false),
     TRAFFIC_ACCIDENT("公安交通事故与调查报告", "数据中台", "拉取", "处置效果评估、损失评估", Kind.NONE, MockBehavior.NONE, null, false),

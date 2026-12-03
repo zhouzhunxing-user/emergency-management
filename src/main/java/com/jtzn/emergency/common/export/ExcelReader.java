@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /**
@@ -32,6 +33,22 @@ public final class ExcelReader {
      * @return 数据列表
      */
     public static <T> List<T> read(InputStream inputStream, Function<Map<String, String>, T> rowMapper) {
+        if (rowMapper == null) {
+            throw new ServiceException("导入文件不能为空");
+        }
+        return readIndexed(inputStream, (rowNumber, values) -> rowMapper.apply(values));
+    }
+
+    /**
+     * 读取工作簿第一个工作表，并把 Excel 行号传给转换函数。
+     *
+     * @param inputStream 文件流
+     * @param rowMapper   行转换，第一个参数为 Excel 行号（从 1 开始）；返回 null 表示跳过该行
+     * @param <T>         行类型
+     * @return 数据列表
+     */
+    public static <T> List<T> readIndexed(InputStream inputStream,
+                                          BiFunction<Integer, Map<String, String>, T> rowMapper) {
         if (inputStream == null || rowMapper == null) {
             throw new ServiceException("导入文件不能为空");
         }
@@ -43,10 +60,7 @@ public final class ExcelReader {
             if (headerRow == null) {
                 throw new ServiceException("导入文件缺少表头");
             }
-            List<String> headers = new ArrayList<>();
-            for (int index = 0; index < headerRow.getLastCellNum(); index++) {
-                headers.add(formatter.formatCellValue(headerRow.getCell(index)).trim());
-            }
+            List<String> headers = headers(headerRow, formatter);
             List<T> rows = new ArrayList<>();
             for (int index = headerIndex + 1; index <= sheet.getLastRowNum(); index++) {
                 Row row = sheet.getRow(index);
@@ -65,7 +79,7 @@ public final class ExcelReader {
                 if (blank) {
                     continue;
                 }
-                T mapped = rowMapper.apply(values);
+                T mapped = rowMapper.apply(index + 1, values);
                 if (mapped != null) {
                     rows.add(mapped);
                 }
@@ -77,5 +91,38 @@ public final class ExcelReader {
             }
             throw new ServiceException("Excel 解析失败，请检查文件格式");
         }
+    }
+
+    /**
+     * 读取首行表头，用于校验导入模板。
+     *
+     * @param inputStream 文件流
+     * @return 表头名称
+     */
+    public static List<String> readHeader(InputStream inputStream) {
+        if (inputStream == null) {
+            throw new ServiceException("导入文件不能为空");
+        }
+        try (Workbook workbook = WorkbookFactory.create(inputStream)) {
+            Sheet sheet = workbook.getSheetAt(0);
+            Row headerRow = sheet.getRow(sheet.getFirstRowNum());
+            if (headerRow == null) {
+                throw new ServiceException("导入文件缺少表头");
+            }
+            return headers(headerRow, new DataFormatter());
+        } catch (IOException | RuntimeException ex) {
+            if (ex instanceof ServiceException serviceException) {
+                throw serviceException;
+            }
+            throw new ServiceException("Excel 解析失败，请检查文件格式");
+        }
+    }
+
+    private static List<String> headers(Row headerRow, DataFormatter formatter) {
+        List<String> headers = new ArrayList<>();
+        for (int index = 0; index < headerRow.getLastCellNum(); index++) {
+            headers.add(formatter.formatCellValue(headerRow.getCell(index)).trim());
+        }
+        return headers;
     }
 }

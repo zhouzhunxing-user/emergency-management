@@ -20,7 +20,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
@@ -65,7 +64,7 @@ public class IntegrationStatusController {
      * 手工导入外部数据。
      *
      * @param capability 能力编码
-     * @param file       CSV 文件
+     * @param file       按模板填写的文件
      * @return 导入结果
      */
     @PostMapping("/import/{capability}")
@@ -79,16 +78,16 @@ public class IntegrationStatusController {
      * 下载手工导入模板。
      *
      * @param capability 能力编码
-     * @return CSV 模板
+     * @return 模板文件
      */
     @GetMapping("/import/{capability}/template")
     @PreAuthorize("hasAuthority('emg:config:integration:import')")
     public ResponseEntity<byte[]> template(@PathVariable String capability) {
-        String content = importService.template(capability);
+        IntegrationImportService.TemplateFile template = importService.template(capability);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION,
-                        "attachment; filename=\"" + capability.toUpperCase() + "-template.csv\"")
-                .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
-                .body(content.getBytes(StandardCharsets.UTF_8));
+                        "attachment; filename=\"" + template.fileName() + "\"")
+                .contentType(MediaType.parseMediaType(template.contentType()))
+                .body(template.content());
     }
 }

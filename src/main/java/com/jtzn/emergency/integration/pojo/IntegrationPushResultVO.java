@@ -2,6 +2,8 @@ package com.jtzn.emergency.integration.pojo;
 
 import lombok.Data;
 
+import java.util.List;
+
 /**
  * 外部推送处理结果。
  */
@@ -22,4 +24,7 @@ public class IntegrationPushResultVO {
 
     /** 结果说明 */
     private String message;
+
+    /** 失败明细，仅手工导入返回 */
+    private List<ImportFailureVO> failures;
 }
