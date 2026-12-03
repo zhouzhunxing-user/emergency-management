@@ -6,7 +6,7 @@
 
 ## 一、项目概览
 
-应急管理后端服务，Spring Boot 3.3.5 / JDK 17 的单模块工程。当前实现应急值守模块的信息记录，其余四个模块预留包结构。同级目录 `emergency-management-web` 为 Vue 3 + TypeScript 前端项目。系统认证、组织范围、角色菜单与按钮权限以 `docs/菜单与权限设计基线.md` 为准。
+应急管理后端服务，Spring Boot 3.3.5 / JDK 17 的单模块工程。当前已实现应急值守、应急资源、应急预案、应急评估与应急数据综合可视化展示五个模块，以及统一的事件中心与外部能力接入层。同级目录 `emergency-management-web` 为 Vue 3 + TypeScript 前端项目。系统认证、组织范围、角色菜单与按钮权限以 `docs/菜单与权限设计基线.md` 为准。
 
 | 组件 | 版本 |
 |------|------|
@@ -30,28 +30,34 @@
 
 ```
 com.jtzn.emergency
-├── common/           # 共享数据契约
+├── common/           # 共享契约与公共能力
 │   ├── ApiResult.java       统一响应 status/msg/data/time
 │   ├── constant/            Constants、HttpStatus
 │   ├── entity/              BaseEntity
 │   ├── page/                PageResult
-│   └── enums/               跨模块枚举（首期仅 package-info）
+│   ├── scope/               BizScope：机构范围与含下级只读校验
+│   ├── file/                FileStorageService：文件落盘与读取
+│   ├── attachment/          统一附件表、服务与 /emgAttachment 接口
+│   ├── export/              ExcelWriter、ExcelReader、WordWriter
+│   └── enums/               跨模块枚举
 ├── config/           # Spring 配置：MyBatisPlusConfig、AutoFillMetaObjectHandler、SecurityConfig、WebMvcConfig
 ├── exception/        # ServiceException、GlobalExceptionHandler
 ├── security/         # JWT、认证过滤器、当前登录主体、权限工具
 ├── system/           # 用户、机构、角色、菜单、字典与认证服务
 ├── dashboard/        # 值守工作台汇总
 ├── utils/            # 无状态工具：PageUtils、EntityUtils
-├── duty/             # 应急值守 - 信息记录（已实现）
-├── resource/         # 应急资源（仅 package-info）
-├── plan/             # 应急预案（仅 package-info）
-├── evaluation/       # 应急评估（仅 package-info）
-└── visualization/    # 应急数据综合可视化展示（仅 package-info）
+├── duty/             # 应急值守
+├── resource/         # 应急资源
+├── plan/             # 应急预案与事件登记
+├── event/            # 事件中心：处置结果、统一查询、统计服务、历史事件导入
+├── integration/      # 外部能力接入层：状态、同步日志、手工导入
+├── evaluation/       # 应急评估
+└── visualization/    # 数据可视化：统计、分析、区域坐标、报告与报表
 ```
 
-**common 与 utils 的边界**：common 放"数据契约"（类型定义），utils 放"无状态工具"（静态方法）。定义一个类型放 common，提供一个算法/转换放 utils。
+**common 与 utils 的边界**：common 放"数据契约与公共能力"（类型定义、附件、导出、机构范围），utils 放"无状态工具"（静态方法）。定义一个类型放 common，提供一个算法/转换放 utils。
 
-**关键文件**：`EmergencyManagementApplication.java`（启动类，扫描 `duty.mapper` 与 `system.mapper`）、`common/entity/BaseEntity.java`（5 个公共审计字段）、`utils/EntityUtils.java`（编辑时 null-safe 复制）、`config/AutoFillMetaObjectHandler.java`（登录用户与审计时间自动填充）、`config/SecurityConfig.java`（JWT 安全过滤链）、`security/SecurityUtils.java`（当前用户、机构与数据范围）、`db/migration/V1__emergency_init.sql`（业务表）、`V2__sys_init.sql`（系统表与菜单种子）、`V3__duty_org_scope.sql`（记录机构与班次字段）、`V4__org_path.sql`（机构表拆分与物化路径）、`V6__duty_menus_only.sql`（业务菜单收敛到应急值守）、`V7__system_modules.sql`（部门、用户归属、角色备注和系统管理菜单）。
+**关键文件**：`EmergencyManagementApplication.java`（启动类，`@MapperScan` 覆盖各业务 mapper 包）、`common/entity/BaseEntity.java`（5 个公共审计字段）、`common/scope/BizScope.java`（机构范围与只读语义）、`common/attachment/AttachmentService.java`（统一附件）、`event/service/EventStatService.java`（统计唯一取数入口）、`visualization/service/ReportService.java`（报告生命周期）、`security/SecurityConfig.java`（JWT 安全过滤链）、`db/migration/`（Flyway 迁移，已执行脚本禁止修改）。
 
 ---
 
@@ -191,7 +197,7 @@ CREATE TABLE `emg_xx` (
 3. 值守闭环：记录 → 汇总 → 交接 → 指派 → 处理。
 4. 记录 owner 是当班值班员（`owner_id` 为归属当班值班员 ID），不是系统账号。首期只做字段设计和基本非空校验，完整班次判定属后续迭代。
 5. 来源统一五类：系统、语音、客服、巡查、手工（`source` 字段目前为 String，后续可抽枚举放 `common/enums`）。
-6. 首期按设计基线建设系统认证、组织范围、动态菜单和按钮权限。当前启用工作台、应急值守「值班安排」「考勤管理」、业务配置和系统管理；考勤原始数据由外部接口推送，本系统不手工修改；其余业务模块目录仍是“建设中”骨架。
+6. 五个模块与事件中心、接入层均已实现。事件主线为：值守登记或外部推送产生事件 → 确认级别、匹配预案 → 资源保障 → 登记处置结果 → 过程再现 → 评估核定 → 报告确认归档 → 统计分析与改进转办。外部能力未接入时统一走接入层，日志如实标注模拟，不伪造外部回执。
 
 ---
 
