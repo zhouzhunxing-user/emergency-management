@@ -149,7 +149,22 @@ public class EventOutcomeService {
         if (request.getClosedAt() == null) {
             throw new ServiceException("请填写处置结束时间");
         }
-        LocalDateTime base = firstNonNull(request.getReportedAt(), event.getReportedAt(), event.getOccurredAt());
+        LocalDateTime occurredAt = event.getOccurredAt();
+        if (occurredAt != null) {
+            if (request.getReportedAt() != null && request.getReportedAt().isBefore(occurredAt)) {
+                throw new ServiceException("上报时间不能早于事件发生时间");
+            }
+            if (request.getArrivedAt() != null && request.getArrivedAt().isBefore(occurredAt)) {
+                throw new ServiceException("救援力量到场时间不能早于事件发生时间");
+            }
+            if (request.getRecoveredAt() != null && request.getRecoveredAt().isBefore(occurredAt)) {
+                throw new ServiceException("恢复通行时间不能早于事件发生时间");
+            }
+            if (request.getClosedAt().isBefore(occurredAt)) {
+                throw new ServiceException("处置结束时间不能早于事件发生时间");
+            }
+        }
+        LocalDateTime base = firstNonNull(request.getReportedAt(), event.getReportedAt(), occurredAt);
         if (base != null) {
             if (request.getArrivedAt() != null && request.getArrivedAt().isBefore(base)) {
                 throw new ServiceException("救援力量到场时间不能早于上报时间");
@@ -162,10 +177,12 @@ public class EventOutcomeService {
                 && request.getRecoveredAt().isBefore(request.getArrivedAt())) {
             throw new ServiceException("恢复通行时间不能早于到场时间");
         }
-        LocalDateTime endFloor = request.getRecoveredAt() != null ? request.getRecoveredAt() : base;
+        LocalDateTime endFloor = request.getRecoveredAt() != null ? request.getRecoveredAt()
+                : request.getArrivedAt() != null ? request.getArrivedAt() : base;
         if (endFloor != null && request.getClosedAt().isBefore(endFloor)) {
             throw new ServiceException(request.getRecoveredAt() != null
-                    ? "处置结束时间不能早于恢复通行时间" : "处置结束时间不能早于上报时间");
+                    ? "处置结束时间不能早于恢复通行时间"
+                    : request.getArrivedAt() != null ? "处置结束时间不能早于到场时间" : "处置结束时间不能早于上报时间");
         }
         requireNonNegative(request.getDeathCount(), "死亡人数");
         requireNonNegative(request.getInjuryCount(), "受伤人数");
