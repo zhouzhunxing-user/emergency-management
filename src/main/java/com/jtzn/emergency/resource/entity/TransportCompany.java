@@ -24,6 +24,10 @@ public class TransportCompany extends BaseEntity {
     private Long orgId;
     private String companyName;
     private String creditCode;
+    /** 企业类型：客货运输、固定班线旅游客车 */
+    private String companyType;
+    /** 固定班线 */
+    private String routes;
     private String contact;
     private String phone;
     private String address;

@@ -23,6 +23,8 @@ public class ResourceCategory extends BaseEntity {
     private String categoryName;
     private String description;
     private String unitHint;
+    /** 是否技术保障分类：1是，0否 */
+    private Integer techSupport;
     private Integer sortOrder;
     private Integer status;
 }

@@ -28,6 +28,10 @@ public class RescueStaff extends BaseEntity {
     private String phone;
     private String post;
     private String staffStatus;
+    /** 离岗截止日期，当天及之前不可派出 */
+    private java.time.LocalDate leaveEndDate;
+    /** 任务占用：1是，0否 */
+    private Integer taskBusy;
     private String dataSource;
     private String auditStatus;
 }

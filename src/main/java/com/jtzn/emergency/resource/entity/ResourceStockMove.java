@@ -29,6 +29,8 @@ public class ResourceStockMove extends BaseEntity {
     private BigDecimal quantity;
     private String batchNo;
     private Long warehouseId;
+    /** 关联事件ID，用于按事件汇总处置成本 */
+    private Long eventId;
     private String supplier;
     private String operator;
     private Long applicantId;

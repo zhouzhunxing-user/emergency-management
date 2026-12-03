@@ -33,8 +33,9 @@ public class ResourceMaterial extends BaseEntity {
     private String ownerName;
     private String ownerPhone;
     private String batchNo;
+    /** 参考单价（元），用于处置成本估算 */
+    private BigDecimal refPrice;
     private String dataSource;
     private Integer returnable;
-    private BigDecimal monthUse;
     private Integer status;
 }

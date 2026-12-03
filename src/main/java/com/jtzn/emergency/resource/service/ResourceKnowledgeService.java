@@ -2,6 +2,8 @@ package com.jtzn.emergency.resource.service;
 
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.common.attachment.AttachmentBizType;
+import com.jtzn.emergency.common.attachment.service.AttachmentService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.integration.pojo.PortResult;
 import com.jtzn.emergency.integration.port.CrossProvinceSharePort;
@@ -42,6 +44,7 @@ public class ResourceKnowledgeService {
     private final ResourceShareRuleMapper shareRuleMapper;
     private final ResourceShareRecordMapper shareRecordMapper;
     private final ResourceMaterialService materialService;
+    private final AttachmentService attachmentService;
     private final ResourceSupport support;
     private final CrossProvinceSharePort crossProvinceSharePort;
 
@@ -66,6 +69,7 @@ public class ResourceKnowledgeService {
         result.put("versions", versionMapper.selectList(new LambdaQueryWrapper<KnowledgeVersion>()
                 .eq(KnowledgeVersion::getDocId, docId)
                 .orderByDesc(KnowledgeVersion::getVersionId)));
+        result.put("attachments", attachmentService.list(AttachmentBizType.KNOWLEDGE.name(), docId));
         return result;
     }
 
@@ -118,6 +122,9 @@ public class ResourceKnowledgeService {
         KnowledgeDoc doc = requireDoc(docId);
         if (!"PENDING".equals(doc.getDocStatus())) {
             throw new ServiceException("该文献不在待审核状态");
+        }
+        if (doc.getCreateBy() != null && Objects.equals(doc.getCreateBy(), support.userId())) {
+            throw new ServiceException("不能审核本人提交的文献，请由其他审核人处理");
         }
         doc.setReviewer(support.userName());
         doc.setReviewNote(remark);

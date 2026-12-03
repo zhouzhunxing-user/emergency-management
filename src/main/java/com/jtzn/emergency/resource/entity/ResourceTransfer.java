@@ -29,6 +29,8 @@ public class ResourceTransfer extends BaseEntity {
     private String transferNo;
     private Long materialId;
     private Long toMaterialId;
+    /** 关联事件ID，用于按事件汇总处置成本 */
+    private Long eventId;
     private BigDecimal quantity;
     private String fromLocation;
     private String toLocation;

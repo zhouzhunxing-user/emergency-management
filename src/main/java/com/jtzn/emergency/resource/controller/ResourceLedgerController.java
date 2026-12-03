@@ -1,6 +1,7 @@
 package com.jtzn.emergency.resource.controller;
 
 import com.jtzn.emergency.common.ApiResult;
+import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.resource.entity.EmergencyExpert;
 import com.jtzn.emergency.resource.entity.EmergencyOrg;
 import com.jtzn.emergency.resource.entity.EmergencyOrgLink;
@@ -252,10 +253,12 @@ public class ResourceLedgerController {
 
     @GetMapping("/experts")
     @PreAuthorize("hasAuthority('resource:ledger:view')")
-    public ApiResult<List<EmergencyExpert>> experts(@RequestParam(required = false) String keyword,
-                                                    @RequestParam(required = false) String field,
-                                                    @RequestParam(required = false) String auditStatus) {
-        return ApiResult.ok(ledgerService.listExperts(keyword, field, auditStatus));
+    public ApiResult<PageResult<EmergencyExpert>> experts(@RequestParam(required = false) String keyword,
+                                                          @RequestParam(required = false) String field,
+                                                          @RequestParam(required = false) String auditStatus,
+                                                          @RequestParam(required = false) Integer page,
+                                                          @RequestParam(required = false) Integer pageSize) {
+        return ApiResult.ok(ledgerService.pageExperts(keyword, field, auditStatus, page, pageSize));
     }
 
     @PostMapping("/experts")
@@ -378,6 +381,12 @@ public class ResourceLedgerController {
     public ApiResult<Void> deleteDriver(@PathVariable Long id) {
         ledgerService.deleteDriver(id);
         return ApiResult.ok();
+    }
+
+    @GetMapping("/drivers/export")
+    @PreAuthorize("hasAuthority('resource:transport:export')")
+    public ResponseEntity<byte[]> exportDrivers() {
+        return csv("transport-drivers.csv", ledgerService.exportDriversCsv());
     }
 
     // ------------------------------------------------------------------ 审核

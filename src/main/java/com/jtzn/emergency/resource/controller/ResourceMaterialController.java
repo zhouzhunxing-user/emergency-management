@@ -7,6 +7,7 @@ import com.jtzn.emergency.resource.entity.ResourceStockCheck;
 import com.jtzn.emergency.resource.entity.ResourceStockMove;
 import com.jtzn.emergency.resource.entity.ResourceTransfer;
 import com.jtzn.emergency.resource.entity.ResourceWarehouse;
+import com.jtzn.emergency.resource.service.ResourceEventStockService;
 import com.jtzn.emergency.resource.service.ResourceMaterialService;
 import jakarta.annotation.Resource;
 import org.springframework.http.HttpHeaders;
@@ -37,6 +38,9 @@ public class ResourceMaterialController {
 
     @Resource
     private ResourceMaterialService materialService;
+
+    @Resource
+    private ResourceEventStockService eventStockService;
 
     public record AuditRequest(boolean approved, String remark) {
     }
@@ -152,6 +156,17 @@ public class ResourceMaterialController {
         return ApiResult.ok(materialService.importMaterials(file));
     }
 
+    /**
+     * 可关联的本机构未闭环事件。
+     *
+     * @return 事件选项
+     */
+    @GetMapping("/events")
+    @PreAuthorize("hasAuthority('resource:material:list')")
+    public ApiResult<List<Map<String, Object>>> events() {
+        return ApiResult.ok(materialService.listOpenEvents());
+    }
+
     // ------------------------------------------------------------------ 出入库
 
     @GetMapping("/moves")
@@ -166,6 +181,18 @@ public class ResourceMaterialController {
     @PreAuthorize("hasAnyAuthority('resource:stock:in', 'resource:stock:out')")
     public ApiResult<Long> addMove(@RequestBody ResourceStockMove request) {
         return ApiResult.ok(materialService.createMove(request));
+    }
+
+    /**
+     * 按处置方案的物资需求生成出库申请，自动关联事件。
+     *
+     * @param eventId 事件ID
+     * @return 生成结果
+     */
+    @PostMapping("/moves/from-event/{eventId}")
+    @PreAuthorize("hasAuthority('resource:stock:out')")
+    public ApiResult<Map<String, Object>> createMovesFromEvent(@PathVariable Long eventId) {
+        return ApiResult.ok(eventStockService.createFromEvent(eventId));
     }
 
     @PostMapping("/moves/{id}/audit")

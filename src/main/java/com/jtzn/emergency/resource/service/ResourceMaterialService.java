@@ -8,6 +8,8 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
 import com.jtzn.emergency.duty.support.DutyNoticeMessage;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.plan.entity.PlanEvent;
+import com.jtzn.emergency.plan.mapper.PlanEventMapper;
 import com.jtzn.emergency.resource.entity.ResourceCategory;
 import com.jtzn.emergency.resource.entity.ResourceMaterial;
 import com.jtzn.emergency.resource.entity.ResourceStockCheck;
@@ -51,6 +53,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -76,6 +79,7 @@ public class ResourceMaterialService {
     private final ResourceTransferLogMapper transferLogMapper;
     private final ResourceStockCheckMapper checkMapper;
     private final ResourceStockCheckItemMapper checkItemMapper;
+    private final PlanEventMapper planEventMapper;
     private final ResourceSupport support;
     private final DutyNoticeService noticeService;
     private final TemplateService templateService;
@@ -317,6 +321,7 @@ public class ResourceMaterialService {
             row.put("ownerName", item.getOwnerName());
             row.put("ownerPhone", item.getOwnerPhone());
             row.put("batchNo", item.getBatchNo());
+            row.put("refPrice", item.getRefPrice());
             row.put("dataSource", item.getDataSource());
             row.put("returnable", item.getReturnable());
             row.put("monthUse", monthUsage.getOrDefault(item.getMaterialId(), ZERO));
@@ -348,6 +353,9 @@ public class ResourceMaterialService {
         }
         if (request.getWarnThreshold() == null || request.getWarnThreshold().compareTo(ZERO) < 0) {
             throw new ServiceException("预警阈值不能小于0");
+        }
+        if (request.getRefPrice() != null && request.getRefPrice().compareTo(ZERO) < 0) {
+            throw new ServiceException("参考单价不能小于0");
         }
         if (!StringUtils.hasText(request.getUnit())) {
             throw new ServiceException("计量单位不能为空");
@@ -405,16 +413,37 @@ public class ResourceMaterialService {
         StringWriter output = new StringWriter();
         try (var csv = CsvUtil.getWriter(output)) {
             csv.writeLine("所属单位", "物资名称", "分类", "规格型号", "单位", "库存", "预警阈值", "仓库", "货位",
-                    "负责人", "联系方式", "数据来源", "状态");
+                    "负责人", "联系方式", "参考单价", "数据来源", "状态");
             for (Map<String, Object> row : rows) {
                 csv.writeLine(safe(row.get("orgName")), safe(row.get("materialName")), safe(row.get("categoryName")),
                         safe(row.get("spec")), safe(row.get("unit")), String.valueOf(row.get("quantity")),
                         String.valueOf(row.get("warnThreshold")), safe(row.get("warehouseName")), safe(row.get("location")),
-                        safe(row.get("ownerName")), safe(row.get("ownerPhone")), safe(row.get("dataSource")),
-                        Boolean.TRUE.equals(row.get("warn")) ? "预警" : "正常");
+                        safe(row.get("ownerName")), safe(row.get("ownerPhone")), safe(row.get("refPrice")),
+                        safe(row.get("dataSource")), Boolean.TRUE.equals(row.get("warn")) ? "预警" : "正常");
             }
         }
         return "\uFEFF" + output;
+    }
+
+    /**
+     * 可关联的事件：本机构未闭环事件。
+     *
+     * @return 事件选项
+     */
+    public List<Map<String, Object>> listOpenEvents() {
+        return planEventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
+                        .eq(PlanEvent::getOrgId, support.currentOrgId())
+                        .ne(PlanEvent::getStatus, "CLOSED")
+                        .orderByDesc(PlanEvent::getOccurredAt)
+                        .last("LIMIT 200")).stream()
+                .map(event -> {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("eventId", event.getEventId());
+                    row.put("eventNo", event.getEventNo());
+                    row.put("title", event.getTitle());
+                    row.put("occurredAt", event.getOccurredAt());
+                    return row;
+                }).toList();
     }
 
     // ------------------------------------------------------------------ 出入库
@@ -432,6 +461,7 @@ public class ResourceMaterialService {
         Map<Long, String> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
                         .in(ResourceWarehouse::getOrgId, orgIds)).stream()
                 .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, ResourceWarehouse::getWarehouseName, (a, b) -> a));
+        Map<Long, PlanEvent> events = eventMap(list.stream().map(ResourceStockMove::getEventId).toList());
         String key = keyword == null ? "" : keyword.strip();
         return list.stream().filter(item -> {
             ResourceMaterial material = materials.get(item.getMaterialId());
@@ -450,6 +480,9 @@ public class ResourceMaterialService {
             row.put("quantity", item.getQuantity());
             row.put("batchNo", item.getBatchNo());
             row.put("warehouseName", warehouses.getOrDefault(item.getWarehouseId(), "—"));
+            row.put("eventId", item.getEventId());
+            row.put("eventNo", eventNo(events.get(item.getEventId())));
+            row.put("eventTitle", eventTitle(events.get(item.getEventId())));
             row.put("supplier", item.getSupplier());
             row.put("operator", item.getOperator());
             row.put("moveTime", item.getMoveTime());
@@ -468,6 +501,7 @@ public class ResourceMaterialService {
             throw new ServiceException("出入库类型不正确");
         }
         ResourceMaterial material = requireMaterial(request.getMaterialId());
+        requireOpenEvent(request.getEventId());
         if (request.getQuantity() == null || request.getQuantity().compareTo(ZERO) <= 0) {
             throw new ServiceException("数量必须大于0");
         }
@@ -533,6 +567,7 @@ public class ResourceMaterialService {
         Map<Long, ResourceMaterial> materials = materialMapper.selectList(new LambdaQueryWrapper<ResourceMaterial>()
                         .in(ResourceMaterial::getOrgId, orgIds)).stream()
                 .collect(Collectors.toMap(ResourceMaterial::getMaterialId, item -> item, (a, b) -> a));
+        Map<Long, PlanEvent> events = eventMap(list.stream().map(ResourceTransfer::getEventId).toList());
         String key = keyword == null ? "" : keyword.strip();
         return list.stream().filter(item -> {
             ResourceMaterial material = materials.get(item.getMaterialId());
@@ -548,6 +583,9 @@ public class ResourceMaterialService {
             row.put("fromOrgName", support.orgName(item.getFromOrgId() == null ? item.getOrgId() : item.getFromOrgId()));
             row.put("toOrgName", support.orgName(item.getToOrgId() == null ? item.getOrgId() : item.getToOrgId()));
             row.put("toMaterialId", item.getToMaterialId());
+            row.put("eventId", item.getEventId());
+            row.put("eventNo", eventNo(events.get(item.getEventId())));
+            row.put("eventTitle", eventTitle(events.get(item.getEventId())));
             row.put("transferNo", item.getTransferNo());
             row.put("materialId", item.getMaterialId());
             row.put("materialName", material == null ? "—" : material.getMaterialName());
@@ -595,6 +633,7 @@ public class ResourceMaterialService {
     public Long createTransfer(ResourceTransfer request) {
         support.assertLocalWrite();
         ResourceMaterial material = requireMaterial(request.getMaterialId());
+        requireOpenEvent(request.getEventId());
         if (request.getQuantity() == null || request.getQuantity().compareTo(ZERO) <= 0) {
             throw new ServiceException("调拨数量必须大于0");
         }
@@ -769,7 +808,7 @@ public class ResourceMaterialService {
         target.setBatchNo(transfer.getTransferNo());
         target.setDataSource("TRANSFER");
         target.setReturnable(source.getReturnable());
-        target.setMonthUse(ZERO);
+        target.setRefPrice(source.getRefPrice());
         target.setStatus(1);
         materialMapper.insert(target);
         transfer.setToMaterialId(target.getMaterialId());
@@ -952,6 +991,9 @@ public class ResourceMaterialService {
         if (!"DIFF_PENDING".equals(check.getStatus())) {
             throw new ServiceException("该盘点单不需要审批");
         }
+        if (check.getCreateBy() != null && Objects.equals(check.getCreateBy(), support.userId())) {
+            throw new ServiceException("不能审批本人发起的盘点单，请由其他审批人处理");
+        }
         if (approved) {
             List<ResourceStockCheckItem> items = checkItemMapper.selectList(new LambdaQueryWrapper<ResourceStockCheckItem>()
                     .eq(ResourceStockCheckItem::getCheckId, checkId));
@@ -1122,12 +1164,13 @@ public class ResourceMaterialService {
         List<Map<String, Object>> rows = listTransfers(null, null);
         StringWriter output = new StringWriter();
         try (var csv = CsvUtil.getWriter(output)) {
-            csv.writeLine("调拨单", "物资", "数量", "单位", "调出机构", "调入机构", "调入位置", "优先级",
+            csv.writeLine("调拨单", "物资", "数量", "单位", "调出机构", "调入机构", "调入位置", "关联事件", "优先级",
                     "申请人", "状态", "计划送达", "出库时间", "签收时间", "归还时间", "异常说明");
             for (Map<String, Object> row : rows) {
                 csv.writeLine(safe(row.get("transferNo")), safe(row.get("materialName")),
                         String.valueOf(row.get("quantity")), safe(row.get("unit")),
                         safe(row.get("fromOrgName")), safe(row.get("toOrgName")), safe(row.get("toLocation")),
+                        safe(row.get("eventNo")),
                         priorityText(String.valueOf(row.get("priority"))), safe(row.get("applicant")),
                         transferStatusText(String.valueOf(row.get("status"))), safe(row.get("planTime")),
                         safe(row.get("outTime")), safe(row.get("signTime")), safe(row.get("returnTime")),
@@ -1230,7 +1273,12 @@ public class ResourceMaterialService {
         long warnCount = materials.stream().filter(row -> Boolean.TRUE.equals(row.get("warn"))).count();
         List<ResourceWarehouse> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
                 .in(ResourceWarehouse::getOrgId, orgIds));
-        long online = warehouses.stream().filter(item -> "ONLINE".equals(item.getIotStatus())).count();
+        long iotConnected = warehouses.stream().filter(item -> !"UNKNOWN".equals(iotStatus(item.getIotStatus()))).count();
+        Set<Long> techCategoryIds = categoryMapper.selectList(new LambdaQueryWrapper<ResourceCategory>()
+                        .eq(ResourceCategory::getTechSupport, 1)).stream()
+                .map(ResourceCategory::getCategoryId).collect(Collectors.toSet());
+        long techSupportCount = materials.stream()
+                .filter(row -> techCategoryIds.contains((Long) row.get("categoryId"))).count();
         long transferPending = transferMapper.selectCount(new LambdaQueryWrapper<ResourceTransfer>()
                 .in(ResourceTransfer::getOrgId, orgIds).eq(ResourceTransfer::getStatus, "PENDING"));
         long movePending = moveMapper.selectCount(new LambdaQueryWrapper<ResourceStockMove>()
@@ -1241,7 +1289,9 @@ public class ResourceMaterialService {
         kpi.put("materialCount", materials.size());
         kpi.put("warnCount", warnCount);
         kpi.put("warehouseTotal", warehouses.size());
-        kpi.put("warehouseOnline", online);
+        kpi.put("warehouseIotConnected", iotConnected);
+        kpi.put("warehouseIotTotal", warehouses.size());
+        kpi.put("techSupportCount", techSupportCount);
         Map<String, Object> todo = new LinkedHashMap<>();
         todo.put("transferPending", transferPending);
         todo.put("movePending", movePending);
@@ -1264,7 +1314,8 @@ public class ResourceMaterialService {
             row.put("warehouseName", item.getWarehouseName());
             row.put("orgName", support.orgName(item.getOrgId()));
             row.put("address", item.getAddress());
-            row.put("iotStatus", item.getIotStatus());
+            row.put("iotStatus", iotStatus(item.getIotStatus()));
+            row.put("iotStatusLabel", iotStatusLabel(item.getIotStatus()));
             row.put("lastSync", item.getLastSync());
             row.put("longitude", item.getLongitude());
             row.put("latitude", item.getLatitude());
@@ -1331,6 +1382,72 @@ public class ResourceMaterialService {
     }
 
     // ------------------------------------------------------------------ 内部
+    /**
+     * 资源单据只能关联本机构未闭环的事件。
+     *
+     * @param eventId 事件ID，可空
+     */
+    private void requireOpenEvent(Long eventId) {
+        if (eventId == null) {
+            return;
+        }
+        PlanEvent event = planEventMapper.selectById(eventId);
+        if (event == null || !support.currentOrgId().equals(event.getOrgId())) {
+            throw new ServiceException("关联事件不存在或不属于本机构");
+        }
+        if ("CLOSED".equals(event.getStatus())) {
+            throw new ServiceException("关联事件已闭环，不能再关联新的资源单据");
+        }
+    }
+
+    private Map<Long, PlanEvent> eventMap(List<Long> eventIds) {
+        Set<Long> ids = eventIds.stream().filter(Objects::nonNull).collect(Collectors.toSet());
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return planEventMapper.selectBatchIds(ids).stream()
+                .collect(Collectors.toMap(PlanEvent::getEventId, Function.identity(), (a, b) -> a));
+    }
+
+    private String eventNo(PlanEvent event) {
+        return event == null ? null : event.getEventNo();
+    }
+
+    private String eventTitle(PlanEvent event) {
+        return event == null ? null : event.getTitle();
+    }
+
+    /**
+     * 仓库物联状态归一：未接入统一为 UNKNOWN。
+     *
+     * @param status 原始状态
+     * @return 归一状态
+     */
+    private String iotStatus(String status) {
+        if (status == null || status.isBlank()) {
+            return "UNKNOWN";
+        }
+        return switch (status) {
+            case "ONLINE", "ALARM", "OFFLINE" -> status;
+            default -> "UNKNOWN";
+        };
+    }
+
+    /**
+     * 仓库物联状态中文名称。
+     *
+     * @param status 原始状态
+     * @return 中文名称
+     */
+    private String iotStatusLabel(String status) {
+        return switch (iotStatus(status)) {
+            case "ONLINE" -> "已接入";
+            case "ALARM" -> "告警";
+            case "OFFLINE" -> "离线";
+            default -> "未接入";
+        };
+    }
+
     private ResourceWarehouse requireWarehouse(Long id) {
         ResourceWarehouse entity = warehouseMapper.selectById(id);
         if (entity == null || !support.currentOrgId().equals(entity.getOrgId())) {
@@ -1442,7 +1559,6 @@ public class ResourceMaterialService {
             material.setOwnerName(cells.get(8).isEmpty() ? null : cells.get(8));
             material.setOwnerPhone(cells.get(9).isEmpty() ? null : cells.get(9));
             material.setReturnable(isYes(cells.get(10)) ? 1 : 0);
-            material.setMonthUse(ZERO);
             material.setDataSource("IMPORT");
             material.setStatus(1);
             materialMapper.insert(material);

@@ -26,6 +26,8 @@ public class TransportDriver extends BaseEntity {
     private Long companyId;
     private String phone;
     private String licenseType;
+    /** 技能分类 */
+    private String skillType;
     private String licenseNo;
     private LocalDate licenseExpire;
     private String driverStatus;

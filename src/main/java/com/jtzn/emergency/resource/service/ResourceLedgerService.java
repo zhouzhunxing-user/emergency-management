@@ -5,6 +5,16 @@ import cn.hutool.core.text.csv.CsvReadConfig;
 import cn.hutool.core.text.csv.CsvRow;
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.jtzn.emergency.common.page.PageResult;
+import com.jtzn.emergency.duty.entity.DutyAttendanceApplication;
+import com.jtzn.emergency.duty.entity.DutyGroupMember;
+import com.jtzn.emergency.duty.entity.DutySchedule;
+import com.jtzn.emergency.duty.entity.DutyScheduleCell;
+import com.jtzn.emergency.duty.mapper.DutyAttendanceApplicationMapper;
+import com.jtzn.emergency.duty.mapper.DutyGroupMemberMapper;
+import com.jtzn.emergency.duty.mapper.DutyScheduleCellMapper;
+import com.jtzn.emergency.duty.mapper.DutyScheduleMapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.resource.entity.EmergencyExpert;
 import com.jtzn.emergency.resource.entity.EmergencyOrg;
@@ -26,6 +36,9 @@ import com.jtzn.emergency.resource.mapper.StaffCertMapper;
 import com.jtzn.emergency.resource.mapper.TransportCompanyMapper;
 import com.jtzn.emergency.resource.mapper.TransportDriverMapper;
 import com.jtzn.emergency.resource.mapper.TransportVehicleMapper;
+import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.mapper.SysUserMapper;
+import com.jtzn.emergency.utils.PageUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -39,11 +52,14 @@ import java.io.StringWriter;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -78,6 +94,12 @@ public class ResourceLedgerService {
     private final TransportCompanyMapper companyMapper;
     private final TransportVehicleMapper vehicleMapper;
     private final TransportDriverMapper driverMapper;
+    private final SysUserMapper userMapper;
+    private final DutyAttendanceApplicationMapper attendanceApplicationMapper;
+    private final DutyScheduleMapper scheduleMapper;
+    private final DutyScheduleCellMapper scheduleCellMapper;
+    private final DutyGroupMemberMapper groupMemberMapper;
+    private final ResourceSettingService settingService;
     private final ResourceSupport support;
 
     // ------------------------------------------------------------------ 查询
@@ -146,10 +168,11 @@ public class ResourceLedgerService {
                         .in(StaffCert::getOrgId, orgIds)).stream()
                 .collect(Collectors.groupingBy(StaffCert::getStaffId));
         LocalDate today = LocalDate.now();
+        int warnDays = settingService.settingOf(support.currentOrgId()).getCertWarnDays();
         List<Map<String, Object>> rows = new ArrayList<>();
         for (RescueStaff item : staff) {
             List<StaffCert> own = certs.getOrDefault(item.getStaffId(), List.of());
-            String state = certStateOf(own, today);
+            String state = certStateOf(own, today, warnDays);
             if (StringUtils.hasText(certState) && !certState.equals(state)) {
                 continue;
             }
@@ -165,6 +188,9 @@ public class ResourceLedgerService {
             row.put("phone", item.getPhone());
             row.put("post", item.getPost());
             row.put("staffStatus", item.getStaffStatus());
+            row.put("leaveEndDate", item.getLeaveEndDate());
+            row.put("leaveActive", item.getLeaveEndDate() != null && !item.getLeaveEndDate().isBefore(today));
+            row.put("taskBusy", item.getTaskBusy() == null ? 0 : item.getTaskBusy());
             row.put("auditStatus", item.getAuditStatus());
             row.put("certState", state);
             row.put("certs", own.stream().map(cert -> {
@@ -175,7 +201,7 @@ public class ResourceLedgerService {
                 certRow.put("issuedDate", cert.getIssuedDate());
                 certRow.put("expireDate", cert.getExpireDate());
                 certRow.put("issuer", cert.getIssuer());
-                certRow.put("state", certStateOf(List.of(cert), today));
+                certRow.put("state", certStateOf(List.of(cert), today, warnDays));
                 certRow.put("daysLeft", cert.getExpireDate() == null ? null
                         : java.time.temporal.ChronoUnit.DAYS.between(today, cert.getExpireDate()));
                 return certRow;
@@ -234,6 +260,33 @@ public class ResourceLedgerService {
                 || contains(item.getSpecialties(), key)).toList();
     }
 
+    /**
+     * 专家库服务端分页。
+     *
+     * @param keyword     关键字
+     * @param field       专业领域
+     * @param auditStatus 审核状态
+     * @param pageNum     页码
+     * @param pageSize    每页数量
+     * @return 分页结果
+     */
+    public PageResult<EmergencyExpert> pageExperts(String keyword, String field, String auditStatus,
+                                                   Integer pageNum, Integer pageSize) {
+        String key = keyword == null ? "" : keyword.strip();
+        IPage<EmergencyExpert> page = expertMapper.selectPage(
+                PageUtils.createPage(PageUtils.normalizePageNum(pageNum), PageUtils.normalizePageSize(pageSize)),
+                new LambdaQueryWrapper<EmergencyExpert>()
+                        .in(EmergencyExpert::getOrgId, support.readableOrgIds())
+                        .eq(StringUtils.hasText(field), EmergencyExpert::getField, field)
+                        .eq(StringUtils.hasText(auditStatus), EmergencyExpert::getAuditStatus, auditStatus)
+                        .and(!key.isEmpty(), wrapper -> wrapper.like(EmergencyExpert::getExpertName, key)
+                                .or().like(EmergencyExpert::getUnit, key)
+                                .or().like(EmergencyExpert::getField, key)
+                                .or().like(EmergencyExpert::getSpecialties, key))
+                        .orderByDesc(EmergencyExpert::getCreateTime));
+        return PageResult.of(page);
+    }
+
     public List<TransportCompany> listCompanies(String keyword) {
         List<TransportCompany> list = companyMapper.selectList(new LambdaQueryWrapper<TransportCompany>()
                 .in(TransportCompany::getOrgId, support.readableOrgIds())
@@ -259,8 +312,13 @@ public class ResourceLedgerService {
                 .eq(StringUtils.hasText(auditStatus), TransportDriver::getAuditStatus, auditStatus)
                 .orderByDesc(TransportDriver::getCreateTime));
         String key = keyword == null ? "" : keyword.strip();
-        return key.isEmpty() ? list : list.stream().filter(item -> contains(item.getDriverName(), key)
-                || contains(item.getLicenseNo(), key)).toList();
+        List<TransportDriver> rows = key.isEmpty() ? list : list.stream()
+                .filter(item -> contains(item.getDriverName(), key) || contains(item.getLicenseNo(), key)).toList();
+        if (support.hasPermission("resource:transport:phone")) {
+            return rows;
+        }
+        rows.forEach(item -> item.setPhone(maskPhone(item.getPhone())));
+        return rows;
     }
 
     // ------------------------------------------------------------------ 写入
@@ -461,10 +519,21 @@ public class ResourceLedgerService {
         }
         Set<String> required = requiredCerts(eventType);
         Set<Long> orgIds = support.readableOrgIds();
+        LocalDate today = LocalDate.now();
         List<RescueStaff> staff = staffMapper.selectList(new LambdaQueryWrapper<RescueStaff>()
                 .in(RescueStaff::getOrgId, orgIds)
                 .eq(RescueStaff::getAuditStatus, "APPROVED")
-                .ne(RescueStaff::getStaffStatus, "TRAINING"));
+                .ne(RescueStaff::getStaffStatus, "TRAINING")
+                .and(wrapper -> wrapper.isNull(RescueStaff::getLeaveEndDate)
+                        .or().lt(RescueStaff::getLeaveEndDate, today))
+                .and(wrapper -> wrapper.isNull(RescueStaff::getTaskBusy)
+                        .or().eq(RescueStaff::getTaskBusy, 0)));
+        Set<Long> busyStaffIds = taskMapper.selectList(new LambdaQueryWrapper<RescueTask>()
+                        .in(RescueTask::getOrgId, orgIds)
+                        .in(RescueTask::getTaskStatus, List.of("PENDING", "ACCEPTED"))).stream()
+                .map(RescueTask::getStaffId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<String, Long> userByPhone = userByPhone(orgIds);
+        Set<Long> dutyUnavailable = dutyUnavailableUserIds(orgIds, today);
         Map<Long, String> teams = teamMapper.selectList(new LambdaQueryWrapper<RescueTeam>()
                         .in(RescueTeam::getOrgId, orgIds)).stream()
                 .collect(Collectors.toMap(RescueTeam::getTeamId, RescueTeam::getTeamName, (a, b) -> a));
@@ -473,6 +542,13 @@ public class ResourceLedgerService {
                 .collect(Collectors.groupingBy(StaffCert::getStaffId));
         List<Map<String, Object>> result = new ArrayList<>();
         for (RescueStaff item : staff) {
+            if (busyStaffIds.contains(item.getStaffId())) {
+                continue;
+            }
+            Long userId = StringUtils.hasText(item.getPhone()) ? userByPhone.get(item.getPhone()) : null;
+            if (userId != null && dutyUnavailable.contains(userId)) {
+                continue;
+            }
             List<StaffCert> own = certs.getOrDefault(item.getStaffId(), List.of());
             List<String> matched = own.stream().map(StaffCert::getCertName)
                     .filter(required::contains).distinct().toList();
@@ -494,6 +570,57 @@ public class ResourceLedgerService {
         return result.stream().limit(10).toList();
     }
 
+    /**
+     * 人员联系方式与系统用户的对应关系，用于排除当天请假与无排班人员。
+     */
+    private Map<String, Long> userByPhone(Set<Long> orgIds) {
+        return userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                        .in(SysUser::getOrgId, orgIds)).stream()
+                .filter(item -> StringUtils.hasText(item.getPhone()))
+                .collect(Collectors.toMap(SysUser::getPhone, SysUser::getUserId, (a, b) -> a));
+    }
+
+    /**
+     * 当天不可派出的人员：已批准请假，或当月排班已发布但当天没有班次。
+     * 当月没有任何已发布排班时不按排班过滤，避免把全部人员排除。
+     */
+    private Set<Long> dutyUnavailableUserIds(Set<Long> orgIds, LocalDate today) {
+        Set<Long> result = new LinkedHashSet<>();
+        LocalDateTime now = LocalDateTime.now();
+        attendanceApplicationMapper.selectList(new LambdaQueryWrapper<DutyAttendanceApplication>()
+                        .in(DutyAttendanceApplication::getOrgId, orgIds)
+                        .eq(DutyAttendanceApplication::getApplicationType, "LEAVE")
+                        .eq(DutyAttendanceApplication::getStatus, "APPROVED")
+                        .le(DutyAttendanceApplication::getStartTime, now)
+                        .ge(DutyAttendanceApplication::getEndTime, now))
+                .forEach(item -> {
+                    if (item.getApplicantId() != null) {
+                        result.add(item.getApplicantId());
+                    }
+                });
+        Set<Long> scheduleIds = scheduleMapper.selectList(new LambdaQueryWrapper<DutySchedule>()
+                        .in(DutySchedule::getOrgId, orgIds)
+                        .eq(DutySchedule::getStatus, "PUBLISHED")
+                        .eq(DutySchedule::getScheduleMonth, YearMonth.from(today).toString())).stream()
+                .map(DutySchedule::getScheduleId).collect(Collectors.toSet());
+        if (scheduleIds.isEmpty()) {
+            return result;
+        }
+        Set<Long> todayGroupIds = scheduleCellMapper.selectList(new LambdaQueryWrapper<DutyScheduleCell>()
+                        .in(DutyScheduleCell::getScheduleId, scheduleIds)
+                        .eq(DutyScheduleCell::getDutyDate, today)).stream()
+                .map(DutyScheduleCell::getGroupId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Set<Long> scheduledUsers = todayGroupIds.isEmpty() ? Set.of()
+                : groupMemberMapper.selectList(new LambdaQueryWrapper<DutyGroupMember>()
+                        .in(DutyGroupMember::getGroupId, todayGroupIds)).stream()
+                .map(DutyGroupMember::getUserId).collect(Collectors.toSet());
+        userMapper.selectList(new LambdaQueryWrapper<SysUser>().in(SysUser::getOrgId, orgIds)).stream()
+                .map(SysUser::getUserId)
+                .filter(userId -> !scheduledUsers.contains(userId))
+                .forEach(result::add);
+        return result;
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public Long createTask(RescueTask request) {
         support.assertLocalWrite();
@@ -510,6 +637,8 @@ public class ResourceLedgerService {
         request.setTaskStatus("PENDING");
         request.setSource("MATCH");
         taskMapper.insert(request);
+        staff.setTaskBusy(1);
+        staffMapper.updateById(staff);
         return request.getTaskId();
     }
 
@@ -525,6 +654,18 @@ public class ResourceLedgerService {
         }
         task.setTaskStatus(status);
         taskMapper.updateById(task);
+        if ("COMPLETED".equals(status) && task.getStaffId() != null) {
+            long active = taskMapper.selectCount(new LambdaQueryWrapper<RescueTask>()
+                    .eq(RescueTask::getStaffId, task.getStaffId())
+                    .in(RescueTask::getTaskStatus, List.of("PENDING", "ACCEPTED")));
+            if (active == 0) {
+                RescueStaff staff = staffMapper.selectById(task.getStaffId());
+                if (staff != null) {
+                    staff.setTaskBusy(0);
+                    staffMapper.updateById(staff);
+                }
+            }
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -626,12 +767,18 @@ public class ResourceLedgerService {
             requireCompany(request.getCompanyId());
         }
         if (request.getDriverId() == null) {
+            if (request.getPhone() != null && request.getPhone().contains("*")) {
+                request.setPhone(null);
+            }
             request.setOrgId(support.currentOrgId());
             request.setAuditStatus("PENDING");
             driverMapper.insert(request);
             return request.getDriverId();
         }
         TransportDriver entity = requireDriver(request.getDriverId());
+        if (request.getPhone() != null && request.getPhone().contains("*")) {
+            request.setPhone(entity.getPhone());
+        }
         request.setOrgId(entity.getOrgId());
         request.setAuditStatus("PENDING");
         driverMapper.updateById(request);
@@ -663,41 +810,63 @@ public class ResourceLedgerService {
         switch (type) {
             case "org" -> {
                 EmergencyOrg entity = requireOrg(id);
+                auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 entity.setAuditStatus(status);
                 entity.setAuditRemark(remark);
                 orgMapper.updateById(entity);
             }
             case "team" -> {
                 RescueTeam entity = requireTeam(id);
+                auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 entity.setAuditStatus(status);
                 teamMapper.updateById(entity);
             }
             case "staff" -> {
                 RescueStaff entity = requireStaff(id);
+                auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 entity.setAuditStatus(status);
                 staffMapper.updateById(entity);
             }
             case "expert" -> {
                 EmergencyExpert entity = requireExpert(id);
+                auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 entity.setAuditStatus(status);
                 expertMapper.updateById(entity);
             }
             case "company" -> {
                 TransportCompany entity = requireCompany(id);
+                auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 entity.setAuditStatus(status);
                 entity.setAuditNote(remark);
                 companyMapper.updateById(entity);
             }
             case "vehicle" -> {
                 TransportVehicle entity = requireVehicle(id);
+                auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 entity.setAuditStatus(status);
                 vehicleMapper.updateById(entity);
             }
             default -> {
                 TransportDriver entity = requireDriver(id);
+                auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 entity.setAuditStatus(status);
                 driverMapper.updateById(entity);
             }
+        }
+    }
+
+    /**
+     * 台账审核前置校验：必须是待审核状态，且不能由提交人本人审核。
+     *
+     * @param auditStatus 当前审核状态
+     * @param createBy    提交人
+     */
+    private void auditGuard(String auditStatus, Long createBy) {
+        if (!"PENDING".equals(auditStatus)) {
+            throw new ServiceException("该记录不在待审核状态");
+        }
+        if (createBy != null && Objects.equals(createBy, support.userId())) {
+            throw new ServiceException("不能审核本人提交的记录，请由其他审核人处理");
         }
     }
 
@@ -732,7 +901,8 @@ public class ResourceLedgerService {
                 .in(EmergencyExpert::getOrgId, orgIds).eq(EmergencyExpert::getAuditStatus, "PENDING"));
         long pendingVehicle = vehicleMapper.selectCount(new LambdaQueryWrapper<TransportVehicle>()
                 .in(TransportVehicle::getOrgId, orgIds).eq(TransportVehicle::getAuditStatus, "PENDING"));
-        LocalDate limit = LocalDate.now().plusDays(60);
+        int warnDays = settingService.settingOf(support.currentOrgId()).getCertWarnDays();
+        LocalDate limit = LocalDate.now().plusDays(warnDays);
         long certExpiring = certMapper.selectCount(new LambdaQueryWrapper<StaffCert>()
                 .in(StaffCert::getOrgId, orgIds).isNotNull(StaffCert::getExpireDate)
                 .le(StaffCert::getExpireDate, limit));
@@ -751,6 +921,7 @@ public class ResourceLedgerService {
         todo.put("expertPending", pendingExpert);
         todo.put("vehiclePending", pendingVehicle);
         todo.put("certExpiring", certExpiring);
+        todo.put("certWarnDays", warnDays);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("kpi", kpi);
         result.put("todo", todo);
@@ -1234,7 +1405,7 @@ public class ResourceLedgerService {
         return rules.getOrDefault(eventType, Set.of());
     }
 
-    private String certStateOf(List<StaffCert> certs, LocalDate today) {
+    private String certStateOf(List<StaffCert> certs, LocalDate today, int warnDays) {
         if (certs.isEmpty()) {
             return "NONE";
         }
@@ -1247,11 +1418,51 @@ public class ResourceLedgerService {
             if (days < 0) {
                 return "EXPIRED";
             }
-            if (days <= 60) {
+            if (days <= warnDays) {
                 expiring = true;
             }
         }
         return expiring ? "EXPIRING" : "VALID";
+    }
+
+    /**
+     * 导出驾驶员台账，电话统一脱敏。
+     *
+     * @return CSV 内容
+     */
+    public String exportDriversCsv() {
+        List<TransportDriver> rows = listDrivers(null, null);
+        Map<Long, String> companies = companyMapper.selectList(new LambdaQueryWrapper<TransportCompany>()
+                        .in(TransportCompany::getOrgId, support.readableOrgIds())).stream()
+                .collect(Collectors.toMap(TransportCompany::getCompanyId, TransportCompany::getCompanyName, (a, b) -> a));
+        StringWriter output = new StringWriter();
+        try (var csv = CsvUtil.getWriter(output)) {
+            csv.writeLine("姓名", "所属企业", "联系电话", "准驾车型", "技能分类", "驾驶证号", "驾驶证有效期", "状态", "出勤次数");
+            for (TransportDriver item : rows) {
+                csv.writeLine(safe(item.getDriverName()), safe(companies.getOrDefault(item.getCompanyId(), "")),
+                        safe(maskPhone(item.getPhone())), safe(item.getLicenseType()), safe(item.getSkillType()),
+                        safe(item.getLicenseNo()),
+                        item.getLicenseExpire() == null ? "" : item.getLicenseExpire().toString(),
+                        driverStatusText(item.getDriverStatus()),
+                        String.valueOf(item.getTrips() == null ? 0 : item.getTrips()));
+            }
+        }
+        return "\uFEFF" + output;
+    }
+
+    private String driverStatusText(String code) {
+        return switch (code == null ? "" : code) {
+            case "STANDBY" -> "备勤";
+            case "LEAVE" -> "休假";
+            default -> "在岗";
+        };
+    }
+
+    private String maskPhone(String phone) {
+        if (phone == null || phone.length() < 7) {
+            return phone;
+        }
+        return phone.substring(0, 3) + "****" + phone.substring(phone.length() - 4);
     }
 
     private String maskIdCard(String idCard) {
