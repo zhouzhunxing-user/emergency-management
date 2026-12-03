@@ -45,6 +45,8 @@ public class PlanTemplate extends BaseEntity {
     private String keywords;
     private String version;
     private String status;
+    /** 数据来源 MANUAL/IMPORT/DEMO */
+    private String dataSource;
     @JsonFormat(pattern = "yyyy-MM-dd", timezone = "GMT+8")
     private LocalDate effectiveDate;
     private Integer usageCount;

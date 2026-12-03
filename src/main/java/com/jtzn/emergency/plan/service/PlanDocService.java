@@ -102,6 +102,7 @@ public class PlanDocService {
             request.setSource(StringUtils.hasText(request.getSource())
                     ? request.getSource()
                     : (request.getTemplateId() == null ? "MANUAL" : "TEMPLATE"));
+            request.setDataSource(StringUtils.hasText(request.getDataSource()) ? request.getDataSource() : "MANUAL");
             planMapper.insert(request);
             if (request.getTemplateId() != null) {
                 templateService.incrementUsage(request.getTemplateId());
@@ -121,6 +122,7 @@ public class PlanDocService {
             request.setTemplateId(entity.getTemplateId());
             request.setRevisionOf(entity.getPlanId());
             request.setSource(entity.getSource());
+            request.setDataSource("MANUAL");
             request.setOwnerId(entity.getOwnerId());
             request.setOwnerName(entity.getOwnerName());
             request.setVersion(nextVersion(entity.getVersion()));
@@ -138,6 +140,7 @@ public class PlanDocService {
         request.setPlanCode(entity.getPlanCode());
         request.setTemplateId(entity.getTemplateId());
         request.setSource(entity.getSource());
+        request.setDataSource(entity.getDataSource());
         request.setOwnerId(entity.getOwnerId());
         request.setOwnerName(entity.getOwnerName());
         request.setVersion(entity.getVersion());

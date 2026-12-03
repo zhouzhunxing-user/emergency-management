@@ -15,6 +15,12 @@ import com.jtzn.emergency.plan.pojo.PlanNode;
 import com.jtzn.emergency.plan.pojo.PlanResourceRef;
 import com.jtzn.emergency.plan.pojo.PlanStaffRule;
 import com.jtzn.emergency.plan.pojo.PlanTask;
+import com.jtzn.emergency.resource.entity.RescueStaff;
+import com.jtzn.emergency.resource.entity.RescueTeam;
+import com.jtzn.emergency.resource.entity.ResourceMaterial;
+import com.jtzn.emergency.resource.mapper.RescueStaffMapper;
+import com.jtzn.emergency.resource.mapper.RescueTeamMapper;
+import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,6 +44,9 @@ public class PlanTemplateService {
     private final PlanTemplateLogMapper logMapper;
     private final PlanTemplateFeedbackMapper feedbackMapper;
     private final PlanDocMapper planDocMapper;
+    private final ResourceMaterialMapper materialMapper;
+    private final RescueStaffMapper staffMapper;
+    private final RescueTeamMapper teamMapper;
     private final PlanSupport support;
 
     public List<PlanTemplate> list(String keyword, String eventType, String status) {
@@ -51,6 +60,52 @@ public class PlanTemplateService {
                         || contains(item.getTemplateCode(), key) || contains(item.getKeywords(), key))
                 .peek(item -> item.setOrgName(support.orgName(item.getOrgId())))
                 .toList();
+    }
+
+    /**
+     * 模板人员规则与物资引用可选的关联对象，来自本机构资源台账。
+     *
+     * @return 物资、人员、队伍选项
+     */
+    public Map<String, Object> linkOptions() {
+        Long orgId = support.currentOrgId();
+        List<Map<String, Object>> materials = materialMapper.selectList(new LambdaQueryWrapper<ResourceMaterial>()
+                        .eq(ResourceMaterial::getOrgId, orgId)
+                        .eq(ResourceMaterial::getStatus, 1)).stream()
+                .map(item -> {
+                    Map<String, Object> row = new java.util.LinkedHashMap<>();
+                    row.put("materialId", item.getMaterialId());
+                    row.put("materialName", item.getMaterialName());
+                    row.put("unit", item.getUnit());
+                    return row;
+                }).toList();
+        List<RescueTeam> teams = teamMapper.selectList(new LambdaQueryWrapper<RescueTeam>()
+                .eq(RescueTeam::getOrgId, orgId));
+        Map<Long, String> teamNames = teams.stream()
+                .collect(java.util.stream.Collectors.toMap(RescueTeam::getTeamId, RescueTeam::getTeamName, (a, b) -> a));
+        List<Map<String, Object>> staff = staffMapper.selectList(new LambdaQueryWrapper<RescueStaff>()
+                        .eq(RescueStaff::getOrgId, orgId)
+                        .eq(RescueStaff::getAuditStatus, "APPROVED")).stream()
+                .map(item -> {
+                    Map<String, Object> row = new java.util.LinkedHashMap<>();
+                    row.put("staffId", item.getStaffId());
+                    row.put("staffName", item.getStaffName());
+                    row.put("post", item.getPost());
+                    row.put("teamId", item.getTeamId());
+                    row.put("teamName", teamNames.getOrDefault(item.getTeamId(), "—"));
+                    return row;
+                }).toList();
+        List<Map<String, Object>> teamRows = teams.stream().map(item -> {
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("teamId", item.getTeamId());
+            row.put("teamName", item.getTeamName());
+            return row;
+        }).toList();
+        Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("materials", materials);
+        result.put("staff", staff);
+        result.put("teams", teamRows);
+        return result;
     }
 
     public PlanTemplate detail(Long id) {
@@ -81,6 +136,7 @@ public class PlanTemplateService {
             request.setStatus("DRAFT");
             request.setUsageCount(0);
             request.setOwnerName(support.userName());
+            request.setDataSource(StringUtils.hasText(request.getDataSource()) ? request.getDataSource() : "MANUAL");
             templateMapper.insert(request);
             writeLog(request, "CREATE", "新增模板");
             return request.getTemplateId();
@@ -98,6 +154,7 @@ public class PlanTemplateService {
         request.setStatus(wasPublished ? "DRAFT" : entity.getStatus());
         request.setOwnerName(entity.getOwnerName());
         request.setUsageCount(entity.getUsageCount());
+        request.setDataSource(entity.getDataSource());
         request.setVersion(nextVersion(entity.getVersion()));
         templateMapper.updateById(request);
         writeLog(request, "UPDATE", wasPublished ? "模板修改，需重新发布后生效"

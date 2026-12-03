@@ -12,6 +12,8 @@ import java.math.BigDecimal;
 @NoArgsConstructor
 public class PlanResourceRef {
 
+    /** 关联物资ID，优先按该物资精确匹配 */
+    private Long materialId;
     private String name;
     private BigDecimal qty;
     private String unit;

@@ -45,6 +45,17 @@ public class PlanTemplateController {
         return ApiResult.ok(planTemplateService.list(keyword, eventType, status));
     }
 
+    /**
+     * 模板资源联动可选的物资、人员与队伍。
+     *
+     * @return 选项
+     */
+    @GetMapping("/link-options")
+    @PreAuthorize("hasAnyAuthority('plan:template:create', 'plan:doc:compose')")
+    public ApiResult<java.util.Map<String, Object>> linkOptions() {
+        return ApiResult.ok(planTemplateService.linkOptions());
+    }
+
     @GetMapping("/{id}")
     @PreAuthorize("hasAuthority('plan:template:list')")
     public ApiResult<PlanTemplate> detail(@PathVariable Long id) {

@@ -50,6 +50,17 @@ public class PlanEventController {
         return ApiResult.ok(eventService.list(status, category, keyword));
     }
 
+    /**
+     * 事件数量范围摘要，用于空状态区分本级与下级。
+     *
+     * @return 本级与下级事件数量
+     */
+    @GetMapping("/scope-summary")
+    @PreAuthorize("hasAuthority('plan:event:list')")
+    public ApiResult<Map<String, Object>> scopeSummary() {
+        return ApiResult.ok(eventService.scopeSummary());
+    }
+
     @GetMapping("/{id}")
     @PreAuthorize("hasAuthority('plan:event:list')")
     public ApiResult<Map<String, Object>> detail(@PathVariable Long id) {

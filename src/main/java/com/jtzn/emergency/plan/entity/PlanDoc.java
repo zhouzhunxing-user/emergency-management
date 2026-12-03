@@ -68,6 +68,8 @@ public class PlanDoc extends BaseEntity {
     @JsonIgnore
     private String staffJson;
     private String source;
+    /** 数据来源 MANUAL/IMPORT/DEMO */
+    private String dataSource;
     private String publishBy;
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime publishTime;

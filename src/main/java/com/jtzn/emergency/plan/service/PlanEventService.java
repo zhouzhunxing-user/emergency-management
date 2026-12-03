@@ -10,6 +10,7 @@ import com.jtzn.emergency.event.mapper.EventOutcomeMapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.integration.pojo.PortResult;
 import com.jtzn.emergency.integration.port.DispatchPushPort;
+import com.jtzn.emergency.integration.service.IntegrationStatusService;
 import com.jtzn.emergency.plan.entity.PlanCase;
 import com.jtzn.emergency.plan.entity.PlanDisposal;
 import com.jtzn.emergency.plan.entity.PlanDoc;
@@ -36,6 +37,7 @@ import com.jtzn.emergency.resource.entity.ResourceMaterial;
 import com.jtzn.emergency.resource.mapper.RescueStaffMapper;
 import com.jtzn.emergency.resource.mapper.RescueTeamMapper;
 import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
+import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -84,6 +86,8 @@ public class PlanEventService {
     private final DutyRecordMapper dutyRecordMapper;
     private final ApplicationEventPublisher eventPublisher;
     private final DispatchPushPort dispatchPushPort;
+    private final IntegrationStatusService integrationStatusService;
+    private final OrgScopeService orgScopeService;
 
     public List<PlanEvent> list(String status, String category, String keyword) {
         String key = keyword == null ? "" : keyword.strip();
@@ -99,6 +103,26 @@ public class PlanEventService {
                 .toList();
         fillRecordNo(rows);
         return rows;
+    }
+
+    /**
+     * 事件数量范围摘要：本级数量与下级数量，用于空状态引导。
+     *
+     * @return 本级与下级事件数量
+     */
+    public Map<String, Object> scopeSummary() {
+        Long orgId = support.currentOrgId();
+        Set<Long> orgIds = orgScopeService.getOrgAndDescendantIds(orgId);
+        long localCount = eventMapper.selectCount(new LambdaQueryWrapper<PlanEvent>()
+                .eq(PlanEvent::getOrgId, orgId));
+        long childCount = orgIds.size() <= 1 ? 0 : eventMapper.selectCount(new LambdaQueryWrapper<PlanEvent>()
+                .in(PlanEvent::getOrgId, orgIds)
+                .ne(PlanEvent::getOrgId, orgId));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("localCount", localCount);
+        result.put("childCount", childCount);
+        result.put("includeChildren", support.includeChildren());
+        return result;
     }
 
     public Map<String, Object> detail(Long id) {
@@ -117,6 +141,9 @@ public class PlanEventService {
         result.put("pushes", pushMapper.selectList(new LambdaQueryWrapper<PlanPush>()
                 .eq(PlanPush::getEventId, id)
                 .orderByDesc(PlanPush::getPushId)));
+        result.put("pushChannel", integrationStatusService.status().stream()
+                .filter(item -> "DISPATCH_PUSH".equals(item.getCapability()))
+                .findFirst().orElse(null));
         return result;
     }
 
@@ -610,6 +637,7 @@ public class PlanEventService {
             rule.setCount(rule.getCount() + 1);
         }
         template.setStaff(new ArrayList<>(rules.values()));
+        template.setDataSource("MANUAL");
         Long id = templateService.save(template);
         addLog(event, "TO_TEMPLATE", "沉淀预案模板", "已生成模板：" + template.getTemplateName(), support.userName());
         return id;
@@ -727,9 +755,17 @@ public class PlanEventService {
         }
         Set<Long> used = new LinkedHashSet<>();
         for (PlanResourceRef ref : refs) {
-            ResourceMaterial matched = materials.stream()
-                    .filter(item -> !used.contains(item.getMaterialId()) && contains(item.getMaterialName(), ref.getName()))
+            ResourceMaterial matched = ref.getMaterialId() == null ? null
+                    : materials.stream()
+                    .filter(item -> !used.contains(item.getMaterialId())
+                            && ref.getMaterialId().equals(item.getMaterialId()))
                     .findFirst().orElse(null);
+            if (matched == null) {
+                matched = materials.stream()
+                        .filter(item -> !used.contains(item.getMaterialId())
+                                && contains(item.getMaterialName(), ref.getName()))
+                        .findFirst().orElse(null);
+            }
             if (matched == null) {
                 matched = materials.stream()
                         .filter(item -> !used.contains(item.getMaterialId())
@@ -737,6 +773,7 @@ public class PlanEventService {
                         .findFirst().orElse(null);
             }
             Map<String, Object> row = new LinkedHashMap<>();
+            row.put("materialId", matched == null ? ref.getMaterialId() : matched.getMaterialId());
             row.put("name", ref.getName());
             row.put("qty", ref.getQty());
             row.put("unit", StringUtils.hasText(ref.getUnit()) ? ref.getUnit() : (matched == null ? "" : matched.getUnit()));
@@ -766,25 +803,43 @@ public class PlanEventService {
         for (PlanStaffRule rule : rules) {
             int need = rule.getCount() == null ? 1 : rule.getCount();
             int matched = 0;
+            if (rule.getStaffId() != null) {
+                RescueStaff fixed = staffMapper.selectById(rule.getStaffId());
+                if (fixed != null && orgId.equals(fixed.getOrgId()) && !used.contains(fixed.getStaffId())
+                        && !"TRAINING".equals(fixed.getStaffStatus())) {
+                    rows.add(staffRow(fixed, rule));
+                    used.add(fixed.getStaffId());
+                    matched++;
+                }
+            }
             for (RescueStaff staff : pool) {
                 if (matched >= need || used.contains(staff.getStaffId())) {
-                    break;
+                    continue;
+                }
+                if (rule.getTeamId() != null && !rule.getTeamId().equals(staff.getTeamId())) {
+                    continue;
                 }
                 if (!staffMatches(staff.getPost(), rule)) {
                     continue;
                 }
-                Map<String, Object> row = new LinkedHashMap<>();
-                row.put("name", staff.getStaffName());
-                row.put("post", staff.getPost());
-                row.put("role", rule.getRole());
-                row.put("team", teamName(staff.getTeamId()));
-                row.put("phone", maskPhone(staff.getPhone()));
-                rows.add(row);
+                rows.add(staffRow(staff, rule));
                 used.add(staff.getStaffId());
                 matched++;
             }
         }
         return rows;
+    }
+
+    private Map<String, Object> staffRow(RescueStaff staff, PlanStaffRule rule) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("staffId", staff.getStaffId());
+        row.put("teamId", staff.getTeamId());
+        row.put("name", staff.getStaffName());
+        row.put("post", staff.getPost());
+        row.put("role", rule.getRole());
+        row.put("team", teamName(staff.getTeamId()));
+        row.put("phone", maskPhone(staff.getPhone()));
+        return row;
     }
 
     private boolean staffMatches(String post, PlanStaffRule rule) {
