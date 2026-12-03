@@ -61,6 +61,9 @@ public class OperationLogRouteResolver {
         ROUTES.put("/emgEvalReplay", new String[]{"应急评估", "过程再现"});
         ROUTES.put("/emgEvalLoss", new String[]{"应急评估", "灾害损失"});
         ROUTES.put("/emgEvalStrategy", new String[]{"应急评估", "策略评估"});
+        ROUTES.put("/emgVisualStat", new String[]{"数据可视化", "统计查询"});
+        ROUTES.put("/emgVisualAnalysis", new String[]{"数据可视化", "数据分析"});
+        ROUTES.put("/emgVisualRegion", new String[]{"数据可视化", "区域坐标"});
         ROUTES.put("/emgReport", new String[]{"报告管理", "评估报告"});
         ROUTES.put("/sys/user", new String[]{"系统管理", "用户"});
         ROUTES.put("/sys/org", new String[]{"系统管理", "机构"});

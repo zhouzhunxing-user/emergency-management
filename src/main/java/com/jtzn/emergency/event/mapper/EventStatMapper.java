@@ -80,4 +80,12 @@ public interface EventStatMapper {
      * @return 任务数
      */
     long countEffectTasks(@Param("q") EventStatQuery query);
+
+    /**
+     * 当前筛选条件下出现的事件类别。
+     *
+     * @param query 查询条件
+     * @return 类别列表
+     */
+    List<String> selectDistinctCategories(@Param("q") EventStatQuery query);
 }

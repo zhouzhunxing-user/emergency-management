@@ -213,6 +213,20 @@ public class EventStatService {
     }
 
     /**
+     * 当前范围内出现的事件类别，用于筛选栏选项。
+     *
+     * @return 类别列表
+     */
+    public List<String> categories() {
+        EventStatQuery query = prepare(new EventStatQuery());
+        query.setCategory(null);
+        query.setLevel(null);
+        query.setRegion(null);
+        query.setLossBand(null);
+        return statMapper.selectDistinctCategories(query);
+    }
+
+    /**
      * 规范化查询条件：机构范围、期间、粒度与分组方式。
      *
      * @param query 原始条件

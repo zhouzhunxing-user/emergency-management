@@ -15,6 +15,15 @@
         <if test="q.category != null and q.category != ''">AND e.category = #{q.category}</if>
         <if test="q.level != null and q.level != ''">AND e.level = #{q.level}</if>
         <if test="q.region != null and q.region != ''">AND e.region = #{q.region}</if>
+        <if test="q.lossBand != null and q.lossBand != ''">
+            AND CASE
+                WHEN COALESCE(o.direct_loss, 0) &gt;= 50 THEN '重大'
+                WHEN COALESCE(o.direct_loss, 0) &gt;= 20 THEN '较大'
+                WHEN COALESCE(o.direct_loss, 0) &gt;= 5 THEN '一般'
+                WHEN COALESCE(o.direct_loss, 0) &gt; 0 THEN '轻微'
+                ELSE '无损失'
+            END = #{q.lossBand}
+        </if>
         <if test="q.road != null and q.road != ''">AND e.road = #{q.road}</if>
         <if test="q.includeHistory != null and q.includeHistory == false">AND e.is_history = 0</if>
     </sql>
@@ -187,5 +196,14 @@
         INNER JOIN emg_eval_task t ON t.event_id = e.event_id AND t.deleted = 0
             AND t.eval_type = 'EFFECT' AND t.status IN ('CONFIRMED', 'REPORTED', 'ARCHIVED')
         WHERE <include refid="eventFilter"/>
+    </select>
+
+    <select id="selectDistinctCategories" resultType="string">
+        SELECT DISTINCT e.category
+        FROM emg_plan_event e
+        LEFT JOIN emg_event_outcome o ON o.event_id = e.event_id AND o.deleted = 0
+        WHERE <include refid="eventFilter"/>
+          AND e.category IS NOT NULL AND TRIM(e.category) &lt;&gt; ''
+        ORDER BY e.category
     </select>
 </mapper>

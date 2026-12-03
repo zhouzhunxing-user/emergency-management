@@ -54,7 +54,10 @@ final class OrgRoleBaseline {
             "emg:duty:handover:export", "emg:duty:handover:delete", "emg:duty:handover:stats",
             "emg:duty:handover:feedback");
 
-    private static final Set<String> LEADER_EXTRA = Set.of(DASHBOARD, "sys:system:view", "sys:audit:list", "sys:audit:export");
+    private static final Set<String> LEADER_EXTRA = Set.of(DASHBOARD, "sys:system:view", "sys:audit:list", "sys:audit:export",
+            "emg:visual:dashboard:list", "emg:visual:query:list", "emg:visual:analysis:list",
+            "emg:visual:map:list", "emg:visual:report:list",
+            "visual:export", "visual:report:list", "visual:report:export");
 
     /** 值班长：资源查看、审批与共享导出 */
     private static final Set<String> RESOURCE_LEADER = Set.of(
@@ -88,6 +91,9 @@ final class OrgRoleBaseline {
     /** 值班员：执行层。能看排班和交接班，能登记/办理/上报，不能审核、归档、分派、签字 */
     private static final Set<String> OPERATOR = Set.of(
             DASHBOARD,
+            "emg:visual:dashboard:list", "emg:visual:query:list", "emg:visual:analysis:list",
+            "emg:visual:map:list", "emg:visual:report:list",
+            "visual:export", "visual:report:list", "visual:report:export",
             "emg:duty:schedule:list",
             "emg:duty:attendance:list", "emg:duty:attendance:apply",
             "emg:duty:record:list", "emg:duty:record:view", "emg:duty:record:create", "emg:duty:record:edit",
@@ -137,6 +143,7 @@ final class OrgRoleBaseline {
         }
         return (perms.startsWith("emg:duty:") && !SYNC_LOG.equals(perms)
                 && !HANDOVER_LEADER_ONLY.contains(perms)) || perms.startsWith("emg:config:")
-                || perms.startsWith("resource:") || perms.startsWith("plan:") || perms.startsWith("event:");
+                || perms.startsWith("resource:") || perms.startsWith("plan:") || perms.startsWith("event:")
+                || perms.startsWith("emg:visual:") || perms.startsWith("visual:");
     }
 }

@@ -34,6 +34,9 @@ public class EventStatQuery {
     /** 区域 */
     private String region;
 
+    /** 损失等级：重大、较大、一般、轻微、无损失 */
+    private String lossBand;
+
     /** 路段 */
     private String road;
 
