@@ -86,7 +86,10 @@ public class ReportDraftBuilder {
      */
     public Draft forTask(EvalTask task) {
         List<Map<String, Object>> tables = new ArrayList<>();
-        tables.add(scoreTable(task));
+        Map<String, Object> scores = scoreTable(task);
+        if (!((List<?>) scores.get("rows")).isEmpty()) {
+            tables.add(scores);
+        }
         if ("EFFECT".equals(task.getEvalType())) {
             tables.add(outcomeTable(task));
         }
