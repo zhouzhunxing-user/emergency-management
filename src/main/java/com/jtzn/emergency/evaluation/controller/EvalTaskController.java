@@ -105,6 +105,12 @@ public class EvalTaskController {
         return ApiResult.ok();
     }
 
+    @PostMapping("/{id}/report")
+    @PreAuthorize("hasAuthority('eval:report:generate')")
+    public ApiResult<Long> report(@PathVariable Long id) {
+        return ApiResult.ok(taskService.generateReport(id));
+    }
+
     @GetMapping("/{id}/export")
     @PreAuthorize("hasAuthority('eval:export')")
     public ResponseEntity<byte[]> export(@PathVariable Long id) {

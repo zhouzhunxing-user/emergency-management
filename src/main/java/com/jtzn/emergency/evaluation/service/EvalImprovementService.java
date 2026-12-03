@@ -8,17 +8,23 @@ import com.jtzn.emergency.duty.mapper.DutyAssuranceTaskMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceCreateRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyAssurance.DutyAssuranceVO;
 import com.jtzn.emergency.duty.service.DutyAssuranceService;
+import com.jtzn.emergency.duty.service.DutyNoticeService;
+import com.jtzn.emergency.duty.support.DutyNoticeMessage;
 import com.jtzn.emergency.evaluation.entity.EvalImprovement;
 import com.jtzn.emergency.evaluation.entity.EvalTask;
 import com.jtzn.emergency.evaluation.mapper.EvalImprovementMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalTaskMapper;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.resource.service.TemplateService;
+import com.jtzn.emergency.system.entity.SysOrg;
+import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,6 +46,9 @@ public class EvalImprovementService {
     private final EvalTaskMapper taskMapper;
     private final DutyAssuranceTaskMapper assuranceTaskMapper;
     private final DutyAssuranceService assuranceService;
+    private final DutyNoticeService noticeService;
+    private final TemplateService templateService;
+    private final SysOrgMapper orgMapper;
     private final BizScope bizScope;
 
     public record ImprovementRequest(List<String> suggestions, Long ownerId,
@@ -80,6 +89,7 @@ public class EvalImprovementService {
             improvement.setCreatedBy(bizScope.userId());
             improvement.setCreatedAt(LocalDateTime.now());
             improvementMapper.insert(improvement);
+            notifyOwner(task, vo.getTask().getTaskId(), text, request);
         }
         return list(taskId);
     }
@@ -115,8 +125,30 @@ public class EvalImprovementService {
         return result;
     }
 
-    private EvalTask requireConfirmedTask(Long taskId) {
-        EvalTask task = taskMapper.selectById(taskId);
+    private void notifyOwner(EvalTask task, Long assuranceTaskId, String suggestion, ImprovementRequest request) {
+        SysOrg org = orgMapper.selectById(task.getOrgId());
+        Map<String, String> vars = new LinkedHashMap<>();
+        vars.put("orgName", org == null ? "" : org.getOrgName());
+        vars.put("taskTitle", suggestion.length() > 60 ? suggestion.substring(0, 60) + "…" : suggestion);
+        vars.put("dueAt", request.dueAt().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
+        String title = templateService.title(task.getOrgId(), "EVAL_IMPROVEMENT_CREATED", vars);
+        if (!StringUtils.hasText(title)) {
+            title = "有新的评估整改任务";
+        }
+        noticeService.push(DutyNoticeMessage.builder()
+                .sceneCode("EVAL_IMPROVEMENT_CREATED")
+                .orgId(task.getOrgId())
+                .bizType("DUTY_ASSURANCE")
+                .bizId(assuranceTaskId)
+                .bizPath("/duty/assurance?scope=todo")
+                .title(title)
+                .content(templateService.content(task.getOrgId(), "EVAL_IMPROVEMENT_CREATED", vars))
+                .dedupKey("EVAL_IMPROVEMENT:" + assuranceTaskId)
+                .receiverIds(List.of(request.ownerId()))
+                .build());
+    }
+
+    private EvalTask requireConfirmedTask(Long taskId) {        EvalTask task = taskMapper.selectById(taskId);
         if (task == null) {
             throw new ServiceException("评估任务不存在");
         }

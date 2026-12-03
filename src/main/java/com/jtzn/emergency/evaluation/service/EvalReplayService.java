@@ -26,6 +26,7 @@ import com.jtzn.emergency.resource.entity.ResourceTransfer;
 import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
 import com.jtzn.emergency.resource.mapper.ResourceStockMoveMapper;
 import com.jtzn.emergency.resource.mapper.ResourceTransferMapper;
+import com.jtzn.emergency.visualization.service.ReportService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -74,6 +75,7 @@ public class EvalReplayService {
     private final PlanReviewMapper reviewMapper;
     private final EventOutcomeMapper outcomeMapper;
     private final BizScope bizScope;
+    private final ReportService reportService;
 
     public record NodeRequest(Long taskId, String stage,
                               @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8") LocalDateTime nodeTime,
@@ -258,6 +260,17 @@ public class EvalReplayService {
         replayMapper.updateById(replay);
         syncTaskStatus(task.getEventId(), "NONE");
         return detail(taskId);
+    }
+
+    /**
+     * 生成事件流程再现报告草稿。
+     *
+     * @param taskId 任务ID
+     * @return 报告ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Long generateReport(Long taskId) {
+        return reportService.createForReplay(taskId);
     }
 
     // ------------------------------------------------------------------ 提取规则

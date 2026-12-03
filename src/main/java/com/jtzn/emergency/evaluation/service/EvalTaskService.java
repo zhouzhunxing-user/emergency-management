@@ -34,6 +34,7 @@ import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.utils.PageUtils;
+import com.jtzn.emergency.visualization.service.ReportService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -86,6 +87,7 @@ public class EvalTaskService {
     private final TemplateService templateService;
     private final BizScope bizScope;
     private final ObjectMapper objectMapper;
+    private final ReportService reportService;
 
     public record CreateRequest(String evalType, Long objectId, String period) {
     }
@@ -656,9 +658,19 @@ public class EvalTaskService {
         taskMapper.updateById(task);
     }
 
+    /**
+     * 生成评估报告草稿：任务状态变为已生成报告。
+     *
+     * @param taskId 任务ID
+     * @return 报告ID
+     */
     @Transactional(rollbackFor = Exception.class)
-    public void cancel(Long taskId, String reason) {
-        EvalTask task = requireLocalTask(taskId);
+    public Long generateReport(Long taskId) {
+        return reportService.createForTask(taskId);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void cancel(Long taskId, String reason) {        EvalTask task = requireLocalTask(taskId);
         if (!Set.of("DRAFT", "CONFIRMED").contains(task.getStatus())) {
             throw new ServiceException("当前状态不能取消");
         }

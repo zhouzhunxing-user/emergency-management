@@ -96,6 +96,19 @@ public class TemplateService {
     }
 
     /**
+     * 渲染报告摘要段。
+     *
+     * @param orgId 机构ID
+     * @param code  报告模板编码
+     * @param vars  变量
+     * @return 摘要，无模板时返回 null
+     */
+    public String report(Long orgId, String code, Map<String, String> vars) {
+        ResourceTemplate template = find(orgId, "REPORT", code);
+        return template == null ? null : render(template.getContentTemplate(), vars);
+    }
+
+    /**
      * 导入模板表头，供导入校验使用。
      *
      * @param orgId 机构ID

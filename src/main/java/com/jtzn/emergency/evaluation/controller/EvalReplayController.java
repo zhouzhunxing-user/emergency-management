@@ -77,4 +77,10 @@ public class EvalReplayController {
     public ApiResult<Map<String, Object>> reopen(@PathVariable Long taskId) {
         return ApiResult.ok(replayService.reopen(taskId));
     }
+
+    @PostMapping("/{taskId}/report")
+    @PreAuthorize("hasAuthority('eval:report:generate')")
+    public ApiResult<Long> report(@PathVariable Long taskId) {
+        return ApiResult.ok(replayService.generateReport(taskId));
+    }
 }
