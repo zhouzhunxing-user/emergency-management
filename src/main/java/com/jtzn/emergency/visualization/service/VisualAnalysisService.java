@@ -1,0 +1,297 @@
+package com.jtzn.emergency.visualization.service;
+
+import com.jtzn.emergency.event.pojo.request.EventStatQuery;
+import com.jtzn.emergency.event.pojo.response.EventStatGroupVO;
+import com.jtzn.emergency.event.pojo.response.EventStatRegionVO;
+import com.jtzn.emergency.event.pojo.response.EventStatTrendVO;
+import com.jtzn.emergency.event.service.EventStatService;
+import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.visualization.algorithm.TrendAnalyzer;
+import com.jtzn.emergency.visualization.pojo.request.AnalysisRequest;
+import com.jtzn.emergency.visualization.pojo.response.AnalysisResultVO;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 数据分析：组装对比、趋势预测、结构变化、区域风险与分析结论。
+ */
+@Service
+@RequiredArgsConstructor
+public class VisualAnalysisService {
+
+    private static final int FORECAST_MONTHS = 3;
+    private static final int MAX_GROUPS = 6;
+    private static final Set<String> DIMENSIONS = Set.of("TYPE", "REGION", "LEVEL");
+
+    private final EventStatService statService;
+
+    /**
+     * 执行分析。
+     *
+     * @param request 分析请求
+     * @return 分析结果
+     */
+    public AnalysisResultVO analyze(AnalysisRequest request) {
+        if (request == null || request.getCurrentFrom() == null || request.getCurrentTo() == null) {
+            throw new ServiceException("请选择分析周期");
+        }
+        LocalDateTime currentFrom = request.getCurrentFrom();
+        LocalDateTime currentTo = request.getCurrentTo();
+        LocalDateTime baselineFrom = request.getBaselineFrom();
+        LocalDateTime baselineTo = request.getBaselineTo();
+        if (baselineFrom == null || baselineTo == null) {
+            long seconds = Math.max(Duration.between(currentFrom, currentTo).getSeconds(), 1);
+            baselineTo = currentFrom.minusSeconds(1);
+            baselineFrom = baselineTo.minusSeconds(seconds);
+        }
+        String dimension = StringUtils.hasText(request.getDimension())
+                ? request.getDimension().strip().toUpperCase(Locale.ROOT) : "TYPE";
+        if (!DIMENSIONS.contains(dimension)) {
+            throw new ServiceException("分析维度应为事件类型、地域或事件等级");
+        }
+
+        EventStatQuery current = query(currentFrom, currentTo);
+        EventStatQuery baseline = query(baselineFrom, baselineTo);
+        List<EventStatGroupVO> currentTypes = statService.groupBy(groupQuery(current, "TYPE"));
+        List<EventStatGroupVO> baselineTypes = statService.groupBy(groupQuery(baseline, "TYPE"));
+        List<EventStatRegionVO> currentRegions = statService.regionRisk(current);
+        List<EventStatRegionVO> baselineRegions = statService.regionRisk(baseline);
+
+        AnalysisResultVO result = new AnalysisResultVO();
+        result.setMetrics(statService.compare(current, baseline));
+        result.setGroupCompare(groupCompare(
+                statService.groupBy(groupQuery(current, dimension)),
+                statService.groupBy(groupQuery(baseline, dimension))));
+        result.setStructure(structure(currentTypes, baselineTypes));
+        result.setRegionTrend(regionTrend(currentRegions, baselineRegions));
+        fillTrend(result, currentTo);
+        result.setConclusions(conclusions(currentTypes, baselineTypes, currentRegions));
+        return result;
+    }
+
+    private void fillTrend(AnalysisResultVO result, LocalDateTime currentTo) {
+        YearMonth endMonth = YearMonth.from(currentTo);
+        YearMonth startMonth = endMonth.minusMonths(TrendAnalyzer.SEASONAL_MIN_MONTHS - 1);
+        EventStatQuery trendQuery = query(startMonth.atDay(1).atStartOfDay(), currentTo);
+        trendQuery.setGranularity("MONTH");
+        Map<String, Double> counts = new LinkedHashMap<>();
+        for (EventStatTrendVO point : statService.trend(trendQuery)) {
+            counts.put(point.getPeriod(), point.getEventCount() == null ? 0 : point.getEventCount().doubleValue());
+        }
+        TrendAnalyzer.MonthSeries series = TrendAnalyzer.monthlySeries(startMonth, endMonth, counts);
+        List<Double> forecasts = TrendAnalyzer.forecast(series.months(), series.values(),
+                TrendAnalyzer.DEFAULT_ALPHA, FORECAST_MONTHS);
+        List<AnalysisResultVO.TrendPoint> trend = new ArrayList<>();
+        for (int index = 0; index < series.months().size(); index++) {
+            AnalysisResultVO.TrendPoint point = new AnalysisResultVO.TrendPoint();
+            point.setPeriod(series.months().get(index));
+            point.setActual(round(series.values().get(index)));
+            trend.add(point);
+        }
+        YearMonth cursor = endMonth;
+        for (int index = 0; index < FORECAST_MONTHS; index++) {
+            cursor = cursor.plusMonths(1);
+            AnalysisResultVO.TrendPoint point = new AnalysisResultVO.TrendPoint();
+            point.setPeriod(cursor.toString());
+            point.setForecast(round(forecasts.get(index)));
+            trend.add(point);
+        }
+        result.setTrend(trend);
+        result.setForecastMethod("一次指数平滑（α=0.3）"
+                + (series.months().size() >= TrendAnalyzer.SEASONAL_MIN_MONTHS ? "，叠加同月季节因子" : ""));
+    }
+
+    private List<AnalysisResultVO.GroupCompare> groupCompare(List<EventStatGroupVO> current,
+                                                             List<EventStatGroupVO> baseline) {
+        Map<String, Long> currentCounts = counts(current);
+        Map<String, Long> baselineCounts = counts(baseline);
+        List<String> groups = new ArrayList<>(union(currentCounts, baselineCounts));
+        groups.sort((left, right) -> {
+            int byCurrent = Long.compare(
+                    currentCounts.getOrDefault(right, 0L), currentCounts.getOrDefault(left, 0L));
+            return byCurrent != 0 ? byCurrent : left.compareTo(right);
+        });
+        List<AnalysisResultVO.GroupCompare> rows = new ArrayList<>();
+        for (String group : groups) {
+            if (rows.size() >= MAX_GROUPS) {
+                break;
+            }
+            AnalysisResultVO.GroupCompare row = new AnalysisResultVO.GroupCompare();
+            long now = currentCounts.getOrDefault(group, 0L);
+            long base = baselineCounts.getOrDefault(group, 0L);
+            row.setGroup(group);
+            row.setCurrentCount(now);
+            row.setBaselineCount(base);
+            row.setDiff(now - base);
+            if (base == 0) {
+                row.setNewAdded(now > 0);
+            } else {
+                row.setChangeRate(BigDecimal.valueOf(now - base).multiply(BigDecimal.valueOf(100))
+                        .divide(BigDecimal.valueOf(base), 1, RoundingMode.HALF_UP));
+            }
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    private List<AnalysisResultVO.StructureChange> structure(List<EventStatGroupVO> current,
+                                                             List<EventStatGroupVO> baseline) {
+        Map<String, Long> currentCounts = counts(current);
+        Map<String, Long> baselineCounts = counts(baseline);
+        long currentTotal = currentCounts.values().stream().mapToLong(Long::longValue).sum();
+        long baselineTotal = baselineCounts.values().stream().mapToLong(Long::longValue).sum();
+        List<String> groups = new ArrayList<>(union(currentCounts, baselineCounts));
+        groups.sort((left, right) -> Long.compare(
+                currentCounts.getOrDefault(right, 0L), currentCounts.getOrDefault(left, 0L)));
+        List<AnalysisResultVO.StructureChange> rows = new ArrayList<>();
+        for (String group : groups) {
+            AnalysisResultVO.StructureChange row = new AnalysisResultVO.StructureChange();
+            long now = currentCounts.getOrDefault(group, 0L);
+            long base = baselineCounts.getOrDefault(group, 0L);
+            row.setGroup(group);
+            row.setCurrentRate(percent(now, currentTotal));
+            row.setBaselineRate(percent(base, baselineTotal));
+            row.setNewType(base == 0 && now > 0);
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    private List<AnalysisResultVO.RegionTrend> regionTrend(List<EventStatRegionVO> current,
+                                                           List<EventStatRegionVO> baseline) {
+        Map<String, BigDecimal> currentRisks = new LinkedHashMap<>();
+        for (EventStatRegionVO row : current) {
+            currentRisks.put(row.getRegion(), row.getRiskIndex());
+        }
+        Map<String, BigDecimal> baselineRisks = new LinkedHashMap<>();
+        for (EventStatRegionVO row : baseline) {
+            baselineRisks.put(row.getRegion(), row.getRiskIndex());
+        }
+        List<String> regions = new ArrayList<>(union(currentRisks.keySet(), baselineRisks.keySet()));
+        regions.sort((left, right) -> currentRisks.getOrDefault(right, BigDecimal.ZERO)
+                .compareTo(currentRisks.getOrDefault(left, BigDecimal.ZERO)));
+        List<AnalysisResultVO.RegionTrend> rows = new ArrayList<>();
+        for (String region : regions) {
+            BigDecimal now = currentRisks.getOrDefault(region, BigDecimal.ZERO);
+            BigDecimal base = baselineRisks.getOrDefault(region, BigDecimal.ZERO);
+            BigDecimal change = now.subtract(base).setScale(1, RoundingMode.HALF_UP);
+            AnalysisResultVO.RegionTrend row = new AnalysisResultVO.RegionTrend();
+            row.setRegion(region);
+            row.setCurrentRisk(now);
+            row.setBaselineRisk(base);
+            row.setChange(change);
+            row.setTrend(change.compareTo(BigDecimal.valueOf(10)) >= 0 ? "风险加剧"
+                    : change.compareTo(BigDecimal.valueOf(-10)) <= 0 ? "风险缓解" : "平稳");
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    private List<String> conclusions(List<EventStatGroupVO> currentTypes,
+                                     List<EventStatGroupVO> baselineTypes,
+                                     List<EventStatRegionVO> currentRegions) {
+        List<String> conclusions = new ArrayList<>();
+        Map<String, Long> currentCounts = counts(currentTypes);
+        Map<String, Long> baselineCounts = counts(baselineTypes);
+        long total = currentCounts.values().stream().mapToLong(Long::longValue).sum();
+        String topType = currentCounts.entrySet().stream()
+                .max(Map.Entry.comparingByValue())
+                .map(Map.Entry::getKey).orElse(null);
+        if (topType != null) {
+            conclusions.add(topType + "数量最多，共 " + currentCounts.get(topType) + " 起，占 "
+                    + percent(currentCounts.get(topType), total) + "%。");
+        }
+        String fastest = null;
+        long fastestDiff = 0;
+        for (Map.Entry<String, Long> entry : currentCounts.entrySet()) {
+            long diff = entry.getValue() - baselineCounts.getOrDefault(entry.getKey(), 0L);
+            if (diff > fastestDiff) {
+                fastestDiff = diff;
+                fastest = entry.getKey();
+            }
+        }
+        if (fastest != null) {
+            conclusions.add(fastest + "较基准期增加 " + fastestDiff + " 起，上升最快。");
+        } else {
+            conclusions.add("各类别数量较基准期均未上升。");
+        }
+        if (!currentRegions.isEmpty()) {
+            EventStatRegionVO topRegion = currentRegions.get(0);
+            conclusions.add(topRegion.getRegion() + "风险指数 " + topRegion.getRiskIndex()
+                    + "，为" + topRegion.getRiskLevel() + "。");
+        }
+        List<String> newTypes = new ArrayList<>();
+        for (Map.Entry<String, Long> entry : currentCounts.entrySet()) {
+            if (baselineCounts.getOrDefault(entry.getKey(), 0L) == 0 && entry.getValue() > 0) {
+                newTypes.add(entry.getKey());
+            }
+        }
+        if (!newTypes.isEmpty()) {
+            conclusions.add("本期新出现的事件类别：" + String.join("、", newTypes) + "。");
+        }
+        return conclusions.size() > 4 ? conclusions.subList(0, 4) : conclusions;
+    }
+
+    private EventStatQuery query(LocalDateTime from, LocalDateTime to) {
+        EventStatQuery query = new EventStatQuery();
+        query.setFrom(from);
+        query.setTo(to);
+        query.setIncludeHistory(true);
+        return query;
+    }
+
+    private EventStatQuery groupQuery(EventStatQuery base, String groupBy) {
+        EventStatQuery query = new EventStatQuery();
+        query.setFrom(base.getFrom());
+        query.setTo(base.getTo());
+        query.setIncludeHistory(true);
+        query.setGroupBy(groupBy);
+        return query;
+    }
+
+    private Map<String, Long> counts(List<EventStatGroupVO> rows) {
+        Map<String, Long> result = new LinkedHashMap<>();
+        for (EventStatGroupVO row : rows) {
+            result.merge(row.getGroup(), row.getEventCount() == null ? 0 : row.getEventCount(), Long::sum);
+        }
+        return result;
+    }
+
+    private Set<String> union(Map<String, ?> left, Map<String, ?> right) {
+        Set<String> result = new LinkedHashSet<>(left.keySet());
+        result.addAll(right.keySet());
+        return result;
+    }
+
+    private Set<String> union(java.util.Collection<String> left, java.util.Collection<String> right) {
+        Set<String> result = new LinkedHashSet<>(left);
+        result.addAll(right);
+        return result;
+    }
+
+    private BigDecimal percent(long value, long total) {
+        if (total <= 0) {
+            return BigDecimal.ZERO.setScale(1, RoundingMode.HALF_UP);
+        }
+        return BigDecimal.valueOf(value).multiply(BigDecimal.valueOf(100))
+                .divide(BigDecimal.valueOf(total), 1, RoundingMode.HALF_UP);
+    }
+
+    private Double round(double value) {
+        return Math.round(value * 10) / 10.0;
+    }
+}
