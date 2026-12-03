@@ -26,6 +26,13 @@ final class OrgRoleBaseline {
             "emg:duty:handover:create", "emg:duty:handover:sign",
             "emg:duty:handover:assign", "emg:duty:handover:delete");
 
+    /** 评估模块查看权限：值班长、值班员与管理员共有的页面与只读按钮 */
+    private static final Set<String> EVAL_VIEW = Set.of(
+            "emg:evaluation:overview:list", "emg:evaluation:system:list",
+            "emg:evaluation:capability:list", "emg:evaluation:plan:list",
+            "emg:evaluation:effect:list", "emg:evaluation:loss:list",
+            "eval:export", "eval:task:view", "eval:indicator:view", "eval:setting:view");
+
     private static final Set<String> ADMIN_EXACT = Set.of(DASHBOARD, "sys:system:view");
     private static final Set<String> ADMIN_FAMILIES = Set.of(
             "sys:user:", "sys:org:", "sys:role:", "sys:menu:", "sys:dict:", "sys:dept:", "sys:audit:");
@@ -125,15 +132,16 @@ final class OrgRoleBaseline {
             new Role(BUSINESS_ADMIN, "管理员", 2, "本级全部权限", OrgRoleBaseline::adminPerms),
             new Role(DUTY_LEADER, "值班长", 2, "本级值守监督",
                     perms -> LEADER_DUTY.contains(perms) || LEADER_EXTRA.contains(perms)
-                            || RESOURCE_LEADER.contains(perms) || PLAN_LEADER.contains(perms)),
+                            || RESOURCE_LEADER.contains(perms) || PLAN_LEADER.contains(perms)
+                            || EVAL_VIEW.contains(perms)),
             new Role(DUTY_OPERATOR, "值班员", 4, "本级本人事项",
                     perms -> OPERATOR.contains(perms) || RESOURCE_OPERATOR.contains(perms)
-                            || PLAN_OPERATOR.contains(perms)));
+                            || PLAN_OPERATOR.contains(perms) || EVAL_VIEW.contains(perms)));
 
     private OrgRoleBaseline() {
     }
 
-    /** 管理员：值守与业务配置按钮（全局考勤同步批次、交接班办理按钮除外）+ 系统管理 */
+    /** 管理员：值守、资源、预案、评估、可视化与业务配置按钮（全局考勤同步批次、交接班办理按钮除外）+ 系统管理 */
     private static boolean adminPerms(String perms) {
         if (ADMIN_EXACT.contains(perms)) {
             return true;
@@ -144,6 +152,7 @@ final class OrgRoleBaseline {
         return (perms.startsWith("emg:duty:") && !SYNC_LOG.equals(perms)
                 && !HANDOVER_LEADER_ONLY.contains(perms)) || perms.startsWith("emg:config:")
                 || perms.startsWith("resource:") || perms.startsWith("plan:") || perms.startsWith("event:")
+                || perms.startsWith("emg:evaluation:") || perms.startsWith("eval:")
                 || perms.startsWith("emg:visual:") || perms.startsWith("visual:");
     }
 }
