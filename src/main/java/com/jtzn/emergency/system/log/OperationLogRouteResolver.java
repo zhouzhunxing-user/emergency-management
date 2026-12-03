@@ -55,8 +55,12 @@ public class OperationLogRouteResolver {
         ROUTES.put("/open/integration", new String[]{"业务配置", "外部数据推送"});
         ROUTES.put("/emgIntegration", new String[]{"业务配置", "外部接入"});
         ROUTES.put("/emgAttachment", new String[]{"附件管理", "附件"});
+        ROUTES.put("/emgEvalIndicator", new String[]{"应急评估", "指标体系"});
+        ROUTES.put("/emgEvalSetting", new String[]{"应急评估", "评估设置"});
+        ROUTES.put("/emgEvalTask", new String[]{"应急评估", "评估任务"});
         ROUTES.put("/emgEvalReplay", new String[]{"应急评估", "过程再现"});
         ROUTES.put("/emgEvalLoss", new String[]{"应急评估", "灾害损失"});
+        ROUTES.put("/emgEvalStrategy", new String[]{"应急评估", "策略评估"});
         ROUTES.put("/sys/user", new String[]{"系统管理", "用户"});
         ROUTES.put("/sys/org", new String[]{"系统管理", "机构"});
         ROUTES.put("/sys/dept", new String[]{"系统管理", "部门"});

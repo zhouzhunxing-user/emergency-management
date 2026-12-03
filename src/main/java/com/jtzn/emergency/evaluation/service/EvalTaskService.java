@@ -41,6 +41,7 @@ import org.springframework.util.StringUtils;
 
 import java.io.StringWriter;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -138,11 +139,53 @@ public class EvalTaskService {
         result.put("cancelled", rows.stream().filter(item -> "CANCELLED".equals(item.getStatus())).count());
         result.put("overdue", rows.stream().filter(this::isOverdue).count());
         Map<String, Long> byType = new LinkedHashMap<>();
+        Map<String, BigDecimal> byTypeAvg = new LinkedHashMap<>();
         for (String type : TYPE_LABELS.keySet()) {
-            byType.put(type, rows.stream().filter(item -> type.equals(item.getEvalType())).count());
+            List<EvalTask> typeRows = rows.stream().filter(item -> type.equals(item.getEvalType())).toList();
+            byType.put(type, typeRows.stream().filter(item -> !"CANCELLED".equals(item.getStatus())).count());
+            List<BigDecimal> scores = typeRows.stream()
+                    .filter(item -> "CONFIRMED".equals(item.getStatus()) && item.getTotalScore() != null)
+                    .map(EvalTask::getTotalScore).toList();
+            byTypeAvg.put(type, average(scores));
         }
         result.put("byType", byType);
+        result.put("byTypeAvg", byTypeAvg);
+        result.put("avgScore", average(rows.stream()
+                .filter(item -> "CONFIRMED".equals(item.getStatus()) && item.getTotalScore() != null)
+                .map(EvalTask::getTotalScore).toList()));
+        List<PlanEvent> closed = eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
+                .in(PlanEvent::getOrgId, bizScope.readableOrgIds())
+                .eq(PlanEvent::getStatus, "CLOSED"));
+        Set<Long> closedIds = closed.stream().map(PlanEvent::getEventId).collect(Collectors.toSet());
+        Set<Long> withOutcome = closedIds.isEmpty() ? Set.of()
+                : outcomeMapper.selectList(new LambdaQueryWrapper<EventOutcome>()
+                        .in(EventOutcome::getEventId, closedIds)).stream()
+                .map(EventOutcome::getEventId).collect(Collectors.toSet());
+        List<PlanEvent> should = closed.stream()
+                .filter(event -> withOutcome.contains(event.getEventId()))
+                .filter(event -> levelAllowed(event.getLevel(),
+                        settingOf(event.getOrgId()).getEffectRequiredLevels()))
+                .toList();
+        long confirmedEffect = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                .in(EvalTask::getOrgId, bizScope.readableOrgIds())
+                .eq(EvalTask::getEvalType, "EFFECT")
+                .eq(EvalTask::getStatus, "CONFIRMED")
+                .in(EvalTask::getEventId, should.isEmpty() ? List.of(-1L)
+                        : should.stream().map(PlanEvent::getEventId).toList()));
+        result.put("closedEvents", closed.size());
+        result.put("shouldEvaluate", should.size());
+        result.put("confirmedEffect", confirmedEffect);
+        result.put("coverageRate", should.isEmpty() ? null
+                : BigDecimal.valueOf(confirmedEffect * 100.0 / should.size()).setScale(1, RoundingMode.HALF_UP));
         return result;
+    }
+
+    private BigDecimal average(List<BigDecimal> values) {
+        if (values.isEmpty()) {
+            return null;
+        }
+        return values.stream().reduce(BigDecimal.ZERO, BigDecimal::add)
+                .divide(BigDecimal.valueOf(values.size()), 1, RoundingMode.HALF_UP);
     }
 
     public List<Map<String, Object>> objects(String evalType, String keyword) {
@@ -232,6 +275,25 @@ public class EvalTaskService {
                 .orderByDesc(EvalTask::getConfirmedAt)
                 .last("LIMIT 1"));
         return task == null ? null : task.getTotalScore();
+    }
+
+    /**
+     * 预案关联的处置事件，用于预案评估页面的关联事件列表。
+     *
+     * @param planId 预案ID
+     * @return 事件
+     */
+    public List<PlanEvent> planEvents(Long planId) {
+        PlanDoc plan = planDocMapper.selectById(planId);
+        if (plan == null) {
+            throw new ServiceException("预案不存在");
+        }
+        bizScope.assertReadable(plan.getOrgId());
+        return eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
+                .in(PlanEvent::getOrgId, bizScope.readableOrgIds())
+                .eq(PlanEvent::getLinkedPlanId, planId)
+                .orderByDesc(PlanEvent::getOccurredAt)
+                .last("LIMIT 50"));
     }
 
     // ------------------------------------------------------------------ 创建
@@ -835,7 +897,7 @@ public class EvalTaskService {
     }
 
     private boolean levelAllowed(String level, String allowed) {
-        if (!StringUtils.hasText(level)) {
+        if (!StringUtils.hasText(level) || !StringUtils.hasText(allowed)) {
             return false;
         }
         for (String item : allowed.split(",")) {
@@ -869,6 +931,23 @@ public class EvalTaskService {
         task.setOverdue(isOverdue(task));
         SysOrg org = orgMapper.selectById(task.getOrgId());
         task.setOrgName(org == null ? "" : org.getOrgName());
+        if (task.getEventId() != null) {
+            PlanEvent event = eventMapper.selectById(task.getEventId());
+            if (event != null) {
+                task.setEventLevel(event.getLevel());
+                task.setEventOccurredAt(event.getOccurredAt());
+                task.setEventClosedAt(event.getClosedAt());
+            }
+            if ("EFFECT".equals(task.getEvalType())) {
+                EvalTask loss = taskMapper.selectOne(new LambdaQueryWrapper<EvalTask>()
+                        .eq(EvalTask::getEventId, task.getEventId())
+                        .eq(EvalTask::getEvalType, "LOSS")
+                        .ne(EvalTask::getStatus, "CANCELLED")
+                        .orderByDesc(EvalTask::getTaskId)
+                        .last("LIMIT 1"));
+                task.setRelatedLossStatus(loss == null ? null : loss.getLossStatus());
+            }
+        }
     }
 
     private boolean isOverdue(EvalTask task) {

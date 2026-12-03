@@ -3,6 +3,7 @@ package com.jtzn.emergency.evaluation.controller;
 import com.jtzn.emergency.common.ApiResult;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.evaluation.entity.EvalTask;
+import com.jtzn.emergency.evaluation.service.EvalImprovementService;
 import com.jtzn.emergency.evaluation.service.EvalTaskService;
 import jakarta.annotation.Resource;
 import org.springframework.http.HttpHeaders;
@@ -32,6 +33,9 @@ public class EvalTaskController {
 
     @Resource
     private EvalTaskService taskService;
+
+    @Resource
+    private EvalImprovementService improvementService;
 
     public record CancelRequest(String reason) {
     }
@@ -121,5 +125,24 @@ public class EvalTaskController {
     @PreAuthorize("hasAuthority('eval:task:view')")
     public ApiResult<BigDecimal> planScore(@RequestParam Long planId) {
         return ApiResult.ok(taskService.planScore(planId));
+    }
+
+    @GetMapping("/plan-events")
+    @PreAuthorize("hasAuthority('eval:task:view')")
+    public ApiResult<List<com.jtzn.emergency.plan.entity.PlanEvent>> planEvents(@RequestParam Long planId) {
+        return ApiResult.ok(taskService.planEvents(planId));
+    }
+
+    @PostMapping("/{id}/improvements")
+    @PreAuthorize("hasAuthority('eval:task:confirm')")
+    public ApiResult<List<Map<String, Object>>> transferImprovements(
+            @PathVariable Long id, @RequestBody EvalImprovementService.ImprovementRequest request) {
+        return ApiResult.ok(improvementService.transfer(id, request));
+    }
+
+    @GetMapping("/{id}/improvements")
+    @PreAuthorize("hasAuthority('eval:task:view')")
+    public ApiResult<List<Map<String, Object>>> improvements(@PathVariable Long id) {
+        return ApiResult.ok(improvementService.list(id));
     }
 }

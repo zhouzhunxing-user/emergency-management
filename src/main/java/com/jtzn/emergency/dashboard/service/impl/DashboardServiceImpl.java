@@ -40,6 +40,8 @@ import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
 import com.jtzn.emergency.duty.pojo.response.dutyNotice.DutyNoticeVO;
 import com.jtzn.emergency.duty.service.DutyDocumentService;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
+import com.jtzn.emergency.evaluation.entity.EvalTask;
+import com.jtzn.emergency.evaluation.mapper.EvalTaskMapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysOrg;
@@ -135,6 +137,7 @@ public class DashboardServiceImpl implements DashboardService {
     private final DutyComplaintMapper complaintMapper;
     private final DutyDocumentService documentService;
     private final DutyNoticeService dutyNoticeService;
+    private final EvalTaskMapper evalTaskMapper;
     private final ObjectMapper objectMapper;
 
     @Override
@@ -523,6 +526,37 @@ public class DashboardServiceImpl implements DashboardService {
             long count = documentService.pendingAcknowledgeCount();
             addTodo(vo, "document-ack", "收发文待签收", "传阅文件等待你确认签收", count,
                     "/duty/records?documents=1&documentScope=ack");
+        }
+        if (authorities.contains("eval:task:view")) {
+            long replay = evalTaskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                    .eq(EvalTask::getOrgId, orgId)
+                    .eq(EvalTask::getStatus, "DRAFT")
+                    .eq(EvalTask::getReplayStatus, "NONE"));
+            addTodo(vo, "eval-replay", "评估待再现", "事件类评估需先完成过程再现", replay,
+                    "/evaluation/effect");
+            long score = evalTaskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                    .eq(EvalTask::getOrgId, orgId)
+                    .eq(EvalTask::getStatus, "DRAFT"));
+            addTodo(vo, "eval-score", "评估待评分", "草稿任务等待评分与保存", score, "/evaluation/system");
+            long confirm = evalTaskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                    .eq(EvalTask::getOrgId, orgId)
+                    .eq(EvalTask::getStatus, "DRAFT")
+                    .isNotNull(EvalTask::getConclusion)
+                    .ne(EvalTask::getConclusion, ""));
+            addTodo(vo, "eval-confirm", "评估待确认", "结论已填写，等待确认结果", confirm, "/evaluation/system");
+            long verify = evalTaskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                    .eq(EvalTask::getOrgId, orgId)
+                    .eq(EvalTask::getEvalType, "LOSS")
+                    .eq(EvalTask::getStatus, "DRAFT")
+                    .and(wrapper -> wrapper.eq(EvalTask::getCostStatus, "PENDING")
+                            .or().eq(EvalTask::getLossStatus, "PENDING")));
+            addTodo(vo, "eval-verify", "成本或损失待核定", "核定后作为评估和报告的依据", verify, "/evaluation/loss");
+            long overdue = evalTaskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                    .eq(EvalTask::getOrgId, orgId)
+                    .in(EvalTask::getStatus, List.of("DRAFT", "CONFIRMED"))
+                    .lt(EvalTask::getDeadline, LocalDateTime.now()));
+            addTodo(vo, "eval-overdue", "评估任务已逾期", "请尽快完成评分与确认", overdue,
+                    "/evaluation/overview?overdue=1");
         }
     }
 

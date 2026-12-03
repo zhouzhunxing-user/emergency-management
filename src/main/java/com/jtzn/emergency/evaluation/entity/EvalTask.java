@@ -69,4 +69,14 @@ public class EvalTask extends BaseEntity {
     private Boolean overdue;
     @TableField(exist = false)
     private List<EvalIndicator> dimensions;
+    @TableField(exist = false)
+    private String eventLevel;
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
+    @TableField(exist = false)
+    private LocalDateTime eventOccurredAt;
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
+    @TableField(exist = false)
+    private LocalDateTime eventClosedAt;
+    @TableField(exist = false)
+    private String relatedLossStatus;
 }
