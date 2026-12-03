@@ -1,0 +1,972 @@
+package com.jtzn.emergency.evaluation.service;
+
+import cn.hutool.core.text.csv.CsvUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jtzn.emergency.common.page.PageResult;
+import com.jtzn.emergency.common.scope.BizScope;
+import com.jtzn.emergency.duty.service.DutyNoticeService;
+import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import com.jtzn.emergency.evaluation.calculator.CalcResult;
+import com.jtzn.emergency.evaluation.calculator.EvalCalculatorContext;
+import com.jtzn.emergency.evaluation.calculator.IndicatorCalculator;
+import com.jtzn.emergency.evaluation.entity.EvalIndicator;
+import com.jtzn.emergency.evaluation.entity.EvalIndicatorSystem;
+import com.jtzn.emergency.evaluation.entity.EvalScore;
+import com.jtzn.emergency.evaluation.entity.EvalSetting;
+import com.jtzn.emergency.evaluation.entity.EvalTask;
+import com.jtzn.emergency.evaluation.mapper.EvalIndicatorMapper;
+import com.jtzn.emergency.evaluation.mapper.EvalIndicatorSystemMapper;
+import com.jtzn.emergency.evaluation.mapper.EvalScoreMapper;
+import com.jtzn.emergency.evaluation.mapper.EvalSettingMapper;
+import com.jtzn.emergency.evaluation.mapper.EvalTaskMapper;
+import com.jtzn.emergency.event.entity.EventOutcome;
+import com.jtzn.emergency.event.mapper.EventOutcomeMapper;
+import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.plan.entity.PlanDoc;
+import com.jtzn.emergency.plan.entity.PlanEvent;
+import com.jtzn.emergency.plan.mapper.PlanDocMapper;
+import com.jtzn.emergency.plan.mapper.PlanEventMapper;
+import com.jtzn.emergency.resource.service.TemplateService;
+import com.jtzn.emergency.system.entity.SysOrg;
+import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.mapper.SysOrgMapper;
+import com.jtzn.emergency.system.mapper.SysUserMapper;
+import com.jtzn.emergency.utils.PageUtils;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.io.StringWriter;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * 评估任务：创建、评分、计分、确认、撤回、取消与查询。
+ */
+@Service
+@RequiredArgsConstructor
+public class EvalTaskService {
+
+    private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("yyyyMM");
+    private static final Map<String, String> TYPE_LABELS = Map.of(
+            "SYSTEM", "应急体系评估", "CAPABILITY", "应急能力评估", "PLAN", "预案评估",
+            "EFFECT", "处置效果评估", "LOSS", "灾害损失评估");
+    private static final Map<String, String> TYPE_PREFIX = Map.of(
+            "SYSTEM", "TX", "CAPABILITY", "NL", "PLAN", "YA", "EFFECT", "XG", "LOSS", "SS");
+    private static final Set<String> EVENT_TYPES = Set.of("EFFECT", "LOSS");
+
+    private final EvalTaskMapper taskMapper;
+    private final EvalScoreMapper scoreMapper;
+    private final EvalIndicatorMapper indicatorMapper;
+    private final EvalIndicatorSystemMapper systemMapper;
+    private final EvalSettingMapper settingMapper;
+    private final PlanDocMapper planDocMapper;
+    private final PlanEventMapper eventMapper;
+    private final EventOutcomeMapper outcomeMapper;
+    private final SysOrgMapper orgMapper;
+    private final SysUserMapper userMapper;
+    private final EvalScoreEngine scoreEngine;
+    private final List<IndicatorCalculator> calculators;
+    private final DutyNoticeService noticeService;
+    private final TemplateService templateService;
+    private final BizScope bizScope;
+    private final ObjectMapper objectMapper;
+
+    public record CreateRequest(String evalType, Long objectId, String period) {
+    }
+
+    public record ScoreInput(Long indicatorId, BigDecimal score, Integer manualFlag, String overrideReason,
+                             Integer notApplicable, String naReason, String gradeLabel, String targetText,
+                             String actualText, String diffText, String evidenceAttachmentIds, String remark) {
+    }
+
+    public record ScoreRequest(List<ScoreInput> scores, String conclusion, String problems, String suggestions) {
+    }
+
+    public record PageRequest(Integer page, Integer pageSize, String evalType, String status, String period,
+                              String objectName, String replayStatus, Boolean overdue, String keyword) {
+    }
+
+    // ------------------------------------------------------------------ 查询
+    public PageResult<EvalTask> page(PageRequest request) {
+        LambdaQueryWrapper<EvalTask> wrapper = new LambdaQueryWrapper<EvalTask>()
+                .in(EvalTask::getOrgId, bizScope.readableOrgIds())
+                .eq(StringUtils.hasText(request.evalType()), EvalTask::getEvalType, request.evalType())
+                .eq(StringUtils.hasText(request.status()), EvalTask::getStatus, request.status())
+                .eq(StringUtils.hasText(request.period()), EvalTask::getPeriod, request.period())
+                .eq(StringUtils.hasText(request.replayStatus()), EvalTask::getReplayStatus, request.replayStatus())
+                .like(StringUtils.hasText(request.objectName()), EvalTask::getObjectName, request.objectName())
+                .and(StringUtils.hasText(request.keyword()), w -> w
+                        .like(EvalTask::getTitle, request.keyword())
+                        .or().like(EvalTask::getTaskNo, request.keyword())
+                        .or().like(EvalTask::getObjectName, request.keyword()))
+                .orderByDesc(EvalTask::getCreateTime);
+        if (Boolean.TRUE.equals(request.overdue())) {
+            wrapper.lt(EvalTask::getDeadline, LocalDateTime.now())
+                    .in(EvalTask::getStatus, List.of("DRAFT", "CONFIRMED"));
+        }
+        IPage<EvalTask> page = taskMapper.selectPage(
+                PageUtils.createPage(PageUtils.normalizePageNum(request.page()),
+                        PageUtils.normalizePageSize(request.pageSize())), wrapper);
+        page.getRecords().forEach(this::decorate);
+        return PageResult.of(page);
+    }
+
+    public Map<String, Object> overview(String period) {
+        List<EvalTask> rows = taskMapper.selectList(new LambdaQueryWrapper<EvalTask>()
+                .in(EvalTask::getOrgId, bizScope.readableOrgIds())
+                .eq(StringUtils.hasText(period), EvalTask::getPeriod, period));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("total", rows.size());
+        result.put("draft", rows.stream().filter(item -> "DRAFT".equals(item.getStatus())).count());
+        result.put("confirmed", rows.stream().filter(item -> "CONFIRMED".equals(item.getStatus())).count());
+        result.put("reported", rows.stream().filter(item -> "REPORTED".equals(item.getStatus())).count());
+        result.put("cancelled", rows.stream().filter(item -> "CANCELLED".equals(item.getStatus())).count());
+        result.put("overdue", rows.stream().filter(this::isOverdue).count());
+        Map<String, Long> byType = new LinkedHashMap<>();
+        for (String type : TYPE_LABELS.keySet()) {
+            byType.put(type, rows.stream().filter(item -> type.equals(item.getEvalType())).count());
+        }
+        result.put("byType", byType);
+        return result;
+    }
+
+    public List<Map<String, Object>> objects(String evalType, String keyword) {
+        String key = keyword == null ? "" : keyword.strip();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        if ("SYSTEM".equals(evalType) || "CAPABILITY".equals(evalType)) {
+            orgMapper.selectList(new LambdaQueryWrapper<SysOrg>()
+                            .in(SysOrg::getOrgId, bizScope.readableOrgIds())
+                            .eq(SysOrg::getStatus, 1)
+                            .orderByAsc(SysOrg::getOrgId)).stream()
+                    .filter(item -> key.isEmpty() || contains(item.getOrgName(), key))
+                    .forEach(item -> rows.add(object("ORG", item.getOrgId(), item.getOrgName(), "机构")));
+        } else if ("PLAN".equals(evalType)) {
+            planDocMapper.selectList(new LambdaQueryWrapper<PlanDoc>()
+                            .in(PlanDoc::getOrgId, bizScope.readableOrgIds())
+                            .eq(PlanDoc::getStatus, "PUBLISHED")
+                            .orderByDesc(PlanDoc::getUpdateTime)).stream()
+                    .filter(item -> key.isEmpty() || contains(item.getPlanName(), key)
+                            || contains(item.getPlanCode(), key))
+                    .forEach(item -> rows.add(object("PLAN", item.getPlanId(), item.getPlanName(), item.getPlanCode())));
+        } else if (EVENT_TYPES.contains(evalType)) {
+            eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
+                            .in(PlanEvent::getOrgId, bizScope.readableOrgIds())
+                            .eq(PlanEvent::getStatus, "CLOSED")
+                            .orderByDesc(PlanEvent::getClosedAt)).stream()
+                    .filter(item -> key.isEmpty() || contains(item.getTitle(), key)
+                            || contains(item.getEventNo(), key))
+                    .forEach(item -> rows.add(object("EVENT", item.getEventId(), item.getTitle(), item.getEventNo())));
+        }
+        return rows;
+    }
+
+    public Map<String, Object> detail(Long taskId) {
+        EvalTask task = requireReadable(taskId);
+        decorate(task);
+        List<EvalIndicator> dimensions = systemDimensions(task.getIndicatorSystemId());
+        List<EvalScore> scores = scoreMapper.selectList(new LambdaQueryWrapper<EvalScore>()
+                .eq(EvalScore::getTaskId, taskId));
+        Map<Long, EvalScore> byIndicator = scores.stream()
+                .collect(Collectors.toMap(EvalScore::getIndicatorId, Function.identity(), (a, b) -> a));
+        List<Map<String, Object>> dimensionsView = new ArrayList<>();
+        for (EvalIndicator dimension : dimensions) {
+            Map<String, Object> row = node(dimension);
+            List<Map<String, Object>> children = new ArrayList<>();
+            for (EvalIndicator indicator : safeChildren(dimension)) {
+                Map<String, Object> child = node(indicator);
+                child.put("score", byIndicator.get(indicator.getIndicatorId()));
+                children.add(child);
+            }
+            row.put("children", children);
+            dimensionsView.add(row);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("task", task);
+        result.put("dimensions", dimensionsView);
+        result.put("scores", scores);
+        result.put("editable", "DRAFT".equals(task.getStatus()) && !bizScope.includeChildren());
+        return result;
+    }
+
+    public Map<String, Object> previous(Long taskId) {
+        EvalTask task = requireReadable(taskId);
+        EvalTask previous = taskMapper.selectOne(new LambdaQueryWrapper<EvalTask>()
+                .eq(EvalTask::getOrgId, task.getOrgId())
+                .eq(EvalTask::getEvalType, task.getEvalType())
+                .eq(EvalTask::getObjectType, task.getObjectType())
+                .eq(EvalTask::getObjectId, task.getObjectId())
+                .eq(EvalTask::getStatus, "CONFIRMED")
+                .ne(EvalTask::getTaskId, taskId)
+                .orderByDesc(EvalTask::getConfirmedAt)
+                .last("LIMIT 1"));
+        if (previous == null) {
+            return Map.of();
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("task", previous);
+        result.put("scores", scoreMapper.selectList(new LambdaQueryWrapper<EvalScore>()
+                .eq(EvalScore::getTaskId, previous.getTaskId())));
+        return result;
+    }
+
+    public BigDecimal planScore(Long planId) {
+        EvalTask task = taskMapper.selectOne(new LambdaQueryWrapper<EvalTask>()
+                .eq(EvalTask::getEvalType, "PLAN")
+                .eq(EvalTask::getPlanId, planId)
+                .eq(EvalTask::getStatus, "CONFIRMED")
+                .orderByDesc(EvalTask::getConfirmedAt)
+                .last("LIMIT 1"));
+        return task == null ? null : task.getTotalScore();
+    }
+
+    // ------------------------------------------------------------------ 创建
+    @Transactional(rollbackFor = Exception.class)
+    public Long create(CreateRequest request) {
+        bizScope.assertLocalWrite();
+        if (!StringUtils.hasText(request.evalType()) || !TYPE_LABELS.containsKey(request.evalType())) {
+            throw new ServiceException("评估类型不支持");
+        }
+        if (EVENT_TYPES.contains(request.evalType())) {
+            throw new ServiceException("处置效果与灾害损失评估由事件闭环后自动创建");
+        }
+        Long orgId = bizScope.currentOrgId();
+        String objectType;
+        Long objectId;
+        String objectName;
+        Long planId = null;
+        if ("PLAN".equals(request.evalType())) {
+            PlanDoc plan = planDocMapper.selectById(request.objectId());
+            if (plan == null || !Objects.equals(orgId, plan.getOrgId())) {
+                throw new ServiceException("预案不存在或不属于本机构");
+            }
+            if (!"PUBLISHED".equals(plan.getStatus())) {
+                throw new ServiceException("只能评估已发布的预案");
+            }
+            objectType = "PLAN";
+            objectId = plan.getPlanId();
+            objectName = plan.getPlanName();
+            planId = plan.getPlanId();
+        } else {
+            SysOrg org = orgMapper.selectById(request.objectId() == null ? orgId : request.objectId());
+            if (org == null || !Objects.equals(orgId, org.getOrgId())) {
+                throw new ServiceException("只能评估本机构");
+            }
+            objectType = "ORG";
+            objectId = orgId;
+            objectName = org.getOrgName();
+        }
+        EvalSetting setting = settingOf(orgId);
+        String period = StringUtils.hasText(request.period()) ? request.period().strip()
+                : currentPeriod(setting.getCycleType());
+        long exists = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                .eq(EvalTask::getOrgId, orgId)
+                .eq(EvalTask::getEvalType, request.evalType())
+                .eq(EvalTask::getObjectType, objectType)
+                .eq(EvalTask::getObjectId, objectId)
+                .eq(EvalTask::getPeriod, period)
+                .ne(EvalTask::getStatus, "CANCELLED"));
+        if (exists > 0) {
+            throw new ServiceException("同一对象在同一期间的评估任务已存在");
+        }
+        EvalTask task = newTask(request.evalType(), orgId, objectType, objectId, objectName, period,
+                planId, null, null, setting);
+        task.setEvaluatorId(bizScope.userId());
+        task.setEvaluatorName(userName());
+        task.setPrevTaskId(findPrevTaskId(task));
+        taskMapper.insert(task);
+        initializeScores(task);
+        notifyCreated(task);
+        return task.getTaskId();
+    }
+
+    /**
+     * 事件闭环后创建处置效果与灾害损失评估任务，异常只记录不抛出。
+     *
+     * @param eventId 事件ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void createEventTasks(Long eventId) {
+        PlanEvent event = eventMapper.selectById(eventId);
+        if (event == null) {
+            return;
+        }
+        EventOutcome outcome = outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
+                .eq(EventOutcome::getEventId, eventId).last("LIMIT 1"));
+        if (outcome == null) {
+            return;
+        }
+        EvalSetting setting = settingOf(event.getOrgId());
+        LocalDateTime deadline = event.getClosedAt() == null ? null
+                : event.getClosedAt().plusDays(setting.getEvalDeadlineDays());
+        if (levelAllowed(event.getLevel(), setting.getEffectRequiredLevels())) {
+            createEventTask("EFFECT", event, deadline, setting);
+        }
+        if (levelAllowed(event.getLevel(), setting.getLossRequiredLevels())) {
+            createEventTask("LOSS", event, deadline, setting);
+        }
+    }
+
+    private void createEventTask(String type, PlanEvent event, LocalDateTime deadline, EvalSetting setting) {
+        long exists = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                .eq(EvalTask::getEventId, event.getEventId())
+                .eq(EvalTask::getEvalType, type)
+                .ne(EvalTask::getStatus, "CANCELLED"));
+        if (exists > 0) {
+            return;
+        }
+        EvalTask task = newTask(type, event.getOrgId(), "EVENT", event.getEventId(), event.getTitle(), null,
+                null, event.getEventId(), deadline, setting);
+        task.setTitle(TYPE_LABELS.get(type) + " · " + event.getTitle());
+        taskMapper.insert(task);
+        initializeScores(task);
+        notifyCreated(task);
+    }
+
+    private EvalTask newTask(String type, Long orgId, String objectType, Long objectId, String objectName,
+                             String period, Long planId, Long eventId, LocalDateTime deadline, EvalSetting setting) {
+        EvalTask task = new EvalTask();
+        task.setTaskNo(nextTaskNo(type));
+        task.setEvalType(type);
+        task.setOrgId(orgId);
+        task.setObjectType(objectType);
+        task.setObjectId(objectId);
+        task.setObjectName(objectName);
+        task.setPeriod(period);
+        task.setPlanId(planId);
+        task.setEventId(eventId);
+        task.setTitle(TYPE_LABELS.get(type) + " · " + objectName + (StringUtils.hasText(period) ? "（" + period + "）" : ""));
+        task.setStatus("DRAFT");
+        task.setReplayStatus(EVENT_TYPES.contains(type) ? "NONE" : "NOT_REQUIRED");
+        EvalIndicatorSystem system = resolveSystem(type, orgId);
+        task.setIndicatorSystemId(system == null ? null : system.getSystemId());
+        task.setDeadline(deadline);
+        task.setCostStatus("NONE");
+        task.setLossStatus("NONE");
+        if (!EVENT_TYPES.contains(type) && system == null) {
+            throw new ServiceException("没有可用的已发布指标体系，请先在业务配置中发布");
+        }
+        return task;
+    }
+
+    private Long findPrevTaskId(EvalTask task) {
+        EvalTask previous = taskMapper.selectOne(new LambdaQueryWrapper<EvalTask>()
+                .eq(EvalTask::getOrgId, task.getOrgId())
+                .eq(EvalTask::getEvalType, task.getEvalType())
+                .eq(EvalTask::getObjectType, task.getObjectType())
+                .eq(EvalTask::getObjectId, task.getObjectId())
+                .eq(EvalTask::getStatus, "CONFIRMED")
+                .orderByDesc(EvalTask::getConfirmedAt)
+                .last("LIMIT 1"));
+        return previous == null ? null : previous.getTaskId();
+    }
+
+    private void initializeScores(EvalTask task) {
+        if (task.getIndicatorSystemId() == null) {
+            return;
+        }
+        List<EvalIndicator> dimensions = systemDimensions(task.getIndicatorSystemId());
+        Map<String, IndicatorCalculator> byCode = calculatorMap();
+        EvalCalculatorContext context = new EvalCalculatorContext(task.getOrgId(), task.getEventId(),
+                task.getPlanId(), task.getPeriod());
+        for (EvalIndicator dimension : dimensions) {
+            for (EvalIndicator indicator : safeChildren(dimension)) {
+                EvalScore score = new EvalScore();
+                score.setTaskId(task.getTaskId());
+                score.setIndicatorId(indicator.getIndicatorId());
+                score.setManualFlag(0);
+                score.setNotApplicable(0);
+                if ("FORMULA".equals(indicator.getScoreType()) && indicator.getCalcCode() != null) {
+                    IndicatorCalculator calculator = byCode.get(indicator.getCalcCode());
+                    if (calculator != null) {
+                        CalcResult result = calculator.calculate(context);
+                        score.setAutoValueText(result.valueText());
+                        if (result.hasData()) {
+                            score.setAutoScore(scoreEngine.normalizeScore(result.score()));
+                            score.setScore(score.getAutoScore());
+                        }
+                    }
+                }
+                scoreMapper.insert(score);
+            }
+        }
+        recalculate(task, dimensions, null);
+    }
+
+    // ------------------------------------------------------------------ 评分
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> calculate(Long taskId) {
+        EvalTask task = requireWritableTask(taskId);
+        List<EvalIndicator> dimensions = systemDimensions(task.getIndicatorSystemId());
+        List<EvalScore> scores = scoreMapper.selectList(new LambdaQueryWrapper<EvalScore>()
+                .eq(EvalScore::getTaskId, taskId));
+        Map<Long, EvalScore> byIndicator = scores.stream()
+                .collect(Collectors.toMap(EvalScore::getIndicatorId, Function.identity(), (a, b) -> a));
+        Map<String, IndicatorCalculator> byCode = calculatorMap();
+        EvalCalculatorContext context = new EvalCalculatorContext(task.getOrgId(), task.getEventId(),
+                task.getPlanId(), task.getPeriod());
+        for (EvalIndicator dimension : dimensions) {
+            for (EvalIndicator indicator : safeChildren(dimension)) {
+                if (!"FORMULA".equals(indicator.getScoreType()) || indicator.getCalcCode() == null) {
+                    continue;
+                }
+                IndicatorCalculator calculator = byCode.get(indicator.getCalcCode());
+                EvalScore score = byIndicator.get(indicator.getIndicatorId());
+                if (calculator == null || score == null) {
+                    continue;
+                }
+                CalcResult result = calculator.calculate(context);
+                score.setAutoValueText(result.valueText());
+                score.setAutoScore(result.hasData() ? scoreEngine.normalizeScore(result.score()) : null);
+                if (!Integer.valueOf(1).equals(score.getManualFlag())) {
+                    score.setScore(score.getAutoScore());
+                }
+                scoreMapper.updateById(score);
+            }
+        }
+        recalculate(task, dimensions, byIndicator);
+        return detail(taskId);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> saveScores(Long taskId, ScoreRequest request) {
+        EvalTask task = requireWritableTask(taskId);
+        List<EvalIndicator> dimensions = systemDimensions(task.getIndicatorSystemId());
+        Map<Long, EvalIndicator> indicators = new HashMap<>();
+        dimensions.forEach(dimension -> safeChildren(dimension)
+                .forEach(indicator -> indicators.put(indicator.getIndicatorId(), indicator)));
+        if (request.scores() != null) {
+            for (ScoreInput input : request.scores()) {
+                EvalIndicator indicator = indicators.get(input.indicatorId());
+                if (indicator == null) {
+                    continue;
+                }
+                EvalScore score = scoreMapper.selectOne(new LambdaQueryWrapper<EvalScore>()
+                        .eq(EvalScore::getTaskId, taskId)
+                        .eq(EvalScore::getIndicatorId, input.indicatorId())
+                        .last("LIMIT 1"));
+                if (score == null) {
+                    score = new EvalScore();
+                    score.setTaskId(taskId);
+                    score.setIndicatorId(input.indicatorId());
+                }
+                applyScore(score, indicator, input);
+                if (score.getScoreId() == null) {
+                    scoreMapper.insert(score);
+                } else {
+                    scoreMapper.updateById(score);
+                }
+            }
+        }
+        if (request.conclusion() != null) {
+            task.setConclusion(request.conclusion());
+        }
+        if (request.problems() != null) {
+            task.setProblems(request.problems());
+        }
+        if (request.suggestions() != null) {
+            task.setSuggestions(request.suggestions());
+        }
+        task.setEvaluatorId(bizScope.userId());
+        task.setEvaluatorName(userName());
+        task.setEvaluatedAt(LocalDateTime.now());
+        recalculate(task, dimensions, null);
+        return detail(taskId);
+    }
+
+    private void applyScore(EvalScore score, EvalIndicator indicator, ScoreInput input) {
+        score.setTargetText(input.targetText());
+        score.setActualText(input.actualText());
+        score.setDiffText(input.diffText());
+        score.setEvidenceAttachmentIds(input.evidenceAttachmentIds());
+        score.setRemark(input.remark());
+        score.setGradeLabel(input.gradeLabel());
+        boolean notApplicable = Integer.valueOf(1).equals(input.notApplicable());
+        score.setNotApplicable(notApplicable ? 1 : 0);
+        if (notApplicable) {
+            if (!StringUtils.hasText(input.naReason())) {
+                throw new ServiceException("指标“" + indicator.getIndicatorName() + "”标记为不适用时必须填写理由");
+            }
+            score.setNaReason(input.naReason());
+            score.setScore(null);
+            score.setManualFlag(0);
+            return;
+        }
+        score.setNaReason(null);
+        BigDecimal value = input.score();
+        if (value == null && StringUtils.hasText(input.gradeLabel())) {
+            value = scoreOfLabel(indicator.getGradeOptions(), input.gradeLabel());
+        }
+        if (Integer.valueOf(1).equals(input.manualFlag())) {
+            if ("FORMULA".equals(indicator.getScoreType()) && score.getAutoScore() != null
+                    && !StringUtils.hasText(input.overrideReason())) {
+                throw new ServiceException("自动取数指标改为人工打分时必须填写理由");
+            }
+            score.setManualFlag(1);
+            score.setOverrideReason(input.overrideReason());
+        } else {
+            score.setManualFlag(0);
+            score.setOverrideReason(null);
+        }
+        score.setScore(scoreEngine.normalizeScore(value));
+    }
+
+    private BigDecimal scoreOfLabel(String gradeOptions, String label) {
+        if (!StringUtils.hasText(gradeOptions)) {
+            return null;
+        }
+        try {
+            List<Map<String, Object>> options = objectMapper.readValue(gradeOptions, List.class);
+            for (Map<String, Object> option : options) {
+                if (label.equals(String.valueOf(option.get("name")))) {
+                    Object score = option.get("score");
+                    return score == null ? null : new BigDecimal(String.valueOf(score));
+                }
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------ 状态
+    @Transactional(rollbackFor = Exception.class)
+    public void confirm(Long taskId) {
+        EvalTask task = requireWritableTask(taskId);
+        if (EVENT_TYPES.contains(task.getEvalType()) && !"REPLAYED".equals(task.getReplayStatus())) {
+            throw new ServiceException("请先完成事件过程再现");
+        }
+        List<EvalIndicator> dimensions = systemDimensions(task.getIndicatorSystemId());
+        List<EvalScore> scores = scoreMapper.selectList(new LambdaQueryWrapper<EvalScore>()
+                .eq(EvalScore::getTaskId, taskId));
+        long missing = scores.stream()
+                .filter(score -> !Integer.valueOf(1).equals(score.getNotApplicable()) && score.getScore() == null)
+                .count();
+        if (!dimensions.isEmpty() && missing > 0) {
+            throw new ServiceException("还有 " + missing + " 项指标没有评分，不能确认结果");
+        }
+        if (dimensions.isEmpty() && scores.isEmpty() && !"LOSS".equals(task.getEvalType())) {
+            throw new ServiceException("评估任务还没有评分");
+        }
+        if (!StringUtils.hasText(task.getConclusion())) {
+            throw new ServiceException("请填写评估结论后再确认");
+        }
+        recalculate(task, dimensions, null);
+        EvalTask latest = taskMapper.selectById(taskId);
+        task.setHarmLevel("PLAN".equals(task.getEvalType())
+                ? scoreEngine.harmLevel(dimensions, scores.stream().collect(Collectors.toMap(
+                EvalScore::getIndicatorId, Function.identity(), (a, b) -> a))) : null);
+        task.setStatus("CONFIRMED");
+        task.setConfirmedBy(bizScope.userId());
+        task.setConfirmedAt(LocalDateTime.now());
+        taskMapper.updateById(task);
+        if ("PLAN".equals(task.getEvalType()) && latest.getTotalScore() != null) {
+            notifyPlanLowScore(task);
+        }
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void revoke(Long taskId) {
+        EvalTask task = requireLocalTask(taskId);
+        if (!"CONFIRMED".equals(task.getStatus())) {
+            throw new ServiceException("只有已确认的任务可以撤回");
+        }
+        if (task.getReportId() != null) {
+            throw new ServiceException("已生成报告的任务不能撤回");
+        }
+        task.setStatus("DRAFT");
+        task.setConfirmedBy(null);
+        task.setConfirmedAt(null);
+        taskMapper.updateById(task);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void cancel(Long taskId, String reason) {
+        EvalTask task = requireLocalTask(taskId);
+        if (!Set.of("DRAFT", "CONFIRMED").contains(task.getStatus())) {
+            throw new ServiceException("当前状态不能取消");
+        }
+        if (task.getReportId() != null) {
+            throw new ServiceException("已生成报告的任务不能取消");
+        }
+        if (!StringUtils.hasText(reason)) {
+            throw new ServiceException("请填写取消原因");
+        }
+        task.setStatus("CANCELLED");
+        task.setCancelReason(reason.strip());
+        taskMapper.updateById(task);
+    }
+
+    public String export(Long taskId) {
+        EvalTask task = requireReadable(taskId);
+        List<EvalIndicator> dimensions = systemDimensions(task.getIndicatorSystemId());
+        Map<Long, EvalScore> scores = scoreMapper.selectList(new LambdaQueryWrapper<EvalScore>()
+                        .eq(EvalScore::getTaskId, taskId)).stream()
+                .collect(Collectors.toMap(EvalScore::getIndicatorId, Function.identity(), (a, b) -> a));
+        StringWriter output = new StringWriter();
+        try (var csv = CsvUtil.getWriter(output)) {
+            csv.writeLine("任务编号", task.getTaskNo());
+            csv.writeLine("评估类型", TYPE_LABELS.getOrDefault(task.getEvalType(), task.getEvalType()));
+            csv.writeLine("评估对象", task.getObjectName());
+            csv.writeLine("评估期间", task.getPeriod());
+            csv.writeLine("总分", task.getTotalScore() == null ? "" : task.getTotalScore().toPlainString());
+            csv.writeLine("等级", task.getGrade());
+            csv.writeLine();
+            csv.writeLine("维度", "指标", "权重", "评分方式", "得分", "不适用", "实际值", "说明");
+            for (EvalIndicator dimension : dimensions) {
+                for (EvalIndicator indicator : safeChildren(dimension)) {
+                    EvalScore score = scores.get(indicator.getIndicatorId());
+                    csv.writeLine(dimension.getIndicatorName(), indicator.getIndicatorName(),
+                            indicator.getWeight() == null ? "" : indicator.getWeight().toPlainString(),
+                            indicator.getScoreType(),
+                            score == null || score.getScore() == null ? "" : score.getScore().toPlainString(),
+                            score != null && Integer.valueOf(1).equals(score.getNotApplicable()) ? "是" : "否",
+                            score == null ? "" : safe(score.getAutoValueText()),
+                            score == null ? "" : safe(score.getRemark()));
+                }
+            }
+        }
+        return "\uFEFF" + output;
+    }
+
+    // ------------------------------------------------------------------ 调度
+    /**
+     * 按周期为各机构创建体系与能力评估任务，已存在则跳过。
+     *
+     * @return 新建任务数
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int createPeriodicTasks() {
+        int count = 0;
+        List<SysOrg> orgs = orgMapper.selectList(new LambdaQueryWrapper<SysOrg>().eq(SysOrg::getStatus, 1));
+        for (SysOrg org : orgs) {
+            EvalSetting setting = settingOf(org.getOrgId());
+            String period = currentPeriod(setting.getCycleType());
+            for (String type : List.of("SYSTEM", "CAPABILITY")) {
+                long exists = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                        .eq(EvalTask::getOrgId, org.getOrgId())
+                        .eq(EvalTask::getEvalType, type)
+                        .eq(EvalTask::getObjectId, org.getOrgId())
+                        .eq(EvalTask::getPeriod, period)
+                        .ne(EvalTask::getStatus, "CANCELLED"));
+                if (exists > 0) {
+                    continue;
+                }
+                EvalTask task = newTask(type, org.getOrgId(), "ORG", org.getOrgId(), org.getOrgName(),
+                        period, null, null, null, setting);
+                task.setPrevTaskId(findPrevTaskId(task));
+                taskMapper.insert(task);
+                initializeScores(task);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * 截止提醒：距截止 7 天提醒一次，逾期后每 7 天提醒一次。
+     *
+     * @return 发送条数
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int scanDeadlines() {
+        LocalDateTime now = LocalDateTime.now();
+        List<EvalTask> tasks = taskMapper.selectList(new LambdaQueryWrapper<EvalTask>()
+                .eq(EvalTask::getStatus, "DRAFT")
+                .isNotNull(EvalTask::getDeadline));
+        int count = 0;
+        for (EvalTask task : tasks) {
+            long days = java.time.Duration.between(now, task.getDeadline()).toDays();
+            String scene;
+            String dateKey;
+            if (days >= 0 && days <= 7) {
+                scene = "EVAL_TASK_DUE";
+                dateKey = "DUE:" + task.getTaskNo();
+            } else if (days < 0 && (Math.abs(days) == 1 || Math.abs(days) % 7 == 0)) {
+                scene = "EVAL_TASK_OVERDUE";
+                dateKey = "OVERDUE:" + task.getTaskNo() + ":" + Math.abs(days);
+            } else {
+                continue;
+            }
+            Map<String, String> vars = new LinkedHashMap<>();
+            SysOrg org = orgMapper.selectById(task.getOrgId());
+            vars.put("orgName", org == null ? "" : org.getOrgName());
+            vars.put("taskTitle", task.getTitle());
+            vars.put("deadline", task.getDeadline().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
+            push(task.getOrgId(), scene, task, taskPath(task), scene + ":" + dateKey, vars, "eval:task:score");
+            count++;
+        }
+        return count;
+    }
+
+    private String taskPath(EvalTask task) {
+        return switch (task.getEvalType()) {
+            case "SYSTEM" -> "/evaluation/system";
+            case "CAPABILITY" -> "/evaluation/capability";
+            case "PLAN" -> "/evaluation/plan";
+            case "LOSS" -> "/evaluation/loss";
+            default -> "/evaluation/effect";
+        };
+    }
+
+    // ------------------------------------------------------------------ 内部
+    private void recalculate(EvalTask task, List<EvalIndicator> dimensions, Map<Long, EvalScore> scoreMap) {
+        List<EvalScore> scores = scoreMap == null
+                ? scoreMapper.selectList(new LambdaQueryWrapper<EvalScore>().eq(EvalScore::getTaskId, task.getTaskId()))
+                : new ArrayList<>(scoreMap.values());
+        Map<Long, EvalScore> byIndicator = scores.stream()
+                .collect(Collectors.toMap(EvalScore::getIndicatorId, Function.identity(), (a, b) -> a));
+        EvalIndicatorSystem system = task.getIndicatorSystemId() == null ? null
+                : systemMapper.selectById(task.getIndicatorSystemId());
+        EvalScoreEngine.Summary summary = scoreEngine.calculate(dimensions, byIndicator,
+                system == null ? null : system.getGradeConfig());
+        task.setTotalScore(summary.totalScore());
+        task.setGrade(summary.grade());
+        taskMapper.updateById(task);
+    }
+
+    private EvalTask requireReadable(Long taskId) {
+        EvalTask task = taskMapper.selectById(taskId);
+        if (task == null) {
+            throw new ServiceException("评估任务不存在");
+        }
+        bizScope.assertReadable(task.getOrgId());
+        return task;
+    }
+
+    private EvalTask requireWritableTask(Long taskId) {
+        EvalTask task = requireLocalTask(taskId);
+        if (!"DRAFT".equals(task.getStatus())) {
+            throw new ServiceException("当前状态不能修改评分，请先撤回确认");
+        }
+        return task;
+    }
+
+    private EvalTask requireLocalTask(Long taskId) {
+        EvalTask task = requireReadable(taskId);
+        bizScope.assertLocalWrite();
+        if (!Objects.equals(bizScope.currentOrgId(), task.getOrgId())) {
+            throw new ServiceException("只能办理本机构的评估任务");
+        }
+        return task;
+    }
+
+    private EvalIndicatorSystem resolveSystem(String evalType, Long orgId) {
+        EvalIndicatorSystem system = systemMapper.selectOne(new LambdaQueryWrapper<EvalIndicatorSystem>()
+                .eq(EvalIndicatorSystem::getEvalType, evalType)
+                .eq(EvalIndicatorSystem::getOrgId, orgId)
+                .eq(EvalIndicatorSystem::getStatus, "PUBLISHED")
+                .orderByDesc(EvalIndicatorSystem::getVersionNo)
+                .orderByDesc(EvalIndicatorSystem::getSystemId)
+                .last("LIMIT 1"));
+        if (system != null) {
+            return system;
+        }
+        return systemMapper.selectOne(new LambdaQueryWrapper<EvalIndicatorSystem>()
+                .eq(EvalIndicatorSystem::getEvalType, evalType)
+                .eq(EvalIndicatorSystem::getOrgId, 0L)
+                .eq(EvalIndicatorSystem::getStatus, "PUBLISHED")
+                .orderByDesc(EvalIndicatorSystem::getVersionNo)
+                .orderByDesc(EvalIndicatorSystem::getSystemId)
+                .last("LIMIT 1"));
+    }
+
+    private List<EvalIndicator> systemDimensions(Long systemId) {
+        if (systemId == null) {
+            return List.of();
+        }
+        List<EvalIndicator> all = indicatorMapper.selectList(new LambdaQueryWrapper<EvalIndicator>()
+                .eq(EvalIndicator::getSystemId, systemId)
+                .orderByAsc(EvalIndicator::getLevel)
+                .orderByAsc(EvalIndicator::getSortOrder)
+                .orderByAsc(EvalIndicator::getIndicatorId));
+        List<EvalIndicator> dimensions = new ArrayList<>();
+        Map<Long, EvalIndicator> byId = new LinkedHashMap<>();
+        for (EvalIndicator row : all) {
+            if (Integer.valueOf(1).equals(row.getLevel())) {
+                row.setChildren(new ArrayList<>());
+                dimensions.add(row);
+                byId.put(row.getIndicatorId(), row);
+            }
+        }
+        for (EvalIndicator row : all) {
+            if (Integer.valueOf(2).equals(row.getLevel())) {
+                EvalIndicator parent = byId.get(row.getParentId());
+                if (parent != null) {
+                    parent.getChildren().add(row);
+                }
+            }
+        }
+        return dimensions;
+    }
+
+    private Map<String, IndicatorCalculator> calculatorMap() {
+        return calculators.stream().collect(Collectors.toMap(IndicatorCalculator::code, item -> item, (a, b) -> a));
+    }
+
+    private EvalSetting settingOf(Long orgId) {
+        EvalSetting setting = settingMapper.selectOne(new LambdaQueryWrapper<EvalSetting>()
+                .eq(EvalSetting::getOrgId, orgId).last("LIMIT 1"));
+        if (setting != null) {
+            return setting;
+        }
+        setting = new EvalSetting();
+        setting.setOrgId(orgId);
+        setting.setCycleType("YEAR");
+        setting.setEffectRequiredLevels("Ⅰ级,Ⅱ级,Ⅲ级");
+        setting.setLossRequiredLevels("Ⅰ级,Ⅱ级,Ⅲ级");
+        setting.setEvalDeadlineDays(30);
+        setting.setPlanLowScoreLine(BigDecimal.valueOf(70));
+        return setting;
+    }
+
+    private boolean levelAllowed(String level, String allowed) {
+        if (!StringUtils.hasText(level)) {
+            return false;
+        }
+        for (String item : allowed.split(",")) {
+            if (level.strip().equals(item.strip())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String currentPeriod(String cycle) {
+        LocalDate today = LocalDate.now();
+        if ("QUARTER".equals(cycle)) {
+            int quarter = (today.getMonthValue() - 1) / 3 + 1;
+            return today.getYear() + "年第" + "一二三四".charAt(quarter - 1) + "季度";
+        }
+        if ("HALF_YEAR".equals(cycle)) {
+            return today.getYear() + "年" + (today.getMonthValue() <= 6 ? "上" : "下") + "半年";
+        }
+        return today.getYear() + "年度";
+    }
+
+    private String nextTaskNo(String type) {
+        String prefix = TYPE_PREFIX.get(type) + "-" + LocalDate.now().format(MONTH) + "-";
+        long count = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                .likeRight(EvalTask::getTaskNo, prefix));
+        return prefix + String.format("%03d", count + 1);
+    }
+
+    private void decorate(EvalTask task) {
+        task.setOverdue(isOverdue(task));
+        SysOrg org = orgMapper.selectById(task.getOrgId());
+        task.setOrgName(org == null ? "" : org.getOrgName());
+    }
+
+    private boolean isOverdue(EvalTask task) {
+        return task.getDeadline() != null && task.getDeadline().isBefore(LocalDateTime.now())
+                && Set.of("DRAFT", "CONFIRMED").contains(task.getStatus());
+    }
+
+    private Map<String, Object> node(EvalIndicator indicator) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("indicatorId", indicator.getIndicatorId());
+        row.put("indicatorName", indicator.getIndicatorName());
+        row.put("level", indicator.getLevel());
+        row.put("weight", indicator.getWeight());
+        row.put("scoreType", indicator.getScoreType());
+        row.put("calcCode", indicator.getCalcCode());
+        row.put("gradeOptions", indicator.getGradeOptions());
+        row.put("standardDesc", indicator.getStandardDesc());
+        row.put("evidenceRequired", indicator.getEvidenceRequired());
+        return row;
+    }
+
+    private Map<String, Object> object(String type, Long id, String name, String sub) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("objectType", type);
+        row.put("objectId", id);
+        row.put("name", name);
+        row.put("sub", sub);
+        return row;
+    }
+
+    private void notifyCreated(EvalTask task) {
+        Map<String, String> vars = new LinkedHashMap<>();
+        SysOrg org = orgMapper.selectById(task.getOrgId());
+        vars.put("orgName", org == null ? "" : org.getOrgName());
+        vars.put("taskTitle", task.getTitle());
+        vars.put("deadline", task.getDeadline() == null ? "—"
+                : task.getDeadline().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
+        push(task.getOrgId(), "EVAL_TASK_CREATED", task, "/evaluation/effect",
+                "EVAL_TASK_CREATED:" + task.getTaskNo(), vars, "eval:task:score");
+    }
+
+    private void notifyPlanLowScore(EvalTask task) {
+        EvalSetting setting = settingOf(task.getOrgId());
+        if (task.getTotalScore() == null || setting.getPlanLowScoreLine() == null
+                || task.getTotalScore().compareTo(setting.getPlanLowScoreLine()) >= 0) {
+            return;
+        }
+        Map<String, String> vars = new LinkedHashMap<>();
+        SysOrg org = orgMapper.selectById(task.getOrgId());
+        vars.put("orgName", org == null ? "" : org.getOrgName());
+        vars.put("planName", task.getObjectName());
+        vars.put("score", task.getTotalScore().toPlainString());
+        vars.put("line", setting.getPlanLowScoreLine().toPlainString());
+        push(task.getOrgId(), "EVAL_PLAN_LOW_SCORE", task, "/plan/library",
+                "EVAL_PLAN_LOW_SCORE:" + task.getTaskNo(), vars, "plan:doc:edit");
+    }
+
+    private void push(Long orgId, String scene, EvalTask task, String path, String dedupKey,
+                      Map<String, String> vars, String permission) {
+        String title = templateService.title(orgId, scene, vars);
+        if (!StringUtils.hasText(title)) {
+            return;
+        }
+        List<Long> receivers = noticeService.receiversByPermission(orgId, permission);
+        if (receivers.isEmpty()) {
+            return;
+        }
+        noticeService.push(DutyNoticeMessage.builder()
+                .sceneCode(scene)
+                .orgId(orgId)
+                .bizType("EVAL_TASK")
+                .bizId(task.getTaskId())
+                .bizPath(path)
+                .title(title)
+                .content(templateService.content(orgId, scene, vars))
+                .dedupKey(dedupKey)
+                .receiverIds(receivers)
+                .build());
+    }
+
+    private String userName() {
+        Long userId = bizScope.userId();
+        if (userId == null) {
+            return "系统";
+        }
+        SysUser user = userMapper.selectById(userId);
+        return user == null || !StringUtils.hasText(user.getNickName()) ? String.valueOf(userId) : user.getNickName();
+    }
+
+    private boolean contains(String value, String keyword) {
+        return value != null && value.contains(keyword);
+    }
+
+    private String safe(String value) {
+        return value == null ? "" : value;
+    }
+
+    private List<EvalIndicator> safeChildren(EvalIndicator dimension) {
+        return dimension.getChildren() == null ? List.of() : dimension.getChildren();
+    }
+}

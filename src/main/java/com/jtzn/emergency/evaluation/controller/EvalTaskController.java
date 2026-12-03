@@ -1,0 +1,125 @@
+package com.jtzn.emergency.evaluation.controller;
+
+import com.jtzn.emergency.common.ApiResult;
+import com.jtzn.emergency.common.page.PageResult;
+import com.jtzn.emergency.evaluation.entity.EvalTask;
+import com.jtzn.emergency.evaluation.service.EvalTaskService;
+import jakarta.annotation.Resource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 应急评估任务。
+ */
+@RestController
+@RequestMapping("/emgEvalTask")
+public class EvalTaskController {
+
+    @Resource
+    private EvalTaskService taskService;
+
+    public record CancelRequest(String reason) {
+    }
+
+    @PostMapping("/page")
+    @PreAuthorize("hasAuthority('eval:task:view')")
+    public ApiResult<PageResult<EvalTask>> page(@RequestBody EvalTaskService.PageRequest request) {
+        return ApiResult.ok(taskService.page(request));
+    }
+
+    @GetMapping("/overview")
+    @PreAuthorize("hasAuthority('eval:task:view')")
+    public ApiResult<Map<String, Object>> overview(@RequestParam(required = false) String period) {
+        return ApiResult.ok(taskService.overview(period));
+    }
+
+    @GetMapping("/objects")
+    @PreAuthorize("hasAuthority('eval:task:view')")
+    public ApiResult<List<Map<String, Object>>> objects(@RequestParam String evalType,
+                                                        @RequestParam(required = false) String keyword) {
+        return ApiResult.ok(taskService.objects(evalType, keyword));
+    }
+
+    @PostMapping
+    @PreAuthorize("hasAuthority('eval:task:score')")
+    public ApiResult<Long> create(@RequestBody EvalTaskService.CreateRequest request) {
+        return ApiResult.ok(taskService.create(request));
+    }
+
+    @GetMapping("/{id}")
+    @PreAuthorize("hasAuthority('eval:task:view')")
+    public ApiResult<Map<String, Object>> detail(@PathVariable Long id) {
+        return ApiResult.ok(taskService.detail(id));
+    }
+
+    @PostMapping("/{id}/calculate")
+    @PreAuthorize("hasAuthority('eval:task:score')")
+    public ApiResult<Map<String, Object>> calculate(@PathVariable Long id) {
+        return ApiResult.ok(taskService.calculate(id));
+    }
+
+    @PutMapping("/{id}/scores")
+    @PreAuthorize("hasAuthority('eval:task:score')")
+    public ApiResult<Map<String, Object>> saveScores(@PathVariable Long id,
+                                                     @RequestBody EvalTaskService.ScoreRequest request) {
+        return ApiResult.ok(taskService.saveScores(id, request));
+    }
+
+    @PostMapping("/{id}/confirm")
+    @PreAuthorize("hasAuthority('eval:task:confirm')")
+    public ApiResult<Void> confirm(@PathVariable Long id) {
+        taskService.confirm(id);
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/{id}/revoke")
+    @PreAuthorize("hasAuthority('eval:task:confirm')")
+    public ApiResult<Void> revoke(@PathVariable Long id) {
+        taskService.revoke(id);
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/{id}/cancel")
+    @PreAuthorize("hasAuthority('eval:task:confirm')")
+    public ApiResult<Void> cancel(@PathVariable Long id, @RequestBody CancelRequest request) {
+        taskService.cancel(id, request.reason());
+        return ApiResult.ok();
+    }
+
+    @GetMapping("/{id}/export")
+    @PreAuthorize("hasAuthority('eval:export')")
+    public ResponseEntity<byte[]> export(@PathVariable Long id) {
+        String content = taskService.export(id);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"eval-task.csv\"")
+                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .body(content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @GetMapping("/{id}/previous")
+    @PreAuthorize("hasAuthority('eval:task:view')")
+    public ApiResult<Map<String, Object>> previous(@PathVariable Long id) {
+        return ApiResult.ok(taskService.previous(id));
+    }
+
+    @GetMapping("/plan-score")
+    @PreAuthorize("hasAuthority('eval:task:view')")
+    public ApiResult<BigDecimal> planScore(@RequestParam Long planId) {
+        return ApiResult.ok(taskService.planScore(planId));
+    }
+}
