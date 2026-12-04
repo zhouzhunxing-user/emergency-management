@@ -123,9 +123,6 @@ public class ResourceKnowledgeService {
         if (!"PENDING".equals(doc.getDocStatus())) {
             throw new ServiceException("该文献不在待审核状态");
         }
-        if (doc.getCreateBy() != null && Objects.equals(doc.getCreateBy(), support.userId())) {
-            throw new ServiceException("不能审核本人提交的文献，请由其他审核人处理");
-        }
         doc.setReviewer(support.userName());
         doc.setReviewNote(remark);
         if (approved) {

@@ -28,6 +28,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -36,7 +37,6 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class DutyAttendanceApplicationService {
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
-    private static final Set<String> APPROVER_ROLES = Set.of("SYS_ADMIN", "BUSINESS_ADMIN", "DUTY_LEADER");
     private final DutyAttendanceApplicationMapper mapper;
     private final DutyAttendanceMapper attendanceMapper;
     private final SysUserMapper userMapper;
@@ -132,13 +132,64 @@ public class DutyAttendanceApplicationService {
         mapper.updateById(row);
     }
 
+    /** 销假：已批准的请假由本人或有审批权人员撤销，并恢复对应班次考勤。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void revoke(Long id) {
+        AuthPrincipal actor = writableActor();
+        DutyAttendanceApplication row = mapper.selectById(id);
+        if (row == null || !Objects.equals(row.getOrgId(), actor.orgId())) {
+            throw new ServiceException("请假申请不存在或不在当前机构");
+        }
+        if (!"APPROVED".equals(row.getStatus()) || !"LEAVE".equals(row.getApplicationType())) {
+            throw new ServiceException("只有已批准的请假可以销假");
+        }
+        boolean approver = SecurityUtils.hasAuthority("emg:duty:attendance:approve");
+        if (!actor.userId().equals(row.getApplicantId()) && !approver) {
+            throw new AccessDeniedException("只能撤销本人请假，或由有审批权限的人员办理");
+        }
+        if (orgMapper.lockDutyConfiguration(actor.orgId()) == null) {
+            throw new AccessDeniedException("当前机构不存在");
+        }
+        row.setStatus("CANCELLED");
+        row.setWithdrawnAt(now());
+        row.setReviewRemark(StringUtils.hasText(row.getReviewRemark())
+                ? row.getReviewRemark().trim() + "（已销假）" : "已销假");
+        mapper.updateById(row);
+        revertLeaveAttendance(row);
+    }
+
+    /** 销假后把此前标记为请假的班次恢复为未同步，等外部数据或重新计算覆盖。 */
+    private void revertLeaveAttendance(DutyAttendanceApplication row) {
+        if (row.getStartTime() == null || row.getEndTime() == null) return;
+        List<DutyAttendance> targets = attendanceMapper.selectList(new LambdaQueryWrapper<DutyAttendance>()
+                .eq(DutyAttendance::getOrgId, row.getOrgId())
+                .eq(DutyAttendance::getUserId, row.getApplicantId())
+                .eq(DutyAttendance::getAttendanceStatus, DutyAttendanceStatus.LEAVE)
+                .ge(DutyAttendance::getAttendanceDate, row.getStartTime().toLocalDate())
+                .le(DutyAttendance::getAttendanceDate, row.getEndTime().toLocalDate())
+                .last("FOR UPDATE"));
+        for (DutyAttendance attendance : targets) {
+            if (!DutyAttendanceStatus.onLeave(attendance.getScheduledStart(), attendance.getScheduledEnd(),
+                    attendance.getAttendanceDate(), List.of(row))) {
+                continue;
+            }
+            attendance.setAttendanceStatus("NOT_SYNCED");
+            attendance.setExceptionHandled(0);
+            attendance.setExceptionRemark(null);
+            attendance.setHandledBy(null);
+            attendance.setHandledTime(null);
+            attendance.setLateMinutes(0);
+            attendance.setEarlyMinutes(0);
+            attendanceMapper.updateById(attendance);
+        }
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public void review(Long id, AttendanceApplicationRequest.Review request) {
         AuthPrincipal actor = writableActor();
         requireApprover(actor);
         if (orgMapper.lockDutyConfiguration(actor.orgId()) == null) throw new AccessDeniedException("当前机构不存在");
         DutyAttendanceApplication row = lockPending(id, actor.orgId());
-        if (actor.userId().equals(row.getApplicantId())) throw new AccessDeniedException("不能审批本人申请");
         if ("REJECTED".equals(request.decision()) && !StringUtils.hasText(request.remark())) {
             throw new ServiceException("驳回必须填写审批意见");
         }
@@ -236,9 +287,8 @@ public class DutyAttendanceApplicationService {
     }
 
     private void requireApprover(AuthPrincipal actor) {
-        if (!SecurityUtils.getCurrentAuthorities().contains("emg:duty:attendance:approve")
-                || roleMapper.selectRoleCodesByUserId(actor.userId()).stream().noneMatch(APPROVER_ROLES::contains)) {
-            throw new AccessDeniedException("仅值班长和管理员可审批考勤申请");
+        if (!SecurityUtils.hasAuthority("emg:duty:attendance:approve")) {
+            throw new AccessDeniedException("仅拥有考勤审批权限的人员可审批考勤申请");
         }
     }
 

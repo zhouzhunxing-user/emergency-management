@@ -75,8 +75,8 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class DutyPatrolServiceImpl implements DutyPatrolService {
 
-    private static final Set<String> REPORT_ROLES = Set.of("DUTY_LEADER", "DUTY_OPERATOR", "SYS_ADMIN", "BUSINESS_ADMIN");
-    private static final Set<String> MANAGER_ROLES = Set.of("DUTY_LEADER", "SYS_ADMIN", "BUSINESS_ADMIN");
+    private static final String PERM_REPORT = "emg:duty:patrol:report";
+    private static final String PERM_MANAGE = "emg:duty:patrol:create";
     private static final DateTimeFormatter EXTRA_TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     private static final Set<String> VIDEO_QUALITIES = Set.of("CLEAR", "BLURRY", "STUTTER", "OFFLINE");
@@ -108,16 +108,13 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         List<DutyPatrolTask> tasks = taskMapper.selectList(wrapper);
         Map<Long, DutyRecord> records = loadRecords(tasks);
         Long userId = requireUserId();
-        List<String> roles = currentRoles(userId);
         return tasks.stream().map(task -> {
                     DutyPatrolTaskVO vo = toVO(task, records.get(task.getRecordId()));
                     vo.setExecutable("TODO".equals(task.getTaskStatus())
                             && !SecurityUtils.getCurrentIncludeChildren().orElse(false)
-                            && approvedForExecution(task) && canExecute(task, userId, roles));
+                            && approvedForExecution(task) && canExecute(task, userId));
                     vo.setReviewable("PENDING".equals(task.getPlanReviewStatus())
-                            && !SecurityUtils.getCurrentIncludeChildren().orElse(false)
-                            && !Objects.equals(task.getCreateBy(), userId)
-                            && !Objects.equals(task.getPlanReviewBy(), userId));
+                            && !SecurityUtils.getCurrentIncludeChildren().orElse(false));
                     return vo;
                 })
                 .filter(task -> !StringUtils.hasText(safeParam.getTaskStatus())
@@ -198,7 +195,6 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
             }
             case "APPROVED", "RETURNED" -> {
                 if (!"PENDING".equals(task.getPlanReviewStatus())) throw new ServiceException("仅可审批待审核任务");
-                if (Objects.equals(task.getCreateBy(), actor) || Objects.equals(task.getPlanReviewBy(), actor)) throw new ServiceException("请由其他有审批权的人员审核");
                 if ("RETURNED".equals(action) && remark.isEmpty()) throw new ServiceException("请填写退回原因");
                 task.setPlanReviewStatus(action);
             }
@@ -345,7 +341,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     public Long uploadAttachment(Long taskId, MultipartFile file) {
         DutyPatrolTask task = getRequiredTask(taskId);
         Long userId = requireUserId();
-        if (!canExecute(task, userId, currentRoles(userId))) {
+        if (!canExecute(task, userId)) {
             throw new AccessDeniedException("仅巡查执行人、值班长或管理员可上传现场照片");
         }
         if (file == null || file.isEmpty()) {
@@ -464,15 +460,16 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
             throw new ServiceException("该巡查任务已提交结果");
         }
         Long userId = requireUserId();
-        if (!canExecute(task, userId, currentRoles(userId))) {
+        if (!canExecute(task, userId)) {
             throw new AccessDeniedException("仅巡查执行人、值班长或管理员可提交结果");
         }
         return userId;
     }
 
-    private boolean canExecute(DutyPatrolTask task, Long userId, List<String> roles) {
-        return roles.stream().anyMatch(REPORT_ROLES::contains)
-                && (roles.stream().anyMatch(MANAGER_ROLES::contains) || userId.equals(task.getOwnerId()));
+    private boolean canExecute(DutyPatrolTask task, Long userId) {
+        // 能不能执行看权限码，能执行哪些看是否本人被指派
+        return SecurityUtils.hasAuthority(PERM_REPORT)
+                && (SecurityUtils.hasAuthority(PERM_MANAGE) || userId.equals(task.getOwnerId()));
     }
 
     private void stampExecution(DutyPatrolTask task, Long userId, LocalDateTime when) {
@@ -696,8 +693,8 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
 
     private void assertManager() {
         Long userId = requireUserId();
-        if (currentRoles(userId).stream().noneMatch(MANAGER_ROLES::contains)) {
-            throw new AccessDeniedException("仅值班长或管理员可以管理巡查任务");
+        if (!SecurityUtils.hasAuthority(PERM_MANAGE)) {
+            throw new AccessDeniedException("当前账号没有巡查任务管理权限");
         }
     }
 

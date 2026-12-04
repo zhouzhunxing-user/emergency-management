@@ -50,6 +50,7 @@ import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.mapper.SysUserRoleMapper;
 import com.jtzn.emergency.system.service.OrgScopeService;
+import com.jtzn.emergency.system.service.UserDataScope;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -84,9 +85,6 @@ public class DashboardServiceImpl implements DashboardService {
             List.of("COMPLETED", "CLOSED", "ARCHIVED", "已办结", "已归档");
     private static final List<String> OPEN_STATUSES =
             List.of("PENDING", "PROCESSING", "PENDING_REVIEW");
-    private static final List<String> PRIVILEGED_ROLES =
-            List.of("DUTY_LEADER", "SYS_ADMIN", "BUSINESS_ADMIN");
-    private static final String ROLE_OPERATOR = "DUTY_OPERATOR";
     private static final String STATUS_PUBLISHED = "PUBLISHED";
     private static final String STATUS_REVIEW = "REVIEW";
     private static final String STATUS_PENDING = "PENDING";
@@ -121,6 +119,7 @@ public class DashboardServiceImpl implements DashboardService {
     private final SysOrgMapper orgMapper;
     private final SysUserRoleMapper userRoleMapper;
     private final OrgScopeService orgScopeService;
+    private final UserDataScope userDataScope;
     private final SysUserMapper userMapper;
     private final DutyScheduleMapper scheduleMapper;
     private final DutyScheduleShiftMapper scheduleShiftMapper;
@@ -149,9 +148,7 @@ public class DashboardServiceImpl implements DashboardService {
         Set<Long> orgIds = SecurityUtils.getCurrentIncludeChildren().orElse(false)
                 ? orgScopeService.getOrgAndDescendantIds(currentOrgId)
                 : Set.of(currentOrgId);
-        List<String> roles = userRoleMapper.selectRoleCodesByUserId(userId);
-        boolean operatorOnly = roles.contains(ROLE_OPERATOR)
-                && roles.stream().noneMatch(PRIVILEGED_ROLES::contains);
+        boolean operatorOnly = userDataScope.onlySelf();
         SysOrg org = orgMapper.selectById(currentOrgId);
         if (org == null) {
             throw new ServiceException("当前机构不存在或已被删除");
@@ -185,10 +182,8 @@ public class DashboardServiceImpl implements DashboardService {
         boolean includeChildren = SecurityUtils.getCurrentIncludeChildren().orElse(false);
         Set<Long> orgIds = includeChildren
                 ? orgScopeService.getOrgAndDescendantIds(orgId) : Set.of(orgId);
-        List<String> roles = userRoleMapper.selectRoleCodesByUserId(userId);
         List<String> authorities = SecurityUtils.getCurrentAuthorities();
-        boolean operatorOnly = roles.contains(ROLE_OPERATOR)
-                && roles.stream().noneMatch(PRIVILEGED_ROLES::contains);
+        boolean operatorOnly = userDataScope.onlySelf();
         SysOrg org = orgMapper.selectById(orgId);
         if (org == null) {
             throw new ServiceException("当前机构不存在或已被删除");
@@ -202,7 +197,7 @@ public class DashboardServiceImpl implements DashboardService {
         vo.setOrgName(org.getOrgName());
         vo.setDate(now.toLocalDate().toString());
         vo.setWeekday(now.getDayOfWeek().getDisplayName(TextStyle.FULL, Locale.CHINA));
-        vo.setRoleLabel(roleLabel(roles));
+        vo.setRoleLabel(roleLabel(authorities));
         vo.setMonthPlan(monthPlan(schedule));
         fillShift(vo, schedule, now);
         fillMetrics(vo, orgIds, userId, operatorOnly, todayStart, tomorrowStart);
@@ -410,9 +405,8 @@ public class DashboardServiceImpl implements DashboardService {
             long count = dutyRecordMapper.selectCount(new LambdaQueryWrapper<DutyRecord>()
                     .eq(DutyRecord::getOrgId, orgId)
                     .eq(DutyRecord::getRecordStatus, "PENDING_REVIEW")
-                    .eq(DutyRecord::getReviewStatus, "PENDING")
-                    .and(wrapper -> wrapper.isNull(DutyRecord::getLastSubmitterId)
-                            .or().ne(DutyRecord::getLastSubmitterId, userId)));
+                    .eq(DutyRecord::getReviewStatus, "PENDING"));
+            // 允许自审后，自己提交的事项也计入待复核
             addTodo(vo, "record-review", "待复核事项", "处理完毕待你验收", count, "/duty/records?scope=review");
         }
         if (authorities.contains("emg:duty:handover:review")) {
@@ -792,11 +786,11 @@ public class DashboardServiceImpl implements DashboardService {
      * @param roles 角色
      * @return 描述
      */
-    private String roleLabel(List<String> roles) {
-        if (roles.stream().anyMatch(role -> List.of("SYS_ADMIN", "BUSINESS_ADMIN").contains(role))) {
+    private String roleLabel(List<String> authorities) {
+        if (authorities.contains("emg:duty:handover:review")) {
             return "管理员";
         }
-        if (roles.contains("DUTY_LEADER")) {
+        if (authorities.contains("emg:duty:handover:sign")) {
             return "值班长";
         }
         return "值班员";

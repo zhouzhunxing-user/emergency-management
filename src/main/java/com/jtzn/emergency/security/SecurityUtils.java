@@ -69,4 +69,16 @@ public final class SecurityUtils {
                 .map(grantedAuthority -> grantedAuthority.getAuthority())
                 .toList();
     }
+
+    /**
+     * 当前登录用户是否拥有指定权限码。
+     * <p>
+     * 业务代码判断“能不能操作”一律用本方法，不要按角色编码判断，保证自定义角色勾选权限后即可生效。
+     *
+     * @param authority 权限码，如 emg:duty:handover:sign
+     * @return 是否拥有
+     */
+    public static boolean hasAuthority(String authority) {
+        return authority != null && !authority.isBlank() && getCurrentAuthorities().contains(authority);
+    }
 }

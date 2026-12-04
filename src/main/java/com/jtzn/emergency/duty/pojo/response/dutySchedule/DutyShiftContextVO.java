@@ -59,4 +59,6 @@ public class DutyShiftContextVO {
 
     /** 下一班次未解析到值班长的原因 */
     private String nextHint;
+    /** 本机构交接是否需要主管审核，默认 false */
+    private boolean reviewRequired;
 }

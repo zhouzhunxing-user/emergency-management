@@ -531,9 +531,6 @@ public class ResourceMaterialService {
         if (!"PENDING".equals(move.getStatus())) {
             throw new ServiceException("该单据已处理");
         }
-        if (move.getApplicantId() != null && Objects.equals(move.getApplicantId(), support.userId())) {
-            throw new ServiceException("不能审批本人提交的出入库单，请由其他审批人处理");
-        }
         if (approved) {
             ResourceMaterial material = requireMaterial(move.getMaterialId());
             BigDecimal after = "IN".equals(move.getMoveType())
@@ -671,9 +668,6 @@ public class ResourceMaterialService {
         ResourceTransfer transfer = requireOutboundTransfer(id);
         if (!"PENDING".equals(transfer.getStatus())) {
             throw new ServiceException("该调拨单已处理");
-        }
-        if (transfer.getApplicantId() != null && Objects.equals(transfer.getApplicantId(), support.userId())) {
-            throw new ServiceException("不能审批本人提交的调拨单，请由其他审批人处理");
         }
         if (approved) {
             transfer.setStatus("APPROVED");
@@ -990,9 +984,6 @@ public class ResourceMaterialService {
         }
         if (!"DIFF_PENDING".equals(check.getStatus())) {
             throw new ServiceException("该盘点单不需要审批");
-        }
-        if (check.getCreateBy() != null && Objects.equals(check.getCreateBy(), support.userId())) {
-            throw new ServiceException("不能审批本人发起的盘点单，请由其他审批人处理");
         }
         if (approved) {
             List<ResourceStockCheckItem> items = checkItemMapper.selectList(new LambdaQueryWrapper<ResourceStockCheckItem>()

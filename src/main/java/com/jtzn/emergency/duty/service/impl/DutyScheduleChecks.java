@@ -78,8 +78,15 @@ final class DutyScheduleChecks {
                         .anyMatch(row -> overlaps(assignment.start(), assignment.end(), row.getStartTime(), row.getEndTime())))
                         .toList();
                 if (!away.isEmpty()) {
-                    add(issues, "APPROVED_LEAVE", key, null, title + "与已批准请假重叠",
-                            names(away, users) + "：请调整值班班组。此处不展示请假事由。");
+                    // 单人请假不阻塞整月排班：降级为预警，班组按剩余人员值守，考勤自动记请假
+                    String periods = away.stream()
+                            .flatMap(id -> leaveByUser.get(id).stream()
+                                    .filter(row -> overlaps(assignment.start(), assignment.end(),
+                                            row.getStartTime(), row.getEndTime()))
+                                    .map(row -> timeText(row.getStartTime()) + "~" + timeText(row.getEndTime())))
+                            .distinct().collect(Collectors.joining("、"));
+                    addWarning(issues, "APPROVED_LEAVE", key, null, title + "与已批准请假重叠",
+                            names(away, users) + "，请假时段 " + periods + "；该班次按剩余人员正常值守。此处不展示请假事由。");
                 }
                 assignments.add(assignment);
             }
@@ -175,11 +182,26 @@ final class DutyScheduleChecks {
 
     private static String label(Assignment a) { return a.slot().date() + " " + a.shift().getShiftName(); }
 
+    private static String timeText(LocalDateTime time) {
+        return time == null ? "—" : time.toLocalDate() + " " + time.toLocalTime().withNano(0);
+    }
+
     private static void add(List<DutyScheduleIssueVO> issues, String code, Slot slot, Slot related,
+                            String title, String detail) {
+        add(issues, "BLOCKER", code, slot, related, title, detail);
+    }
+
+    /** 预警级问题：展示给用户但不阻塞发布。 */
+    private static void addWarning(List<DutyScheduleIssueVO> issues, String code, Slot slot, Slot related,
+                                   String title, String detail) {
+        add(issues, "WARNING", code, slot, related, title, detail);
+    }
+
+    private static void add(List<DutyScheduleIssueVO> issues, String level, String code, Slot slot, Slot related,
                             String title, String detail) {
         DutyScheduleIssueVO issue = new DutyScheduleIssueVO();
         issue.setCode(code);
-        issue.setLevel("BLOCKER");
+        issue.setLevel(level);
         if (slot != null) {
             issue.setDutyDate(slot.date());
             issue.setShiftId(slot.shiftId());

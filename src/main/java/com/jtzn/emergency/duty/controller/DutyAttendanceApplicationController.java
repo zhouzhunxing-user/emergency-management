@@ -37,6 +37,13 @@ public class DutyAttendanceApplicationController {
         return ApiResult.ok();
     }
 
+    @PostMapping("/{id}/revoke")
+    @PreAuthorize("hasAuthority('emg:duty:attendance:apply')")
+    public ApiResult<Void> revoke(@PathVariable Long id) {
+        service.revoke(id);
+        return ApiResult.ok(null);
+    }
+
     @PostMapping("/{id}/review")
     @PreAuthorize("hasAuthority('emg:duty:attendance:approve')")
     public ApiResult<Void> review(@PathVariable Long id, @RequestBody @Valid AttendanceApplicationRequest.Review request) {

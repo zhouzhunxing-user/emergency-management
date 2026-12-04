@@ -25,6 +25,7 @@ import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleIssueVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleMetaVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyShiftContextVO;
+import com.jtzn.emergency.duty.service.DutyConfigService;
 import com.jtzn.emergency.duty.service.DutyScheduleService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
@@ -38,6 +39,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.YearMonth;
@@ -62,6 +64,7 @@ import java.util.stream.Stream;
 @RequiredArgsConstructor
 public class DutyScheduleServiceImpl implements DutyScheduleService {
 
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final String STATUS_DRAFT = "DRAFT";
     private static final String STATUS_PUBLISHED = "PUBLISHED";
 
@@ -74,6 +77,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
     private final SysUserMapper userMapper;
     private final SysOrgMapper orgMapper;
     private final DutyAttendanceApplicationMapper applicationMapper;
+    private final DutyConfigService dutyConfigService;
 
     @Override
     public DutyScheduleMetaVO meta() {
@@ -347,8 +351,11 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         DutySchedule schedule = getSchedule(orgId, scheduleId);
         if (STATUS_PUBLISHED.equals(schedule.getStatus())) return;
         DutyScheduleVO vo = buildVO(schedule);
+        // 历史日期已经过去，重发时不再用它拦发布
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         long blockers = vo.getIssues().stream()
                 .filter(issue -> "BLOCKER".equals(issue.getLevel()))
+                .filter(issue -> issue.getDutyDate() == null || !issue.getDutyDate().isBefore(today))
                 .count();
         if (blockers > 0) {
             throw new ServiceException("排班仍有 " + blockers + " 个阻塞问题，不能发布");
@@ -482,6 +489,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
     @Override
     public DutyShiftContextVO shiftContext(LocalDate dutyDate, Long shiftId) {
         DutyShiftContextVO vo = new DutyShiftContextVO();
+        vo.setReviewRequired(reviewRequired(currentOrgId()));
         DutySchedule schedule = monthSchedule(currentOrgId(), YearMonth.from(dutyDate));
         if (schedule == null) {
             vo.setHint("交接单所在月份没有排班，无法按排班带出接班人");
@@ -504,6 +512,11 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
      * @param current  交出班次
      * @return 班次上下文
      */
+    /** 机构是否要求交接主管审核，默认关闭。 */
+    private boolean reviewRequired(Long orgId) {
+        return Integer.valueOf(1).equals(dutyConfigService.getAttendanceRule(orgId).getHandoverReviewRequired());
+    }
+
     private DutyShiftContextVO buildShiftContext(DutySchedule schedule, LocalDate dutyDate, DutyShift current) {
         List<DutyShift> shifts = monthShifts(schedule);
         int index = 0;

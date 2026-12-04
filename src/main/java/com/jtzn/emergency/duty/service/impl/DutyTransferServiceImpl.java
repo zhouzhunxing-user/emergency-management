@@ -143,7 +143,7 @@ public class DutyTransferServiceImpl implements DutyTransferService {
 
     private void requireAssignee(DutyTransferTask task) { if (task.getAssigneeId() == null || !task.getAssigneeId().equals(userId())) throw new AccessDeniedException("仅承办人可办理此任务"); }
     private void requireRequester(DutyTransferTask task) { if (task.getCreateBy() == null || !task.getCreateBy().equals(userId())) throw new AccessDeniedException("仅任务发起人可执行此操作"); }
-    private void requireNotRequester(DutyTransferTask task) { if (task.getCreateBy() != null && task.getCreateBy().equals(userId())) throw new AccessDeniedException("任务发起人不能审批本人提交的任务"); }
+    private void requireNotRequester(DutyTransferTask task) { /* 允许自审：有审批权限即可办理 */ }
     private void append(DutyTransferTask task, String action, String remark, String fromStatus, String toStatus) {
         SysUser actor = userMapper.selectById(userId());
         DutyTransferLog log = new DutyTransferLog(); log.setOrgId(task.getOrgId()); log.setTaskId(task.getTaskId());

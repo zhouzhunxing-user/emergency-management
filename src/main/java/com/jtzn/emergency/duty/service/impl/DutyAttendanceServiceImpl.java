@@ -29,6 +29,7 @@ import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.mapper.SysUserRoleMapper;
 import com.jtzn.emergency.system.service.OrgScopeService;
+import com.jtzn.emergency.system.service.UserDataScope;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -71,6 +72,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     private final SysOrgMapper orgMapper;
     private final SysUserRoleMapper userRoleMapper;
     private final OrgScopeService orgScopeService;
+    private final UserDataScope userDataScope;
     private final DutyAttendanceApplicationMapper applicationMapper;
     private final DutyConfigService configService;
     private final IntegrationSyncLogService integrationSyncLogService;
@@ -649,10 +651,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     }
 
     private boolean isOperator() {
-        List<String> roles = userRoleMapper.selectRoleCodesByUserId(currentUserId());
-        return roles.contains("DUTY_OPERATOR")
-                && !roles.contains("DUTY_LEADER")
-                && roles.stream().noneMatch(role -> "SYS_ADMIN".equals(role) || "BUSINESS_ADMIN".equals(role));
+        return userDataScope.onlySelf();
     }
 
     private Long currentUserId() {

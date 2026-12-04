@@ -53,6 +53,9 @@ public class DutyHandover extends BaseEntity {
     /** 接班值班长姓名 */
     private String incomingLeaderName;
 
+    /** 代班说明：接班人不是排班下一班组长时填写 */
+    private String handoverNote;
+
     /** DRAFT/PENDING/CONFIRMED */
     private String handoverStatus;
 

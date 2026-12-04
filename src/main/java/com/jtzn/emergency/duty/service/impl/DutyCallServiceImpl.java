@@ -48,7 +48,6 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class DutyCallServiceImpl implements DutyCallService {
 
-    private static final Set<String> REGISTER_ROLES = Set.of("DUTY_LEADER", "DUTY_OPERATOR", "SYS_ADMIN", "BUSINESS_ADMIN");
 
     private final DutyCallMapper callMapper;
     private final DutyRecordMapper recordMapper;
@@ -152,8 +151,8 @@ public class DutyCallServiceImpl implements DutyCallService {
             throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再操作");
         }
         Long userId = requireUserId();
-        if (currentRoles(userId).stream().noneMatch(REGISTER_ROLES::contains)) {
-            throw new AccessDeniedException("当前角色不能登记来电");
+        if (!SecurityUtils.hasAuthority("emg:duty:comm:register")) {
+            throw new AccessDeniedException("当前账号没有来电登记权限");
         }
         return userId;
     }

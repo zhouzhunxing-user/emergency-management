@@ -367,9 +367,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     }
 
     private void requireNotOwner(DutyAssuranceTask task) {
-        if (Objects.equals(task.getOwnerId(), userId())) {
-            throw new AccessDeniedException("承办人不能验收自己提交的任务");
-        }
+        /* 允许自审：有验收权限即可办理，操作日志留痕 */
     }
 
     private void requireState(boolean allowed) {

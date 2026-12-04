@@ -101,7 +101,6 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final String STATUS_PENDING = "PENDING";
     private static final String STATUS_CONFIRMED = "CONFIRMED";
-    private static final Set<String> MANAGER_ROLES = Set.of("DUTY_LEADER", "SYS_ADMIN", "BUSINESS_ADMIN");
 
     private final DutyHandoverMapper handoverMapper;
     private final DutyHandoverItemMapper itemMapper;
@@ -330,8 +329,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
      */
     private void assertInitiator(DutyShiftContextVO context) {
         Long userId = requireUserId();
-        if (!currentRoles(userId).contains("DUTY_LEADER")) {
-            throw new AccessDeniedException("交接班只能由值班长办理，请联系当班值班长发起");
+        if (!SecurityUtils.hasAuthority("emg:duty:handover:create")) {
+            throw new AccessDeniedException("当前账号没有发起交接班的权限");
         }
         if (context.isReady() && !Objects.equals(context.getLeaderId(), userId)) {
             throw new AccessDeniedException("当前班次值班长为 " + displayName(context.getLeaderName())
@@ -412,6 +411,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         handover.setIncomingLeaderId(incoming.getUserId());
         handover.setIncomingLeaderName(incoming.getNickName());
+        handover.setHandoverNote(cleanOpinion(request.getHandoverNote()));
         handover.setNotes(notes);
         handover.setHandoverStatus(reviewRequired ? STATUS_REVIEW : STATUS_PENDING);
         handover.setSubmittedAt(now);
@@ -508,8 +508,10 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     @Transactional(rollbackFor = Exception.class)
     public DutyHandoverVO withdraw(Long handoverId) {
         DutyHandover handover = getCurrentOrg(handoverId);
-        if (!STATUS_REVIEW.equals(handover.getHandoverStatus())) {
-            throw new ServiceException("只有审核中的交接单可以撤回，已审核或已签字的请联系办理人");
+        // 签字前都可撤回：审核中与已提交待接班都允许交班人改
+        if (!STATUS_REVIEW.equals(handover.getHandoverStatus())
+                && !STATUS_PENDING.equals(handover.getHandoverStatus())) {
+            throw new ServiceException("已签字的交接单不能撤回，请联系接班人办理退回");
         }
         assertManager();
         if (!Objects.equals(handover.getOutgoingLeaderId(), requireUserId())) {
@@ -527,9 +529,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     }
 
     private boolean isEligibleIncoming(Long userId) {
-        return userRoleMapper.selectRoleCodesByUserId(userId).contains("DUTY_LEADER")
-                && roleMenuMapper.selectPermissionsByUserId(userId).containsAll(
-                        List.of(SIGN_PERMISSION, "emg:duty:handover:list"));
+        return roleMenuMapper.selectPermissionsByUserId(userId).containsAll(
+                List.of(SIGN_PERMISSION, "emg:duty:handover:list"));
     }
 
     private void assertIndependentReviewer(DutyHandover handover) {
@@ -1141,8 +1142,12 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     }
 
     private void assertManager() {
-        if (currentRoles(requireUserId()).stream().noneMatch(MANAGER_ROLES::contains)) {
-            throw new AccessDeniedException("仅值班长或管理员可以操作交接班");
+        // 具体动作由接口权限码精确控制，这里只拦完全没有交接班权限的账号
+        if (!SecurityUtils.hasAuthority("emg:duty:handover:create")
+                && !SecurityUtils.hasAuthority(SIGN_PERMISSION)
+                && !SecurityUtils.hasAuthority("emg:duty:handover:assign")
+                && !SecurityUtils.hasAuthority(REVIEW_PERMISSION)) {
+            throw new AccessDeniedException("当前账号没有交接班操作权限");
         }
     }
 

@@ -31,6 +31,9 @@ public class DutyHandoverVO {
 
     private String incomingLeaderName;
 
+    /** 代班说明 */
+    private String handoverNote;
+
     private String handoverStatus;
 
     private String notes;

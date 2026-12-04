@@ -856,17 +856,14 @@ public class ResourceLedgerService {
     }
 
     /**
-     * 台账审核前置校验：必须是待审核状态，且不能由提交人本人审核。
+     * 台账审核前置校验：必须是待审核状态。允许自审，操作日志留痕。
      *
      * @param auditStatus 当前审核状态
-     * @param createBy    提交人
+     * @param createBy    提交人（保留参数，不再限制）
      */
     private void auditGuard(String auditStatus, Long createBy) {
         if (!"PENDING".equals(auditStatus)) {
             throw new ServiceException("该记录不在待审核状态");
-        }
-        if (createBy != null && Objects.equals(createBy, support.userId())) {
-            throw new ServiceException("不能审核本人提交的记录，请由其他审核人处理");
         }
     }
 

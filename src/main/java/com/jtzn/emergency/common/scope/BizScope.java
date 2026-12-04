@@ -2,23 +2,28 @@ package com.jtzn.emergency.common.scope;
 
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.service.OrgDataScope;
+import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
  * 业务数据范围与只读校验的统一入口。
  * <p>
- * 语义与资源模块的 ResourceSupport 保持一致：本级可读写，含下级为只读监管视图，
- * 平台管理员不受机构范围限制。新模块必须使用本类，不得各自实现。
+ * 语义与资源模块的 ResourceSupport 保持一致：本级可读写，含下级为只读监管视图。
+ * 可读范围严格按当前会话的机构与含下级状态计算，平台管理员在业务模块同样受当前单位约束；
+ * 系统管理的全平台能力由 {@link OrgDataScope} 保留，本类不承担。
+ * 新模块必须使用本类，不得各自实现。
  */
 @Component
 @RequiredArgsConstructor
 public class BizScope {
 
     private final OrgDataScope orgDataScope;
+    private final OrgScopeService orgScopeService;
 
     /**
      * 当前登录机构。
@@ -40,12 +45,18 @@ public class BizScope {
     }
 
     /**
-     * 可读机构范围；平台管理员返回 null 表示不限。
+     * 业务可读机构范围，永不为 null：本级视图返回当前机构，含下级返回本级及全部下级。
+     * <p>
+     * 平台管理员同样遵循当前会话单位，避免切到分公司后仍统计出全省数据。
      *
-     * @return 机构ID列表，null 表示不限
+     * @return 机构ID列表，至少包含当前机构
      */
     public List<Long> readableOrgIds() {
-        return orgDataScope.readableOrgIds();
+        Long orgId = currentOrgId();
+        if (!includeChildren()) {
+            return List.of(orgId);
+        }
+        return new ArrayList<>(orgScopeService.getOrgAndDescendantIds(orgId));
     }
 
     /**

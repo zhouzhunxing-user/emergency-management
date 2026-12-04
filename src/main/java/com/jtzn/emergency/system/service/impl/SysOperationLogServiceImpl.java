@@ -15,6 +15,7 @@ import com.jtzn.emergency.system.pojo.request.OperationLogQueryRequest;
 import com.jtzn.emergency.system.pojo.response.OperationLogVO;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import com.jtzn.emergency.system.service.SysOperationLogService;
+import com.jtzn.emergency.system.service.UserDataScope;
 import com.jtzn.emergency.utils.PageUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -33,13 +34,11 @@ import java.util.stream.Collectors;
 public class SysOperationLogServiceImpl extends ServiceImpl<SysOperationLogMapper, SysOperationLog>
         implements SysOperationLogService {
 
-    private static final String ROLE_OPERATOR = "DUTY_OPERATOR";
-    private static final String ROLE_LEADER = "DUTY_LEADER";
-    private static final String ROLE_BUSINESS_ADMIN = "BUSINESS_ADMIN";
     private static final String ROLE_SYS_ADMIN = "SYS_ADMIN";
 
     private final SysUserRoleMapper userRoleMapper;
     private final OrgScopeService orgScopeService;
+    private final UserDataScope userDataScope;
 
     @Override
     public IPage<OperationLogVO> page(OperationLogQueryRequest param) {
@@ -147,9 +146,8 @@ public class SysOperationLogServiceImpl extends ServiceImpl<SysOperationLogMappe
         if (roles.contains(ROLE_SYS_ADMIN)) {
             return wrapper;
         }
-        boolean operatorOnly = roles.contains(ROLE_OPERATOR)
-                && !roles.contains(ROLE_LEADER) && !roles.contains(ROLE_BUSINESS_ADMIN);
-        if (operatorOnly) {
+        // 能否看全单位由角色数据范围决定，不再按“是不是值班员”推断
+        if (userDataScope.onlySelf()) {
             wrapper.eq(SysOperationLog::getOperatorId, userId);
             return wrapper;
         }

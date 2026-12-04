@@ -121,7 +121,6 @@ public class DutyDocumentService {
     public Map<String, Object> approve(long id, int version, boolean approved, String opinion) {
         AuthPrincipal p = writable(); Map<String,Object> doc = detail(id);
         requireState("PENDING_APPROVAL".equals(doc.get("status")));
-        if (number(doc.get("createBy")) == p.userId()) throw new AccessDeniedException("收发文发起人不能审批本人提交的文件");
         if (!StringUtils.hasText(opinion)) throw new ServiceException("请填写审批意见");
         String to = approved ? "APPROVED" : "RETURNED";
         updateState(id,p,version,"PENDING_APPROVAL",to,approved?"APPROVE":"RETURN",opinion.strip(),approved);

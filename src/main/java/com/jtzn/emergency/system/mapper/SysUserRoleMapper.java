@@ -45,4 +45,13 @@ public interface SysUserRoleMapper extends BaseMapper<SysUserRole> {
             "JOIN sys_role r ON r.role_id = ur.role_id AND r.deleted = 0 AND r.status = 1 " +
             "WHERE ur.user_id = #{userId} AND r.role_code = 'SYS_ADMIN'")
     int countActiveAdminRoles(@Param("userId") Long userId);
+
+    /**
+     * 用户的数据范围，多角色取最大范围（数值最小）；无启用角色按 4（仅本人）。
+     * 1 全部、2 本单位、3 本单位及下级、4 仅本人。
+     */
+    @Select("SELECT COALESCE(MIN(r.data_scope), 4) FROM sys_user_role ur " +
+            "JOIN sys_role r ON r.role_id = ur.role_id AND r.deleted = 0 AND r.status = 1 " +
+            "WHERE ur.user_id = #{userId}")
+    int selectMinDataScopeByUserId(@Param("userId") Long userId);
 }

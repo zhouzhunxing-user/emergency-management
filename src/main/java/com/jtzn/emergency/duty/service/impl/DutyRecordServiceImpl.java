@@ -44,6 +44,7 @@ import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.mapper.SysUserRoleMapper;
 import com.jtzn.emergency.system.pojo.response.UserOption;
 import com.jtzn.emergency.system.service.OrgScopeService;
+import com.jtzn.emergency.system.service.UserDataScope;
 import com.jtzn.emergency.utils.PageUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -96,9 +97,16 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private static final String REVIEW_PENDING = "PENDING";
     private static final String REVIEW_APPROVED = "APPROVED";
     private static final String REVIEW_RETURNED = "RETURNED";
-    private static final String ROLE_LEADER = "DUTY_LEADER";
-    private static final String ROLE_OPERATOR = "DUTY_OPERATOR";
-    private static final Set<String> ADMIN_ROLES = Set.of("SYS_ADMIN", "BUSINESS_ADMIN");
+    /** 登记信息记录所需权限码 */
+    private static final String PERM_CREATE = "emg:duty:record:create";
+    /** 编辑/删除记录所需权限码 */
+    private static final String PERM_EDIT = "emg:duty:record:edit";
+    /** 复核权限码 */
+    private static final String PERM_REVIEW = "emg:duty:record:review";
+    /** 重点关注权限码 */
+    private static final String PERM_FOCUS = "emg:duty:record:focus";
+    /** 归档权限码 */
+    private static final String PERM_ARCHIVE = "emg:duty:record:archive";
 
     private final SysUserRoleMapper userRoleMapper;
     private final SysUserMapper userMapper;
@@ -107,6 +115,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private final DutyRecordAttachmentMapper attachmentMapper;
     private final DutyRecordLogMapper recordLogMapper;
     private final OrgScopeService orgScopeService;
+    private final UserDataScope userDataScope;
     private final ObjectMapper objectMapper;
     private final PlanEventService planEventService;
     private final EventQueryService eventQueryService;
@@ -119,12 +128,11 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     public DutyRecordVO add(DutyRecordAddRequest param) {
         assertLocalView();
         Long userId = requireUserId();
-        List<String> roles = currentRoles(userId);
-        if (roles.contains("SYS_ADMIN")) {
+        if (userRoleMapper.countActiveAdminRoles(userId) > 0) {
             throw new ServiceException("系统管理员不参与值班登记，请使用值班账号操作");
         }
-        if (!canRegister(roles)) {
-            throw new AccessDeniedException("当前角色不能登记信息记录");
+        if (!canRegister()) {
+            throw new AccessDeniedException("当前账号没有信息记录登记权限");
         }
         LocalDateTime happenTime = param.getHappenTime() == null ? LocalDateTime.now() : param.getHappenTime();
         DutyRecord entity = new DutyRecord();
@@ -292,24 +300,13 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void review(DutyRecordReviewRequest param) {
-        assertLeader();
+        assertAuthority(PERM_REVIEW);
         DutyRecord entity = lockCurrentRecord(param.getRecordId());
         if (!STATUS_PENDING_REVIEW.equals(entity.getRecordStatus()) || !REVIEW_PENDING.equals(entity.getReviewStatus())) {
             throw new ServiceException("仅待复核事项可以复核");
         }
         Long userId = requireUserId();
-        Long submitterId = entity.getLastSubmitterId();
-        if (submitterId == null) {
-            DutyRecordLog submitLog = recordLogMapper.selectOne(new LambdaQueryWrapper<DutyRecordLog>()
-                    .eq(DutyRecordLog::getRecordId, entity.getRecordId())
-                    .eq(DutyRecordLog::getAction, "提交复核")
-                    .orderByDesc(DutyRecordLog::getLogId)
-                    .last("LIMIT 1"));
-            submitterId = submitLog == null ? null : submitLog.getOperatorId();
-        }
-        if (userId.equals(submitterId)) {
-            throw new ServiceException("处理人不能复核自己提交的事项，请由其他值班长复核");
-        }
+        // 允许自审：有复核权限即可办理，操作日志留痕
         boolean approved = Boolean.TRUE.equals(param.getApproved());
         if (!approved && !StringUtils.hasText(param.getComment())) {
             throw new ServiceException("退回整改时必须填写整改意见");
@@ -363,7 +360,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     @Transactional(rollbackFor = Exception.class)
     public void focus(DutyRecordFocusRequest param) {
         DutyRecord entity = lockCurrentRecord(param.getRecordId());
-        assertLeader();
+        assertAuthority(PERM_FOCUS);
         if (STATUS_ARCHIVED.equals(entity.getRecordStatus())) {
             throw new ServiceException("已归档事项不能调整关注标记");
         }
@@ -376,7 +373,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     @Transactional(rollbackFor = Exception.class)
     public void archive(Long id) {
         DutyRecord entity = lockCurrentRecord(id);
-        assertLeader();
+        assertAuthority(PERM_ARCHIVE);
         if (!STATUS_COMPLETED.equals(entity.getRecordStatus())) {
             throw new ServiceException("只有已办结事项才能归档");
         }
@@ -397,12 +394,11 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     public DutyRecordVO createFromSource(DutyRecordSourceCommand command) {
         assertLocalView();
         Long userId = requireUserId();
-        List<String> roles = currentRoles(userId);
-        if (roles.contains("SYS_ADMIN")) {
+        if (userRoleMapper.countActiveAdminRoles(userId) > 0) {
             throw new ServiceException("系统管理员不参与值班登记，请使用值班账号操作");
         }
-        if (!canRegister(roles)) {
-            throw new AccessDeniedException("当前角色不能登记信息记录");
+        if (!canRegister()) {
+            throw new AccessDeniedException("当前账号没有信息记录登记权限");
         }
         LocalDateTime happenTime = command.getHappenTime() == null ? LocalDateTime.now() : command.getHappenTime();
         DutyRecord entity = new DutyRecord();
@@ -589,9 +585,8 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
      */
     private LambdaQueryWrapper<DutyRecord> visibleWrapper(Long userId, boolean groupView) {
         LambdaQueryWrapper<DutyRecord> wrapper = buildScopeWrapper(userId);
-        List<String> roles = currentRoles(userId);
-        boolean privileged = roles.contains(ROLE_LEADER) || roles.stream().anyMatch(ADMIN_ROLES::contains);
-        if (!roles.contains(ROLE_OPERATOR) || privileged) {
+        // 能看到本机构全量还是仅本人，由角色数据范围决定
+        if (userDataScope.seesWholeOrg()) {
             return wrapper;
         }
         if (!groupView) {
@@ -714,9 +709,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
             throw new AccessDeniedException("无权访问其他机构的信息记录");
         }
         Long userId = requireUserId();
-        List<String> roles = currentRoles(userId);
-        boolean privileged = roles.contains(ROLE_LEADER) || roles.stream().anyMatch(ADMIN_ROLES::contains);
-        if (roles.contains(ROLE_OPERATOR) && !privileged
+        if (userDataScope.onlySelf()
                 && !isOwnerOrAssignee(entity, userId)
                 && !groupMemberIds(userId).contains(entity.getOwnerId())) {
             throw new AccessDeniedException("无权查看他人的信息记录");
@@ -731,23 +724,18 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private void assertWritableRecord(DutyRecord entity) {
         assertCurrentOrg(entity);
         Long userId = requireUserId();
-        List<String> roles = currentRoles(userId);
-        if (roles.stream().anyMatch(ADMIN_ROLES::contains)) {
+        // 数据范围覆盖本机构的人可兜底编辑未闭环记录；仅本人范围只能动自己登记或被指派的记录。
+        if (userDataScope.seesWholeOrg()) {
             return;
         }
-        // 值班长可兜底编辑本机构任何未闭环记录；值班员只能动自己登记或被指派的记录。
-        if (roles.contains(ROLE_LEADER)) {
-            return;
-        }
-        if (!roles.contains(ROLE_OPERATOR) || !canOperate(entity, userId)) {
-            throw new AccessDeniedException("当前角色或记录归属不允许执行该操作");
+        if (!SecurityUtils.hasAuthority(PERM_EDIT) || !canOperate(entity, userId)) {
+            throw new AccessDeniedException("当前账号或记录归属不允许执行该操作");
         }
     }
 
     /** 值班员、值班长、管理员都能登记；值班长单独值守时必须能自己记。 */
-    private boolean canRegister(List<String> roles) {
-        return roles.contains(ROLE_OPERATOR) || roles.contains(ROLE_LEADER)
-                || roles.stream().anyMatch(ADMIN_ROLES::contains);
+    private boolean canRegister() {
+        return SecurityUtils.hasAuthority(PERM_CREATE);
     }
 
     /**
@@ -758,22 +746,22 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private void assertProcessable(DutyRecord entity) {
         assertCurrentOrg(entity);
         Long userId = requireUserId();
-        List<String> roles = currentRoles(userId);
-        if (roles.contains(ROLE_LEADER) || roles.stream().anyMatch(ADMIN_ROLES::contains)) {
+        if (userDataScope.seesWholeOrg()) {
             return;
         }
-        if (!roles.contains(ROLE_OPERATOR) || !canOperate(entity, userId)) {
-            throw new AccessDeniedException("当前角色或记录归属不允许执行该操作");
+        if (!canOperate(entity, userId)) {
+            throw new AccessDeniedException("当前账号或记录归属不允许执行该操作");
         }
     }
 
     /**
-     * 校验当前用户是值班长。
+     * 校验当前用户拥有指定操作权限。
+     *
+     * @param permission 权限码
      */
-    private void assertLeader() {
-        List<String> roles = currentRoles(requireUserId());
-        if (!roles.contains(ROLE_LEADER) && roles.stream().noneMatch(ADMIN_ROLES::contains)) {
-            throw new AccessDeniedException("仅值班长或管理员可以执行该操作");
+    private void assertAuthority(String permission) {
+        if (!SecurityUtils.hasAuthority(permission)) {
+            throw new AccessDeniedException("当前账号没有该操作权限");
         }
     }
 

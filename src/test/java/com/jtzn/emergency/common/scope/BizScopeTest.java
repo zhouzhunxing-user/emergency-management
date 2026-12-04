@@ -32,7 +32,7 @@ class BizScopeTest {
         security = mockStatic(SecurityUtils.class);
         orgScopeService = mock(OrgScopeService.class);
         userRoleMapper = mock(SysUserRoleMapper.class);
-        bizScope = new BizScope(new OrgDataScope(orgScopeService, userRoleMapper));
+        bizScope = new BizScope(new OrgDataScope(orgScopeService, userRoleMapper), orgScopeService);
     }
 
     @AfterEach
@@ -69,15 +69,25 @@ class BizScopeTest {
     }
 
     @Test
-    void platformAdminIsNotLimitedByOrg() {
+    void platformAdminIsStillLimitedToCurrentSessionOrg() {
         login(4L, false);
         when(userRoleMapper.countActiveAdminRoles(100L)).thenReturn(1);
 
-        assertThat(bizScope.readableOrgIds()).isNull();
+        // 业务口径：平台管理员在业务模块同样只看当前会话单位，不再返回 null（否则统计会出全省）
+        assertThat(bizScope.readableOrgIds()).containsExactly(4L);
         assertThat(bizScope.isPlatformAdmin()).isTrue();
         assertThatCode(() -> bizScope.assertReadable(99L)).doesNotThrowAnyException();
         assertThatCode(() -> bizScope.assertWritable(99L)).doesNotThrowAnyException();
         assertThatCode(bizScope::assertLocalWrite).doesNotThrowAnyException();
+    }
+
+    @Test
+    void platformAdminWithChildrenCoversDescendantsOnly() {
+        login(4L, true);
+        when(userRoleMapper.countActiveAdminRoles(100L)).thenReturn(1);
+        when(orgScopeService.getOrgAndDescendantIds(4L)).thenReturn(Set.of(4L, 5L, 6L));
+
+        assertThat(bizScope.readableOrgIds()).containsExactlyInAnyOrder(4L, 5L, 6L);
     }
 
     private void login(Long orgId, boolean includeChildren) {
