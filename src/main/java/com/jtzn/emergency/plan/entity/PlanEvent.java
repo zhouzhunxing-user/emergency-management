@@ -54,7 +54,7 @@ public class PlanEvent extends BaseEntity {
     private LocalDateTime closedAt;
     private Integer isHistory;
     private String dataSource;
-    /** 处置结果登记状态：NONE 未登记、CONFIRMED 已确认 */
+    /** 处置结果登记状态：NONE 未登记、DRAFT 草稿、CONFIRMED 已确认 */
     private String outcomeStatus;
     private String sourceSystem;
     private String reporter;

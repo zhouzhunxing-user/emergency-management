@@ -45,12 +45,16 @@ public class PlanTemplate extends BaseEntity {
     private String keywords;
     private String version;
     private String status;
+    /** 共享范围：LOCAL本级、DESCENDANTS下级可用、ALL全平台 */
+    private String shareScope;
     /** 数据来源 MANUAL/IMPORT/DEMO */
     private String dataSource;
     @JsonFormat(pattern = "yyyy-MM-dd", timezone = "GMT+8")
     private LocalDate effectiveDate;
     private Integer usageCount;
     private String ownerName;
+    /** 沉淀来源事件ID */
+    private Long sourceEventId;
     private String description;
     @JsonIgnore
     private String nodesJson;
@@ -75,4 +79,6 @@ public class PlanTemplate extends BaseEntity {
     private List<PlanVariable> variables;
     @TableField(exist = false)
     private String orgName;
+    @TableField(exist = false)
+    private Boolean shared;
 }

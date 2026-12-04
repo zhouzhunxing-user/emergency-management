@@ -546,12 +546,27 @@ public class ResourceMaterialService {
 
     @Transactional(rollbackFor = Exception.class)
     public Long createMove(ResourceStockMove request) {
+        return doCreateMove(request, false);
+    }
+
+    /**
+     * 供处置方案一键发起出库申请调用：允许持有物资出库权或事件处置调度权的人员发起。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Long createMoveFromEvent(ResourceStockMove request) {
+        return doCreateMove(request, true);
+    }
+
+    private Long doCreateMove(ResourceStockMove request, boolean allowDispatchPerm) {
         support.assertLocalWrite();
         if (!Set.of("IN", "OUT").contains(request.getMoveType())) {
             throw new ServiceException("出入库类型不正确");
         }
         String requiredPerm = "IN".equals(request.getMoveType()) ? "resource:stock:in" : "resource:stock:out";
-        if (!support.hasPermission(requiredPerm)) {
+        boolean permitted = support.hasPermission(requiredPerm)
+                || (allowDispatchPerm && "OUT".equals(request.getMoveType())
+                && (support.hasPermission("plan:event:push") || support.hasPermission("plan:event:generate")));
+        if (!permitted) {
             throw new AccessDeniedException("IN".equals(request.getMoveType())
                     ? "当前角色没有物资入库权限" : "当前角色没有物资出库权限");
         }

@@ -51,14 +51,42 @@ public class PlanTemplateService {
 
     public List<PlanTemplate> list(String keyword, String eventType, String status) {
         String key = keyword == null ? "" : keyword.strip();
-        List<PlanTemplate> list = templateMapper.selectList(new LambdaQueryWrapper<PlanTemplate>()
-                .in(PlanTemplate::getOrgId, support.readableOrgIds())
+        java.util.Set<Long> readable = support.readableOrgIds();
+        List<PlanTemplate> own = templateMapper.selectList(new LambdaQueryWrapper<PlanTemplate>()
+                .in(PlanTemplate::getOrgId, readable)
                 .eq(StringUtils.hasText(status), PlanTemplate::getStatus, status)
                 .eq(StringUtils.hasText(eventType), PlanTemplate::getEventType, eventType)
                 .orderByDesc(PlanTemplate::getUpdateTime));
-        return list.stream().filter(item -> key.isEmpty() || contains(item.getTemplateName(), key)
+        java.util.Map<Long, PlanTemplate> merged = new java.util.LinkedHashMap<>();
+        own.forEach(item -> {
+            item.setOrgName(support.orgName(item.getOrgId()));
+            item.setShared(false);
+            merged.put(item.getTemplateId(), item);
+        });
+        if (!StringUtils.hasText(status) || "PUBLISHED".equals(status)) {
+            java.util.Set<Long> ancestors = support.ancestorOrgIds(support.currentOrgId());
+            List<PlanTemplate> shared = templateMapper.selectList(new LambdaQueryWrapper<PlanTemplate>()
+                    .eq(PlanTemplate::getStatus, "PUBLISHED")
+                    .eq(StringUtils.hasText(eventType), PlanTemplate::getEventType, eventType)
+                    .and(w -> {
+                        w.eq(PlanTemplate::getShareScope, "ALL");
+                        if (!ancestors.isEmpty()) {
+                            w.or(nested -> nested.eq(PlanTemplate::getShareScope, "DESCENDANTS")
+                                    .in(PlanTemplate::getOrgId, ancestors));
+                        }
+                    })
+                    .orderByDesc(PlanTemplate::getUpdateTime));
+            for (PlanTemplate item : shared) {
+                if (!merged.containsKey(item.getTemplateId())) {
+                    item.setOrgName(support.orgName(item.getOrgId()));
+                    item.setShared(true);
+                    merged.put(item.getTemplateId(), item);
+                }
+            }
+        }
+        return merged.values().stream()
+                .filter(item -> key.isEmpty() || contains(item.getTemplateName(), key)
                         || contains(item.getTemplateCode(), key) || contains(item.getKeywords(), key))
-                .peek(item -> item.setOrgName(support.orgName(item.getOrgId())))
                 .toList();
     }
 
@@ -110,7 +138,9 @@ public class PlanTemplateService {
 
     public PlanTemplate detail(Long id) {
         PlanTemplate template = require(id);
-        if (!support.readableOrgIds().contains(template.getOrgId())) {
+        boolean readable = support.readableOrgIds().contains(template.getOrgId());
+        boolean sharedVisible = !readable && support.isTemplateVisibleTo(template, support.currentOrgId());
+        if (!readable && !sharedVisible) {
             throw new ServiceException("模板不存在或无权查看");
         }
         template.setNodes(support.parseList(template.getNodesJson(), PlanNode.class));
@@ -120,6 +150,7 @@ public class PlanTemplateService {
         template.setVariables(support.parseList(template.getVariablesJson(),
                 com.jtzn.emergency.plan.pojo.PlanVariable.class));
         template.setOrgName(support.orgName(template.getOrgId()));
+        template.setShared(sharedVisible);
         return template;
     }
 
@@ -134,6 +165,7 @@ public class PlanTemplateService {
                     : support.nextNoByMaxId("MB", maxTemplateId()));
             request.setVersion(StringUtils.hasText(request.getVersion()) ? request.getVersion() : "V1.0");
             request.setStatus("DRAFT");
+            request.setShareScope(normalizeShareScope(request.getShareScope()));
             request.setUsageCount(0);
             request.setOwnerName(support.userName());
             request.setDataSource(StringUtils.hasText(request.getDataSource()) ? request.getDataSource() : "MANUAL");
@@ -152,6 +184,9 @@ public class PlanTemplateService {
         request.setTemplateCode(entity.getTemplateCode());
         boolean wasPublished = "PUBLISHED".equals(entity.getStatus());
         request.setStatus(wasPublished ? "DRAFT" : entity.getStatus());
+        request.setShareScope(StringUtils.hasText(request.getShareScope())
+                ? normalizeShareScope(request.getShareScope()) : normalizeShareScope(entity.getShareScope()));
+        request.setSourceEventId(entity.getSourceEventId());
         request.setOwnerName(entity.getOwnerName());
         request.setUsageCount(entity.getUsageCount());
         request.setDataSource(entity.getDataSource());
@@ -267,14 +302,45 @@ public class PlanTemplateService {
     }
 
     /**
-     * 事件匹配可用的已发布模板。
+     * 事件匹配可用的已发布模板：包含本机构模板及上级/全平台共享模板（本机构优先）。
      */
     public List<PlanTemplate> publishedForMatch(Long orgId, String eventType) {
-        return templateMapper.selectList(new LambdaQueryWrapper<PlanTemplate>()
-                .eq(PlanTemplate::getOrgId, orgId)
+        java.util.Set<Long> ancestors = support.ancestorOrgIds(orgId);
+        List<PlanTemplate> rows = templateMapper.selectList(new LambdaQueryWrapper<PlanTemplate>()
                 .eq(PlanTemplate::getStatus, "PUBLISHED")
                 .eq(StringUtils.hasText(eventType), PlanTemplate::getEventType, eventType)
+                .and(w -> {
+                    w.eq(PlanTemplate::getOrgId, orgId)
+                            .or().eq(PlanTemplate::getShareScope, "ALL");
+                    if (!ancestors.isEmpty()) {
+                        w.or(nested -> nested.eq(PlanTemplate::getShareScope, "DESCENDANTS")
+                                .in(PlanTemplate::getOrgId, ancestors));
+                    }
+                })
                 .orderByDesc(PlanTemplate::getUsageCount));
+        return rows.stream()
+                .peek(item -> {
+                    item.setOrgName(support.orgName(item.getOrgId()));
+                    item.setShared(!Objects.equals(item.getOrgId(), orgId));
+                })
+                .sorted((a, b) -> {
+                    boolean aLocal = Objects.equals(a.getOrgId(), orgId);
+                    boolean bLocal = Objects.equals(b.getOrgId(), orgId);
+                    if (aLocal != bLocal) {
+                        return Boolean.compare(bLocal, aLocal);
+                    }
+                    int ua = a.getUsageCount() == null ? 0 : a.getUsageCount();
+                    int ub = b.getUsageCount() == null ? 0 : b.getUsageCount();
+                    return Integer.compare(ub, ua);
+                })
+                .toList();
+    }
+
+    private String normalizeShareScope(String shareScope) {
+        if ("DESCENDANTS".equals(shareScope) || "ALL".equals(shareScope)) {
+            return shareScope;
+        }
+        return "LOCAL";
     }
 
     public void incrementUsage(Long id) {

@@ -197,7 +197,7 @@ public class ResourceMaterialController {
      * @return 生成结果
      */
     @PostMapping("/moves/from-event/{eventId}")
-    @PreAuthorize("hasAuthority('resource:stock:out')")
+    @PreAuthorize("hasAnyAuthority('resource:stock:out', 'plan:event:push', 'plan:event:generate')")
     public ApiResult<Map<String, Object>> createMovesFromEvent(@PathVariable Long eventId) {
         return ApiResult.ok(eventStockService.createFromEvent(eventId));
     }

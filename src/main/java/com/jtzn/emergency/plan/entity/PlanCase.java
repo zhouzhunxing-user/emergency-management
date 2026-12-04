@@ -34,6 +34,8 @@ public class PlanCase extends BaseEntity {
     private LocalDate caseDate;
     private String location;
     private Long planId;
+    /** 沉淀来源事件ID */
+    private Long sourceEventId;
     private String duration;
     private String summary;
     private String resources;

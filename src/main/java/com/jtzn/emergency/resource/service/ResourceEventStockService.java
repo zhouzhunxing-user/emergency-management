@@ -5,10 +5,13 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanDisposal;
+import com.jtzn.emergency.plan.entity.PlanEvent;
 import com.jtzn.emergency.plan.mapper.PlanDisposalMapper;
+import com.jtzn.emergency.plan.mapper.PlanEventMapper;
 import com.jtzn.emergency.resource.entity.ResourceMaterial;
 import com.jtzn.emergency.resource.entity.ResourceStockMove;
 import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
+import com.jtzn.emergency.resource.mapper.ResourceStockMoveMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -17,12 +20,15 @@ import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
- * 按处置方案中的物资需求生成出库申请，自动关联事件。
+ * 按处置方案中的物资需求生成出库申请，自动关联事件并按已申请量幂等防重。
  */
 @Slf4j
 @Service
@@ -30,18 +36,24 @@ import java.util.Map;
 public class ResourceEventStockService {
 
     private static final BigDecimal ZERO = BigDecimal.ZERO;
+    private static final Set<String> ALLOW_EVENT_STATUS = Set.of("GENERATED", "PUSHED", "HANDLING");
 
+    private final PlanEventMapper eventMapper;
     private final PlanDisposalMapper disposalMapper;
     private final ResourceMaterialMapper materialMapper;
+    private final ResourceStockMoveMapper moveMapper;
     private final ResourceMaterialService materialService;
     private final ResourceSupport support;
     private final ObjectMapper objectMapper;
 
     /**
-     * 从方案快照的物资需求生成待审批出库单。
+     * 从方案快照的物资需求生成待审批出库单：
+     * 1. 限定仅 GENERATED/PUSHED/HANDLING 状态的本机构事件可发起；
+     * 2. 优先按快照 materialId 精确匹配台账物资，再退回名称匹配；
+     * 3. 按 (eventId, materialId) 统计未驳回出库单数量防重，支持差额补申并明示缺口。
      *
      * @param eventId 事件ID
-     * @return 生成结果：created 生成明细，skipped 未生成原因，count 生成条数
+     * @return 生成结果：created 生成明细，skipped 未生成/部分缺口说明，shortfalls 缺口明细，count 生成条数
      */
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> createFromEvent(Long eventId) {
@@ -49,9 +61,17 @@ public class ResourceEventStockService {
         if (eventId == null) {
             throw new ServiceException("请选择事件");
         }
+        Long orgId = support.currentOrgId();
+        PlanEvent event = eventMapper.selectById(eventId);
+        if (event == null || !Objects.equals(orgId, event.getOrgId())) {
+            throw new ServiceException("事件不存在或不属于本机构");
+        }
+        if (!ALLOW_EVENT_STATUS.contains(event.getStatus())) {
+            throw new ServiceException("仅已生成方案、已推送或处置中的事件可发起出库申请");
+        }
         PlanDisposal disposal = disposalMapper.selectOne(new LambdaQueryWrapper<PlanDisposal>()
                 .eq(PlanDisposal::getEventId, eventId)
-                .eq(PlanDisposal::getOrgId, support.currentOrgId())
+                .eq(PlanDisposal::getOrgId, orgId)
                 .orderByDesc(PlanDisposal::getDisposalId)
                 .last("LIMIT 1"));
         if (disposal == null) {
@@ -62,25 +82,46 @@ public class ResourceEventStockService {
             throw new ServiceException("处置方案中没有物资需求");
         }
         List<ResourceMaterial> materials = materialMapper.selectList(new LambdaQueryWrapper<ResourceMaterial>()
-                .eq(ResourceMaterial::getOrgId, support.currentOrgId())
+                .eq(ResourceMaterial::getOrgId, orgId)
                 .eq(ResourceMaterial::getStatus, 1));
+        Map<Long, BigDecimal> alreadyRequested = new HashMap<>();
+        moveMapper.selectList(new LambdaQueryWrapper<ResourceStockMove>()
+                        .eq(ResourceStockMove::getOrgId, orgId)
+                        .eq(ResourceStockMove::getEventId, eventId)
+                        .eq(ResourceStockMove::getMoveType, "OUT")
+                        .ne(ResourceStockMove::getStatus, "REJECTED"))
+                .forEach(item -> {
+                    if (item.getMaterialId() != null && item.getQuantity() != null) {
+                        alreadyRequested.merge(item.getMaterialId(), item.getQuantity(), BigDecimal::add);
+                    }
+                });
         List<Map<String, Object>> created = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
+        List<Map<String, Object>> shortfalls = new ArrayList<>();
         for (Map<String, Object> row : resources) {
+            Long snapshotMaterialId = parseLong(row.get("materialId"));
             String name = text(row.get("name"));
             BigDecimal need = decimal(row.get("qty"));
-            if (!StringUtils.hasText(name) || need.compareTo(ZERO) <= 0) {
+            if ((snapshotMaterialId == null && !StringUtils.hasText(name)) || need.compareTo(ZERO) <= 0) {
                 continue;
             }
-            ResourceMaterial material = match(materials, name);
+            ResourceMaterial material = match(materials, snapshotMaterialId, name);
             if (material == null) {
-                skipped.add(name + "：物资台账中没有匹配物资");
+                skipped.add((StringUtils.hasText(name) ? name : "物资#" + snapshotMaterialId) + "：物资台账中没有匹配启用物资");
+                continue;
+            }
+            String unit = StringUtils.hasText(material.getUnit()) ? material.getUnit() : "";
+            BigDecimal already = alreadyRequested.getOrDefault(material.getMaterialId(), ZERO);
+            BigDecimal remaining = need.subtract(already);
+            if (remaining.compareTo(ZERO) <= 0) {
+                skipped.add(material.getMaterialName() + "：已申请 " + fmt(already) + unit + "，满足需求无需重复申请");
                 continue;
             }
             BigDecimal stock = material.getQuantity() == null ? ZERO : material.getQuantity();
-            BigDecimal qty = need.min(stock);
+            BigDecimal qty = remaining.min(stock);
             if (qty.compareTo(ZERO) <= 0) {
-                skipped.add(name + "：库存为 0，无法出库");
+                skipped.add(material.getMaterialName() + "：库存为 0，仍缺 " + fmt(remaining) + unit);
+                shortfalls.add(shortfallRow(material, need, already, ZERO, remaining));
                 continue;
             }
             ResourceStockMove move = new ResourceStockMove();
@@ -89,22 +130,44 @@ public class ResourceEventStockService {
             move.setQuantity(qty);
             move.setWarehouseId(material.getWarehouseId());
             move.setEventId(eventId);
-            move.setNote("方案物资需求生成：需求 " + need.stripTrailingZeros().toPlainString()
-                    + (StringUtils.hasText(material.getUnit()) ? material.getUnit() : ""));
-            Long moveId = materialService.createMove(move);
+            move.setNote("方案物资需求生成：总需求 " + fmt(need) + unit
+                    + (already.compareTo(ZERO) > 0 ? "（此前已申 " + fmt(already) + unit + "）" : ""));
+            Long moveId = materialService.createMoveFromEvent(move);
+            alreadyRequested.merge(material.getMaterialId(), qty, BigDecimal::add);
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("moveId", moveId);
+            item.put("materialId", material.getMaterialId());
             item.put("materialName", material.getMaterialName());
             item.put("quantity", qty);
-            item.put("unit", material.getUnit());
+            item.put("unit", unit);
             created.add(item);
+            if (stock.compareTo(remaining) < 0) {
+                BigDecimal gap = remaining.subtract(stock);
+                skipped.add(material.getMaterialName() + "：按现有库存仅申请 " + fmt(qty) + unit + "，仍有缺口 " + fmt(gap) + unit);
+                shortfalls.add(shortfallRow(material, need, already, qty, gap));
+            }
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("count", created.size());
         result.put("created", created);
         result.put("skipped", skipped);
-        log.info("按事件生成出库申请：eventId={}，生成={}，跳过={}", eventId, created.size(), skipped.size());
+        result.put("shortfalls", shortfalls);
+        log.info("按事件生成出库申请：eventId={}，生成={}，说明={}，缺口={}",
+                eventId, created.size(), skipped.size(), shortfalls.size());
         return result;
+    }
+
+    private Map<String, Object> shortfallRow(ResourceMaterial material, BigDecimal need, BigDecimal already,
+                                             BigDecimal requestedNow, BigDecimal gap) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("materialId", material.getMaterialId());
+        row.put("materialName", material.getMaterialName());
+        row.put("unit", material.getUnit());
+        row.put("need", need);
+        row.put("alreadyRequested", already);
+        row.put("requestedNow", requestedNow);
+        row.put("gap", gap);
+        return row;
     }
 
     private List<Map<String, Object>> readResources(String json) {
@@ -119,7 +182,18 @@ public class ResourceEventStockService {
         }
     }
 
-    private ResourceMaterial match(List<ResourceMaterial> materials, String name) {
+    private ResourceMaterial match(List<ResourceMaterial> materials, Long materialId, String name) {
+        if (materialId != null) {
+            ResourceMaterial byId = materials.stream()
+                    .filter(item -> materialId.equals(item.getMaterialId()))
+                    .findFirst().orElse(null);
+            if (byId != null) {
+                return byId;
+            }
+        }
+        if (!StringUtils.hasText(name)) {
+            return null;
+        }
         return materials.stream()
                 .filter(item -> name.equals(item.getMaterialName()))
                 .findFirst()
@@ -130,8 +204,27 @@ public class ResourceEventStockService {
                         .orElse(null));
     }
 
+    private Long parseLong(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        try {
+            String raw = String.valueOf(value).strip();
+            return raw.isEmpty() ? null : Long.parseLong(raw);
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
     private String text(Object value) {
         return value == null ? null : String.valueOf(value).strip();
+    }
+
+    private String fmt(BigDecimal value) {
+        return value == null ? "0" : value.stripTrailingZeros().toPlainString();
     }
 
     private BigDecimal decimal(Object value) {

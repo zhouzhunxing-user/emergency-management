@@ -37,6 +37,7 @@ import com.jtzn.emergency.utils.PageUtils;
 import com.jtzn.emergency.visualization.service.ReportService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
@@ -306,7 +307,42 @@ public class EvalTaskService {
             throw new ServiceException("评估类型不支持");
         }
         if (EVENT_TYPES.contains(request.evalType())) {
-            throw new ServiceException("处置效果与灾害损失评估由事件闭环后自动创建");
+            Long orgId = bizScope.currentOrgId();
+            if (request.objectId() == null) {
+                throw new ServiceException("请选择已闭环事件");
+            }
+            PlanEvent event = eventMapper.selectById(request.objectId());
+            if (event == null || !Objects.equals(orgId, event.getOrgId())) {
+                throw new ServiceException("事件不存在或不属于本机构");
+            }
+            if (!"CLOSED".equals(event.getStatus())) {
+                throw new ServiceException("仅已闭环事件可补建评估任务");
+            }
+            EventOutcome outcome = outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
+                    .eq(EventOutcome::getEventId, event.getEventId())
+                    .last("LIMIT 1"));
+            if (outcome == null) {
+                throw new ServiceException("该事件尚未登记处置结果，不能创建评估任务");
+            }
+            long exists = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                    .eq(EvalTask::getEventId, event.getEventId())
+                    .eq(EvalTask::getEvalType, request.evalType())
+                    .ne(EvalTask::getStatus, "CANCELLED"));
+            if (exists > 0) {
+                throw new ServiceException("该事件已存在同类型评估任务，无需重复创建");
+            }
+            EvalSetting setting = settingOf(orgId);
+            LocalDateTime deadline = event.getClosedAt() == null ? null
+                    : event.getClosedAt().plusDays(setting.getEvalDeadlineDays());
+            EvalTask task = newTask(request.evalType(), orgId, "EVENT", event.getEventId(), event.getTitle(), null,
+                    null, event.getEventId(), deadline, setting);
+            task.setTitle(TYPE_LABELS.get(request.evalType()) + " · " + event.getTitle());
+            task.setEvaluatorId(bizScope.userId());
+            task.setEvaluatorName(userName());
+            taskMapper.insert(task);
+            initializeScores(task);
+            notifyCreated(task);
+            return task.getTaskId();
         }
         Long orgId = bizScope.currentOrgId();
         String objectType;
@@ -363,7 +399,7 @@ public class EvalTaskService {
      *
      * @param eventId 事件ID
      */
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
     public void createEventTasks(Long eventId) {
         PlanEvent event = eventMapper.selectById(eventId);
         if (event == null) {

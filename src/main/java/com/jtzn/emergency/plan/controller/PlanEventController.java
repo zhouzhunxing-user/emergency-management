@@ -14,6 +14,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -36,10 +37,20 @@ public class PlanEventController {
     public record ConfirmRequest(String level, String impactDegree) {
     }
 
-    public record GenerateRequest(Long templateId) {
+    public record GenerateRequest(Long planId, Long templateId) {
+    }
+
+    public record AdjustRequest(String note,
+                                List<Map<String, Object>> nodes,
+                                List<Map<String, Object>> tasks,
+                                List<Map<String, Object>> resources,
+                                List<Map<String, Object>> staff) {
     }
 
     public record PushRequest(String note) {
+    }
+
+    public record CancelRequest(String reason) {
     }
 
     @GetMapping("/list")
@@ -73,6 +84,13 @@ public class PlanEventController {
         return ApiResult.ok(eventService.create(request));
     }
 
+    @PutMapping("/{id}")
+    @PreAuthorize("hasAnyAuthority('plan:event:create', 'plan:event:confirm', 'plan:event:generate')")
+    public ApiResult<Void> edit(@PathVariable Long id, @RequestBody PlanEvent request) {
+        eventService.update(id, request);
+        return ApiResult.ok();
+    }
+
     @PostMapping("/{id}/confirm")
     @PreAuthorize("hasAuthority('plan:event:confirm')")
     public ApiResult<Void> confirm(@PathVariable Long id, @RequestBody ConfirmRequest request) {
@@ -89,19 +107,15 @@ public class PlanEventController {
     @PostMapping("/{id}/generate")
     @PreAuthorize("hasAuthority('plan:event:generate')")
     public ApiResult<Long> generate(@PathVariable Long id, @RequestBody GenerateRequest request) {
-        return ApiResult.ok(eventService.generate(id, request.templateId()));
+        return ApiResult.ok(eventService.generate(id, request.planId(), request.templateId()));
     }
 
     @PostMapping("/{id}/adjust")
     @PreAuthorize("hasAuthority('plan:event:generate')")
-    public ApiResult<Void> adjust(@PathVariable Long id, @RequestBody PushRequest request) {
-        Map<String, Object> detail = eventService.detail(id);
-        Object disposal = detail.get("disposal");
-        if (disposal instanceof com.jtzn.emergency.plan.entity.PlanDisposal row) {
-            eventService.adjust(row.getDisposalId(), request.note());
-            return ApiResult.ok();
-        }
-        throw new com.jtzn.emergency.exception.ServiceException("请先生成处置方案");
+    public ApiResult<Void> adjust(@PathVariable Long id, @RequestBody AdjustRequest request) {
+        eventService.adjustContent(id, request.note(), request.nodes(), request.tasks(),
+                request.resources(), request.staff());
+        return ApiResult.ok();
     }
 
     @PostMapping("/{id}/push")
@@ -111,9 +125,16 @@ public class PlanEventController {
     }
 
     @PostMapping("/{id}/start")
-    @PreAuthorize("hasAuthority('plan:event:close')")
-    public ApiResult<Void> start(@PathVariable Long id) {
-        eventService.startHandling(id);
+    @PreAuthorize("hasAnyAuthority('plan:event:close', 'plan:event:push', 'plan:event:generate')")
+    public ApiResult<Void> start(@PathVariable Long id, @RequestBody(required = false) PushRequest request) {
+        eventService.startHandling(id, request == null ? null : request.note());
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/{id}/cancel")
+    @PreAuthorize("hasAnyAuthority('plan:event:close', 'plan:event:confirm', 'plan:event:create')")
+    public ApiResult<Void> cancel(@PathVariable Long id, @RequestBody CancelRequest request) {
+        eventService.cancel(id, request == null ? null : request.reason());
         return ApiResult.ok();
     }
 

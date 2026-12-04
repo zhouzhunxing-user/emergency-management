@@ -15,6 +15,7 @@ import com.jtzn.emergency.plan.pojo.PlanNode;
 import com.jtzn.emergency.plan.pojo.PlanResourceRef;
 import com.jtzn.emergency.plan.pojo.PlanStaffRule;
 import com.jtzn.emergency.plan.pojo.PlanTask;
+import com.jtzn.emergency.plan.pojo.PlanVariable;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -90,7 +91,7 @@ public class PlanDocService {
     @Transactional(rollbackFor = Exception.class)
     public Long save(PlanDoc request) {
         support.assertLocalWrite();
-        validate(request);
+        validateDraft(request);
         fillJson(request);
         if (request.getPlanId() == null) {
             request.setOrgId(support.currentOrgId());
@@ -157,9 +158,7 @@ public class PlanDocService {
         if (!"DRAFT".equals(doc.getStatus())) {
             throw new ServiceException("只有草稿可以提交审核");
         }
-        if (support.parseList(doc.getNodesJson(), PlanNode.class).isEmpty()) {
-            throw new ServiceException("请先补全处置流程节点");
-        }
+        validateForSubmit(doc);
         doc.setStatus("PENDING");
         planMapper.updateById(doc);
         writeVersion(doc, "SUBMIT", "提交审核");
@@ -280,46 +279,53 @@ public class PlanDocService {
     }
 
     /**
-     * 基于模板半自动化生成预案初稿。
+     * 基于模板半自动化生成预案初稿（支持上级/全平台共享已发布模板，并替换模板变量）。
      */
     @Transactional(rollbackFor = Exception.class)
     public Long createFromTemplate(PlanDoc request) {
+        support.assertLocalWrite();
         if (request.getTemplateId() == null) {
             throw new ServiceException("请选择预案模板");
         }
         PlanTemplate template = templateMapper.selectById(request.getTemplateId());
-        if (template == null || !Objects.equals(support.currentOrgId(), template.getOrgId())) {
-            throw new ServiceException("模板不存在或不属于本机构");
+        if (template == null || !support.isTemplateVisibleTo(template, support.currentOrgId())) {
+            throw new ServiceException("模板不存在或无权使用");
         }
         if (!"PUBLISHED".equals(template.getStatus())) {
             throw new ServiceException("只能基于已发布模板生成预案");
         }
+        String roads = StringUtils.hasText(request.getRoads()) ? request.getRoads().strip() : template.getRoads();
+        String direction = StringUtils.hasText(request.getDirection()) ? request.getDirection().strip() : template.getDirection();
+        String region = StringUtils.hasText(request.getRegion()) ? request.getRegion().strip() : template.getRegion();
+        String planName = StringUtils.hasText(request.getPlanName()) ? request.getPlanName().strip()
+                : template.getTemplateName().replace("模板", "预案");
+        Map<String, String> vars = buildTemplateVars(template, planName, roads, direction, region);
+
         PlanDoc doc = new PlanDoc();
-        doc.setPlanName(StringUtils.hasText(request.getPlanName()) ? request.getPlanName()
-                : template.getTemplateName().replace("模板", "预案"));
+        doc.setPlanName(applyVars(planName, vars));
         doc.setCategory(template.getCategory());
         doc.setEventType(template.getEventType());
         doc.setLevels(template.getLevels());
         doc.setImpacts(template.getImpacts());
         doc.setImpactScope(template.getImpactScope());
-        doc.setRoads(StringUtils.hasText(request.getRoads()) ? request.getRoads() : template.getRoads());
-        doc.setDirection(StringUtils.hasText(request.getDirection()) ? request.getDirection() : template.getDirection());
-        doc.setRegion(StringUtils.hasText(request.getRegion()) ? request.getRegion() : template.getRegion());
+        doc.setRoads(applyVars(roads, vars));
+        doc.setDirection(applyVars(direction, vars));
+        doc.setRegion(applyVars(region, vars));
         doc.setEnvFactors(template.getEnvFactors());
-        doc.setKeywords(template.getKeywords());
-        doc.setDescription(StringUtils.hasText(request.getDescription()) ? request.getDescription()
-                : template.getDescription());
+        doc.setKeywords(applyVars(template.getKeywords(), vars));
+        doc.setDescription(applyVars(StringUtils.hasText(request.getDescription()) ? request.getDescription()
+                : template.getDescription(), vars));
         doc.setTemplateId(template.getTemplateId());
         doc.setBasisDocIds(request.getBasisDocIds());
-        doc.setNodes(support.parseList(template.getNodesJson(), PlanNode.class));
-        doc.setTasks(support.parseList(template.getTasksJson(), PlanTask.class));
-        doc.setResources(support.parseList(template.getResourcesJson(), PlanResourceRef.class));
-        doc.setStaff(support.parseList(template.getStaffJson(), PlanStaffRule.class));
+        doc.setNodes(applyVarsToNodes(support.parseList(template.getNodesJson(), PlanNode.class), vars));
+        doc.setTasks(applyVarsToTasks(support.parseList(template.getTasksJson(), PlanTask.class), vars));
+        doc.setResources(applyVarsToResources(support.parseList(template.getResourcesJson(), PlanResourceRef.class), vars));
+        doc.setStaff(applyVarsToStaff(support.parseList(template.getStaffJson(), PlanStaffRule.class), vars));
         return save(doc);
     }
 
     /**
-     * 按路段与方向组合批量生成草稿。
+     * 按路段与方向组合批量生成草稿（支持上级/全平台共享已发布模板，并替换模板变量）。
      */
     @Transactional(rollbackFor = Exception.class)
     public List<Long> batchGenerate(BatchRequest request) {
@@ -333,8 +339,8 @@ public class PlanDocService {
         List<String> directions = request.directions() == null || request.directions().isEmpty()
                 ? List.of("双向") : request.directions();
         PlanTemplate template = templateMapper.selectById(request.templateId());
-        if (template == null || !Objects.equals(support.currentOrgId(), template.getOrgId())) {
-            throw new ServiceException("模板不存在或不属于本机构");
+        if (template == null || !support.isTemplateVisibleTo(template, support.currentOrgId())) {
+            throw new ServiceException("模板不存在或无权使用");
         }
         if (!"PUBLISHED".equals(template.getStatus())) {
             throw new ServiceException("只能基于已发布模板批量生成");
@@ -348,33 +354,36 @@ public class PlanDocService {
             if (!StringUtils.hasText(road)) {
                 continue;
             }
+            String cleanRoad = road.strip();
             for (String direction : directions) {
                 String name = template.getTemplateName().replace("模板", "预案")
-                        + "（" + road.strip() + "·" + direction + "）";
-                if (exists.contains(name + "|" + road.strip() + "|" + direction)) {
+                        + "（" + cleanRoad + "·" + direction + "）";
+                if (exists.contains(name + "|" + cleanRoad + "|" + direction)) {
                     continue;
                 }
+                String region = StringUtils.hasText(request.region()) ? request.region().strip() : template.getRegion();
+                Map<String, String> vars = buildTemplateVars(template, name, cleanRoad, direction, region);
                 PlanDoc doc = new PlanDoc();
-                doc.setPlanName(name);
+                doc.setPlanName(applyVars(name, vars));
                 doc.setCategory(template.getCategory());
                 doc.setEventType(template.getEventType());
                 doc.setLevels(template.getLevels());
                 doc.setImpacts(template.getImpacts());
                 doc.setImpactScope("路段级");
-                doc.setRoads(road.strip());
+                doc.setRoads(cleanRoad);
                 doc.setDirection(direction);
-                doc.setRegion(StringUtils.hasText(request.region()) ? request.region() : template.getRegion());
+                doc.setRegion(applyVars(region, vars));
                 doc.setEnvFactors(template.getEnvFactors());
-                doc.setKeywords(template.getKeywords());
-                doc.setDescription(template.getDescription());
+                doc.setKeywords(applyVars(template.getKeywords(), vars));
+                doc.setDescription(applyVars(template.getDescription(), vars));
                 doc.setTemplateId(template.getTemplateId());
-                doc.setNodes(support.parseList(template.getNodesJson(), PlanNode.class));
-                doc.setTasks(support.parseList(template.getTasksJson(), PlanTask.class));
-                doc.setResources(support.parseList(template.getResourcesJson(), PlanResourceRef.class));
-                doc.setStaff(support.parseList(template.getStaffJson(), PlanStaffRule.class));
+                doc.setNodes(applyVarsToNodes(support.parseList(template.getNodesJson(), PlanNode.class), vars));
+                doc.setTasks(applyVarsToTasks(support.parseList(template.getTasksJson(), PlanTask.class), vars));
+                doc.setResources(applyVarsToResources(support.parseList(template.getResourcesJson(), PlanResourceRef.class), vars));
+                doc.setStaff(applyVarsToStaff(support.parseList(template.getStaffJson(), PlanStaffRule.class), vars));
                 doc.setSource("BATCH");
                 ids.add(save(doc));
-                exists.add(name + "|" + road.strip() + "|" + direction);
+                exists.add(name + "|" + cleanRoad + "|" + direction);
             }
         }
         if (ids.isEmpty()) {
@@ -519,7 +528,10 @@ public class PlanDocService {
         return doc;
     }
 
-    private void validate(PlanDoc request) {
+    /**
+     * 草稿保存校验：放宽非必填约束，仅校验基础标识与已填写项的合法性。
+     */
+    private void validateDraft(PlanDoc request) {
         if (!StringUtils.hasText(request.getPlanName())) {
             throw new ServiceException("预案名称不能为空");
         }
@@ -529,39 +541,155 @@ public class PlanDocService {
         if (!StringUtils.hasText(request.getEventType())) {
             throw new ServiceException("请选择事件类别");
         }
-        if (support.split(request.getLevels()).isEmpty()) {
-            throw new ServiceException("请选择适用事件级别");
-        }
-        if (support.split(request.getImpacts()).isEmpty()) {
-            throw new ServiceException("请选择影响程度");
-        }
-        if (!StringUtils.hasText(request.getRoads()) || !StringUtils.hasText(request.getRegion())) {
-            throw new ServiceException("请填写适用路段和管辖区域");
-        }
-        if (request.getNodes() == null || request.getNodes().isEmpty()) {
-            throw new ServiceException("至少需要一个处置流程节点");
-        }
-        int index = 1;
-        for (PlanNode node : request.getNodes()) {
-            if (!StringUtils.hasText(node.getName())) {
-                throw new ServiceException("处置流程节点名称不能为空");
+        if (request.getNodes() != null) {
+            List<PlanNode> cleaned = new ArrayList<>();
+            int index = 1;
+            for (PlanNode node : request.getNodes()) {
+                if (node != null && StringUtils.hasText(node.getName())) {
+                    node.setName(node.getName().strip());
+                    node.setNo(index++);
+                    cleaned.add(node);
+                }
             }
-            node.setNo(index++);
-        }
-        boolean special = !"总体预案".equals(request.getCategory());
-        if (special && (request.getResources() == null || request.getResources().isEmpty())) {
-            throw new ServiceException("专项预案与现场处置方案至少需要一项联动物资");
+            request.setNodes(cleaned);
         }
         if (request.getResources() != null) {
+            List<PlanResourceRef> cleaned = new ArrayList<>();
             for (PlanResourceRef ref : request.getResources()) {
-                if (!StringUtils.hasText(ref.getName())) {
-                    throw new ServiceException("联动物资名称不能为空");
+                if (ref == null || !StringUtils.hasText(ref.getName())) {
+                    continue;
                 }
                 if (ref.getQty() == null || ref.getQty().compareTo(BigDecimal.ZERO) <= 0) {
                     throw new ServiceException("联动物资数量需大于 0");
                 }
+                ref.setName(ref.getName().strip());
+                cleaned.add(ref);
+            }
+            request.setResources(cleaned);
+        }
+    }
+
+    /**
+     * 提交审核强校验：要求适用条件、流程节点与联动物资完整齐备。
+     */
+    private void validateForSubmit(PlanDoc doc) {
+        if (!StringUtils.hasText(doc.getPlanName())) {
+            throw new ServiceException("预案名称不能为空");
+        }
+        if (!StringUtils.hasText(doc.getCategory())) {
+            throw new ServiceException("请选择预案类型");
+        }
+        if (!StringUtils.hasText(doc.getEventType())) {
+            throw new ServiceException("请选择事件类别");
+        }
+        if (support.split(doc.getLevels()).isEmpty()) {
+            throw new ServiceException("提交审核前请选择适用事件级别");
+        }
+        if (support.split(doc.getImpacts()).isEmpty()) {
+            throw new ServiceException("提交审核前请选择影响程度");
+        }
+        if (!StringUtils.hasText(doc.getRoads()) || !StringUtils.hasText(doc.getRegion())) {
+            throw new ServiceException("提交审核前请填写适用路段和管辖区域");
+        }
+        List<PlanNode> nodes = support.parseList(doc.getNodesJson(), PlanNode.class);
+        if (nodes.isEmpty() || nodes.stream().noneMatch(n -> StringUtils.hasText(n.getName()))) {
+            throw new ServiceException("提交审核前请至少补全一个处置流程节点");
+        }
+        List<PlanResourceRef> resources = support.parseList(doc.getResourcesJson(), PlanResourceRef.class);
+        boolean special = !"总体预案".equals(doc.getCategory());
+        if (special && resources.isEmpty()) {
+            throw new ServiceException("专项预案与现场处置方案提交审核前至少需要一项联动物资");
+        }
+        for (PlanResourceRef ref : resources) {
+            if (!StringUtils.hasText(ref.getName())) {
+                throw new ServiceException("联动物资名称不能为空");
+            }
+            if (ref.getQty() == null || ref.getQty().compareTo(BigDecimal.ZERO) <= 0) {
+                throw new ServiceException("联动物资数量需大于 0");
             }
         }
+    }
+
+    private Map<String, String> buildTemplateVars(PlanTemplate template, String planName,
+                                                  String roads, String direction, String region) {
+        Map<String, String> vars = new LinkedHashMap<>();
+        for (PlanVariable variable : support.parseList(template.getVariablesJson(), PlanVariable.class)) {
+            if (variable != null && StringUtils.hasText(variable.getName())) {
+                vars.put(variable.getName().strip(), variable.getValue() == null ? "" : variable.getValue().strip());
+            }
+        }
+        if (StringUtils.hasText(roads)) {
+            vars.put("路段", roads);
+            vars.put("适用路段", roads);
+        }
+        if (StringUtils.hasText(direction)) {
+            vars.put("方向", direction);
+            vars.put("行车方向", direction);
+        }
+        if (StringUtils.hasText(region)) {
+            vars.put("区域", region);
+            vars.put("管辖区域", region);
+        }
+        if (StringUtils.hasText(planName)) {
+            vars.put("预案名称", planName);
+        }
+        String orgName = support.orgName(support.currentOrgId());
+        if (StringUtils.hasText(orgName)) {
+            vars.put("机构", orgName);
+            vars.put("机构名称", orgName);
+        }
+        return vars;
+    }
+
+    private String applyVars(String text, Map<String, String> vars) {
+        if (!StringUtils.hasText(text) || vars.isEmpty()) {
+            return text;
+        }
+        String result = text;
+        for (Map.Entry<String, String> entry : vars.entrySet()) {
+            String key = entry.getKey();
+            String val = entry.getValue() == null ? "" : entry.getValue();
+            result = result.replace("{{" + key + "}}", val).replace("${" + key + "}", val);
+        }
+        return result;
+    }
+
+    private List<PlanNode> applyVarsToNodes(List<PlanNode> nodes, Map<String, String> vars) {
+        for (PlanNode node : nodes) {
+            node.setName(applyVars(node.getName(), vars));
+            node.setDuration(applyVars(node.getDuration(), vars));
+            node.setOwner(applyVars(node.getOwner(), vars));
+            node.setOutput(applyVars(node.getOutput(), vars));
+            node.setStandard(applyVars(node.getStandard(), vars));
+        }
+        return nodes;
+    }
+
+    private List<PlanTask> applyVarsToTasks(List<PlanTask> tasks, Map<String, String> vars) {
+        for (PlanTask task : tasks) {
+            task.setTask(applyVars(task.getTask(), vars));
+            task.setOwner(applyVars(task.getOwner(), vars));
+            task.setDue(applyVars(task.getDue(), vars));
+            task.setStandard(applyVars(task.getStandard(), vars));
+        }
+        return tasks;
+    }
+
+    private List<PlanResourceRef> applyVarsToResources(List<PlanResourceRef> resources, Map<String, String> vars) {
+        for (PlanResourceRef ref : resources) {
+            ref.setName(applyVars(ref.getName(), vars));
+            ref.setNote(applyVars(ref.getNote(), vars));
+        }
+        return resources;
+    }
+
+    private List<PlanStaffRule> applyVarsToStaff(List<PlanStaffRule> staff, Map<String, String> vars) {
+        for (PlanStaffRule rule : staff) {
+            rule.setRole(applyVars(rule.getRole(), vars));
+            rule.setPost(applyVars(rule.getPost(), vars));
+            rule.setNote(applyVars(rule.getNote(), vars));
+        }
+        return staff;
     }
 
     private void fillJson(PlanDoc request) {

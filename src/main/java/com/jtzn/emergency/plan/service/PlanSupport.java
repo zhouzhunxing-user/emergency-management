@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
 import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import com.jtzn.emergency.plan.entity.PlanTemplate;
 import com.jtzn.emergency.resource.service.ResourceSupport;
 import com.jtzn.emergency.resource.service.TemplateService;
 import com.jtzn.emergency.system.entity.SysOrg;
@@ -66,12 +67,13 @@ public class PlanSupport {
     }
 
     /**
-     * 参考文件可见范围：本机构及上级机构（上级下发的预案与制度对本级可见）。
+     * 指定机构的全部上级机构ID（不包含本机构自身）。
      */
-    public Set<Long> visibleRefOrgIds() {
-        Long orgId = currentOrgId();
+    public Set<Long> ancestorOrgIds(Long orgId) {
         Set<Long> ids = new java.util.LinkedHashSet<>();
-        ids.add(orgId);
+        if (orgId == null) {
+            return ids;
+        }
         SysOrg org = orgMapper.selectById(orgId);
         if (org != null && StringUtils.hasText(org.getOrgPath())) {
             for (String part : org.getOrgPath().split("/")) {
@@ -79,12 +81,46 @@ public class PlanSupport {
                     continue;
                 }
                 try {
-                    ids.add(Long.parseLong(part));
+                    long parsed = Long.parseLong(part);
+                    if (parsed != orgId) {
+                        ids.add(parsed);
+                    }
                 } catch (NumberFormatException ignored) {
-                    // 路径异常时忽略，仍保留本机构
+                    // 路径异常时忽略
                 }
             }
         }
+        return ids;
+    }
+
+    /**
+     * 判断模板是否对指定机构可见/可用（本机构自有，或上级/全平台已发布共享模板）。
+     */
+    public boolean isTemplateVisibleTo(PlanTemplate template, Long orgId) {
+        if (template == null || orgId == null) {
+            return false;
+        }
+        if (orgId.equals(template.getOrgId())) {
+            return true;
+        }
+        if (!"PUBLISHED".equals(template.getStatus())) {
+            return false;
+        }
+        String scope = StringUtils.hasText(template.getShareScope()) ? template.getShareScope() : "LOCAL";
+        if ("ALL".equals(scope)) {
+            return true;
+        }
+        return "DESCENDANTS".equals(scope) && ancestorOrgIds(orgId).contains(template.getOrgId());
+    }
+
+    /**
+     * 参考文件可见范围：本机构及上级机构（上级下发的预案与制度对本级可见）。
+     */
+    public Set<Long> visibleRefOrgIds() {
+        Long orgId = currentOrgId();
+        Set<Long> ids = new java.util.LinkedHashSet<>();
+        ids.add(orgId);
+        ids.addAll(ancestorOrgIds(orgId));
         return ids;
     }
 

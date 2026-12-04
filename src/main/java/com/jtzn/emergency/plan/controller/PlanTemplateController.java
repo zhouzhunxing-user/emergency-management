@@ -51,7 +51,7 @@ public class PlanTemplateController {
      * @return 选项
      */
     @GetMapping("/link-options")
-    @PreAuthorize("hasAnyAuthority('plan:template:create', 'plan:doc:compose')")
+    @PreAuthorize("hasAnyAuthority('plan:template:create', 'plan:template:edit', 'plan:doc:create', 'plan:doc:edit', 'plan:doc:compose', 'plan:event:generate')")
     public ApiResult<java.util.Map<String, Object>> linkOptions() {
         return ApiResult.ok(planTemplateService.linkOptions());
     }
