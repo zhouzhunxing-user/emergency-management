@@ -10,12 +10,14 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.duty.entity.DutyGroupMember;
+import com.jtzn.emergency.duty.entity.DutyPatrolTask;
 import com.jtzn.emergency.duty.entity.DutyRecord;
 import com.jtzn.emergency.duty.entity.DutyRecordAttachment;
 import com.jtzn.emergency.duty.entity.DutyRecordLog;
 import com.jtzn.emergency.duty.entity.DutyShift;
 import com.jtzn.emergency.duty.mapper.DutyGroupMemberMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordAttachmentMapper;
+import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.duty.mapper.DutyShiftMapper;
@@ -116,6 +118,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private final DutyRecordLogMapper recordLogMapper;
     private final OrgScopeService orgScopeService;
     private final UserDataScope userDataScope;
+    private final DutyPatrolTaskMapper patrolTaskMapper;
     private final ObjectMapper objectMapper;
     private final PlanEventService planEventService;
     private final EventQueryService eventQueryService;
@@ -327,6 +330,11 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
                 .set(DutyRecord::getCorrectionDeadline, approved ? null : param.getCorrectionDeadline())
                 .set(DutyRecord::getRecordStatus, approved ? STATUS_COMPLETED : STATUS_PROCESSING)
                 .set(DutyRecord::getCompletedAt, approved ? now : null);
+        // 复核结果同步到来源巡查任务：通过即验收完成，退回回到整改中
+        patrolTaskMapper.update(null, new LambdaUpdateWrapper<DutyPatrolTask>()
+                .eq(DutyPatrolTask::getRecordId, entity.getRecordId())
+                .set(DutyPatrolTask::getTaskStatus, approved ? "ACCEPTED" : "RECTIFYING")
+                .set(approved, DutyPatrolTask::getAcceptedAt, now));
         if (!approved && entity.getAssigneeId() == null) {
             update.set(DutyRecord::getAssigneeId, entity.getOwnerId())
                     .set(DutyRecord::getAssigneeName, entity.getOwnerName());

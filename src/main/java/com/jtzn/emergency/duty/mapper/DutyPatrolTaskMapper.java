@@ -18,7 +18,7 @@ public interface DutyPatrolTaskMapper extends BaseMapper<DutyPatrolTask> {
                camera_code, camera_name, video_source, playback_path, plan_review_status)
             SELECT p.org_id, COALESCE(c.point_name, p.point_name), TIMESTAMP(#{date}, p.plan_at),
                    p.owner_id, u.nick_name, 'TODO', p.plan_id, #{date}, p.plan_name, p.checklist,
-                   c.camera_code, c.camera_name, c.video_source, c.playback_path, 'PENDING'
+                   c.camera_code, c.camera_name, c.video_source, c.playback_path, 'APPROVED'
             FROM emg_duty_patrol_plan p
             JOIN sys_user u ON u.user_id = p.owner_id AND u.org_id = p.org_id AND u.deleted = 0 AND u.status = 1
             JOIN sys_org o ON o.org_id = p.org_id AND o.deleted = 0 AND o.status = 1

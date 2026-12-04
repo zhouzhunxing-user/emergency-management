@@ -37,6 +37,12 @@ public class DutyDocumentController {
     public ApiResult<List<Map<String,Object>>> candidates(){return ApiResult.ok(service.candidates());}
     @PostMapping @PreAuthorize("hasAuthority('emg:duty:document:create')")
     public ApiResult<Map<String,Object>> create(@Valid @RequestBody DocumentRequest r){return ApiResult.ok(service.create(r.toService()));}
+    @PutMapping("/{id}") @PreAuthorize("hasAuthority('emg:duty:document:create')")
+    public ApiResult<Map<String,Object>> update(@PathVariable long id,@RequestParam int version,@Valid @RequestBody DocumentRequest r){return ApiResult.ok(service.update(id,version,r.toService()));}
+
+    @PostMapping("/{id}/cancel") @PreAuthorize("hasAuthority('emg:duty:document:create')")
+    public ApiResult<Map<String,Object>> cancel(@PathVariable long id,@Valid @RequestBody VersionRequest r){return ApiResult.ok(service.cancel(id,r.version()));}
+
     @PostMapping("/{id}/submit") @PreAuthorize("hasAuthority('emg:duty:document:create')")
     public ApiResult<Map<String,Object>> submit(@PathVariable long id,@Valid @RequestBody VersionRequest r){return ApiResult.ok(service.submit(id,r.version()));}
     @PostMapping("/{id}/approval") @PreAuthorize("hasAuthority('emg:duty:document:approve')")

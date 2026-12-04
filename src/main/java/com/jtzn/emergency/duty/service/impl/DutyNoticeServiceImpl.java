@@ -76,18 +76,24 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
         List<SysUser> users = userMapper.selectBatchIds(receivers).stream()
                 .filter(user -> Integer.valueOf(1).equals(user.getStatus()))
                 .collect(Collectors.toList());
+        List<SysUser> delivered = users;
         if (siteChannel) {
-            pushSiteNotices(rule, message, users);
+            // 站内已投递过的接收人不再走外部通道，避免每分钟扫描重复发短信
+            delivered = pushSiteNotices(rule, message, users);
+            if (delivered.isEmpty()) {
+                return;
+            }
         }
         if (!externalChannels.isEmpty()) {
-            pushExternalNotices(message, users, externalChannels);
+            pushExternalNotices(message, delivered, externalChannels);
         }
     }
 
     /**
      * 投递站内通知，同一接收人同一去重键只投递一次。
      */
-    private void pushSiteNotices(DutyNoticeRule rule, DutyNoticeMessage message, List<SysUser> users) {
+    private List<SysUser> pushSiteNotices(DutyNoticeRule rule, DutyNoticeMessage message, List<SysUser> users) {
+        List<SysUser> delivered = new ArrayList<>();
         for (SysUser user : users) {
             DutyNotice notice = new DutyNotice();
             notice.setOrgId(message.getOrgId());
@@ -103,12 +109,14 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
             notice.setReadFlag(0);
             try {
                 noticeMapper.insert(notice);
+                delivered.add(user);
             } catch (DuplicateKeyException ex) {
                 log.debug("通知已投递，跳过重复：{}", message.getDedupKey());
             } catch (RuntimeException ex) {
                 log.warn("通知投递失败，场景={}，接收人={}", message.getSceneCode(), user.getUserId(), ex);
             }
         }
+        return delivered;
     }
 
     /**

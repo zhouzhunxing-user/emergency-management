@@ -46,7 +46,7 @@ public class DutyAlertScheduler {
     private static final String SCENE_DOCUMENT_OVERDUE = "DOCUMENT_APPROVAL_OVERDUE";
     private static final String SCENE_ATTENDANCE_EXCEPTION = "ATTENDANCE_EXCEPTION";
     private static final String SCENE_RESOURCE_CERT = "RESOURCE_CERT_EXPIRING";
-    private static final String ATTENDANCE_PERMISSION = "emg:duty:attendance:list";
+    private static final String ATTENDANCE_PERMISSION = "emg:duty:attendance:handle";
     private static final int BATCH_LIMIT = 200;
     private static final int PATROL_GRACE_MINUTES = 30;
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("MM-dd HH:mm");

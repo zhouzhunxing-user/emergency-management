@@ -109,6 +109,46 @@ public class DutyDocumentService {
         return detail(id);
     }
 
+    /** 草稿或退回的收发文可编辑正文与属性。 */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> update(long id, int version, DocumentRequest req) {
+        AuthPrincipal p = writable(); validate(req);
+        Map<String,Object> doc = detail(id);
+        String from = (String) doc.get("status");
+        requireState("DRAFT".equals(from) || "RETURNED".equals(from));
+        var a = new MapSqlParameterSource().addValue("id", id).addValue("org", p.orgId())
+                .addValue("no", req.documentNo().strip()).addValue("type", req.documentType())
+                .addValue("category", req.category().strip()).addValue("title", req.title().strip())
+                .addValue("content", req.content().strip()).addValue("level", req.confidentiality())
+                .addValue("retention", req.retentionUntil()).addValue("uid", p.userId())
+                .addValue("version", version).addValue("from", from);
+        int n = jdbc.update("UPDATE emg_duty_document SET document_no=:no,document_type=:type,category=:category,"
+                + "title=:title,content=:content,confidentiality=:level,retention_until=:retention,"
+                + "version=version+1,update_by=:uid,update_time=NOW() "
+                + "WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0", a);
+        if (n != 1) throw new ServiceException("文件状态已变化，请刷新后重试");
+        log(p, id, "UPDATE", from, from, "编辑收发文");
+        snapshot(id, p);
+        return detail(id);
+    }
+
+    /** 草稿或退回的收发文可删撤。 */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> cancel(long id, int version) {
+        AuthPrincipal p = writable();
+        Map<String,Object> doc = detail(id);
+        String from = (String) doc.get("status");
+        requireState("DRAFT".equals(from) || "RETURNED".equals(from));
+        var a = new MapSqlParameterSource().addValue("id", id).addValue("org", p.orgId())
+                .addValue("uid", p.userId()).addValue("version", version).addValue("from", from);
+        int n = jdbc.update("UPDATE emg_duty_document SET status='CANCELLED',version=version+1,"
+                + "update_by=:uid,update_time=NOW() "
+                + "WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0", a);
+        if (n != 1) throw new ServiceException("文件状态已变化，请刷新后重试");
+        log(p, id, "CANCEL", from, "CANCELLED", "删除/撤销收发文");
+        return detail(id);
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> submit(long id, int version) {
         AuthPrincipal p = writable(); Map<String,Object> doc = owned(id,p);
@@ -129,7 +169,7 @@ public class DutyDocumentService {
 
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> distribute(long id, int version, List<Long> userIds) {
-        AuthPrincipal p = writable(); Map<String,Object> doc = owned(id,p);
+        AuthPrincipal p = writable(); Map<String,Object> doc = detail(id);
         requireState("APPROVED".equals(doc.get("status")));
         if (userIds == null || userIds.isEmpty() || userIds.size()>100 || userIds.stream().distinct().count()!=userIds.size()) throw new ServiceException("请选择1至100位不重复的接收人");
         List<Map<String,Object>> users = jdbc.queryForList("SELECT user_id userId,nick_name nickName FROM sys_user WHERE org_id=:orgId AND status=1 AND deleted=0 AND user_id IN (:ids)", new MapSqlParameterSource().addValue("orgId",p.orgId()).addValue("ids",userIds));
@@ -150,7 +190,7 @@ public class DutyDocumentService {
 
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> archive(long id, int version) {
-        AuthPrincipal p = writable(); Map<String,Object> doc=owned(id,p); String from=(String)doc.get("status");
+        AuthPrincipal p = writable(); Map<String,Object> doc=detail(id); String from=(String)doc.get("status");
         requireState("DISTRIBUTED".equals(from) || "APPROVED".equals(from));
         Integer pending=jdbc.queryForObject("SELECT COUNT(*) FROM emg_duty_document_recipient WHERE document_id=:id AND deleted=0 AND received_at IS NULL",new MapSqlParameterSource("id",id),Integer.class);
         if(pending!=null && pending>0) throw new ServiceException("仍有未签收人员，暂不能归档");
@@ -187,7 +227,8 @@ public class DutyDocumentService {
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> uploadAttachment(long id, MultipartFile file) {
         AuthPrincipal p = writable();
-        owned(id, p);
+        Map<String,Object> doc = owned(id, p);
+        if ("ARCHIVED".equals(doc.get("status"))) throw new ServiceException("文件已归档，不能再上传附件");
         if (file == null || file.isEmpty()) throw new ServiceException("请选择要上传的附件");
         String originalName = StringUtils.hasText(file.getOriginalFilename())
                 ? java.nio.file.Paths.get(file.getOriginalFilename()).getFileName().toString() : "附件";
