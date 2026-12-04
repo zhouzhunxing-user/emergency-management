@@ -393,6 +393,8 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         vo.setStatus(schedule.getStatus());
         vo.setPublished(STATUS_PUBLISHED.equals(schedule.getStatus()));
         vo.setShiftIds(requiredShiftIds);
+        // 直接下发扬班次快照：停用备勤后，历史已发布排班仍能按快照渲染完整列
+        vo.setShifts(monthShifts(schedule));
         YearMonth month = YearMonth.parse(schedule.getScheduleMonth());
         int required = month.lengthOfMonth() * requiredShiftIds.size();
         var requiredIds = new HashSet<>(requiredShiftIds);
@@ -411,7 +413,16 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
             cellVO.setLeaderName(group == null ? null : group.getLeaderName());
             return cellVO;
         }).collect(Collectors.toList()));
-        vo.setIssues(vo.isPublished() ? List.of() : buildIssues(orgId, month, requiredShiftIds, cells, groupMap));
+        List<DutyScheduleIssueVO> issues = buildIssues(orgId, month, requiredShiftIds, cells, groupMap);
+        if (vo.isPublished()) {
+            // 已发布排班保留当天及未来的请假预警供查看，历史与草稿阻断项不再展示
+            LocalDate today = LocalDate.now(BUSINESS_ZONE);
+            issues = issues.stream()
+                    .filter(issue -> "WARNING".equals(issue.getLevel()))
+                    .filter(issue -> issue.getDutyDate() == null || !issue.getDutyDate().isBefore(today))
+                    .toList();
+        }
+        vo.setIssues(issues);
         return vo;
     }
 
@@ -457,9 +468,28 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
     @Override
     public DutyShiftContextVO shiftContext() {
         Long orgId = currentOrgId();
-        LocalDateTime now = LocalDateTime.now();
+        // 统一按北京时间判断当前班次，避免服务器时区与业务时区不一致导致班次错位
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        LocalDate today = now.toLocalDate();
+        LocalTime time = now.toLocalTime();
         DutyShiftContextVO vo = new DutyShiftContextVO();
-        DutySchedule schedule = monthSchedule(orgId, YearMonth.from(now));
+        // 审核开关随上下文一起返回，前端据权限打开前不必再调管理员配置接口
+        vo.setReviewRequired(reviewRequired(orgId));
+        DutySchedule schedule = monthSchedule(orgId, YearMonth.from(today));
+        List<DutyShift> shifts = schedule == null ? List.of() : monthShifts(schedule);
+        DutyShift current = shifts.stream().filter(shift -> covers(shift, time)).findFirst().orElse(null);
+        if (schedule != null && STATUS_PUBLISHED.equals(schedule.getStatus()) && current != null) {
+            LocalDate dutyDate = today;
+            if (Integer.valueOf(1).equals(current.getCrossDay()) && time.isBefore(current.getEndTime())) {
+                dutyDate = dutyDate.minusDays(1);
+            }
+            return buildShiftContext(schedule, dutyDate, current);
+        }
+        // 本月尚未生成/仍是草稿/未配班次或当前不在班次内，月初凌晨都要回看上月跨天夜班
+        DutyShiftContextVO carried = previousMonthOvernight(orgId, today, time);
+        if (carried != null) {
+            return carried;
+        }
         if (schedule == null) {
             vo.setHint("本月排班尚未生成，发布后才能按排班带出交接双方");
             return vo;
@@ -468,22 +498,34 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
             vo.setHint("本月排班仍是草稿，发布后才能按排班带出交接双方");
             return vo;
         }
-        List<DutyShift> shifts = monthShifts(schedule);
         if (shifts.isEmpty()) {
             vo.setHint("本月排班未配置班次，无法按排班带出交接双方");
             return vo;
         }
-        LocalTime time = now.toLocalTime();
-        DutyShift current = shifts.stream().filter(shift -> covers(shift, time)).findFirst().orElse(null);
-        if (current == null) {
-            vo.setHint("当前时刻不在已发布班次内，无法按排班带出交接双方");
-            return vo;
+        vo.setHint("当前时刻不在已发布班次内，无法按排班带出交接双方");
+        return vo;
+    }
+
+    /**
+     * 月初凌晨回看上月：昨日夜班若跨天且仍覆盖当前时刻，按上月排班带出交接双方。
+     *
+     * @param orgId 机构ID
+     * @param today 当前日期
+     * @param time  当前时刻
+     * @return 班次上下文；上月无匹配跨天夜班时返回 null
+     */
+    private DutyShiftContextVO previousMonthOvernight(Long orgId, LocalDate today, LocalTime time) {
+        DutySchedule previous = monthSchedule(orgId, YearMonth.from(today).minusMonths(1));
+        if (previous == null || !STATUS_PUBLISHED.equals(previous.getStatus())) {
+            return null;
         }
-        LocalDate dutyDate = now.toLocalDate();
-        if (Integer.valueOf(1).equals(current.getCrossDay()) && time.isBefore(current.getEndTime())) {
-            dutyDate = dutyDate.minusDays(1);
-        }
-        return buildShiftContext(schedule, dutyDate, current);
+        LocalDate carriedDate = today.minusDays(1);
+        DutyShift carried = monthShifts(previous).stream()
+                .filter(shift -> Integer.valueOf(1).equals(shift.getCrossDay()))
+                .filter(shift -> shift.getEndTime() != null && time.isBefore(shift.getEndTime()))
+                .filter(shift -> cellGroupId(previous, carriedDate, shift.getShiftId()) != null)
+                .findFirst().orElse(null);
+        return carried == null ? null : buildShiftContext(previous, carriedDate, carried);
     }
 
     @Override
@@ -504,6 +546,11 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         return buildShiftContext(schedule, dutyDate, current);
     }
 
+    /** 机构是否要求交接主管审核，默认关闭。 */
+    private boolean reviewRequired(Long orgId) {
+        return Integer.valueOf(1).equals(dutyConfigService.getAttendanceRule(orgId).getHandoverReviewRequired());
+    }
+
     /**
      * 填充交出班次与下一班次的班组值班长；下一班次日历日可能落入下月，下月排班未发布时视为未排班。
      *
@@ -512,11 +559,6 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
      * @param current  交出班次
      * @return 班次上下文
      */
-    /** 机构是否要求交接主管审核，默认关闭。 */
-    private boolean reviewRequired(Long orgId) {
-        return Integer.valueOf(1).equals(dutyConfigService.getAttendanceRule(orgId).getHandoverReviewRequired());
-    }
-
     private DutyShiftContextVO buildShiftContext(DutySchedule schedule, LocalDate dutyDate, DutyShift current) {
         List<DutyShift> shifts = monthShifts(schedule);
         int index = 0;
@@ -530,6 +572,8 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         LocalDate nextDutyDate = DutyShiftSequence.nextDutyDate(dutyDate, current, next);
 
         DutyShiftContextVO vo = new DutyShiftContextVO();
+        // 审核开关由本方法统一填充，任何调用方都不会漏
+        vo.setReviewRequired(reviewRequired(schedule.getOrgId()));
         vo.setReady(true);
         vo.setShiftId(current.getShiftId());
         vo.setShiftName(current.getShiftName());

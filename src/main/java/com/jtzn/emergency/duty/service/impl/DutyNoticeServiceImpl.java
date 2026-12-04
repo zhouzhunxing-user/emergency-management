@@ -123,11 +123,17 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
      * 短信、邮件、企业微信走接入层出站端口；未接入时如实记录模拟结果，不再静默忽略。
      */
     private void pushExternalNotices(DutyNoticeMessage message, List<SysUser> users, List<String> channels) {
-        List<String> receivers = users.stream()
-                .map(user -> StringUtils.hasText(user.getNickName()) ? user.getNickName()
-                        : String.valueOf(user.getUserId()))
-                .collect(Collectors.toList());
         for (String channel : channels) {
+            // 按通道取真实接收地址：短信取手机号；系统暂无邮箱与企业微信账号字段，缺失即跳过并告警
+            List<String> receivers = users.stream()
+                    .map(user -> addressOf(user, channel))
+                    .filter(StringUtils::hasText)
+                    .distinct()
+                    .collect(Collectors.toList());
+            if (receivers.isEmpty()) {
+                log.warn("外部通知跳过：channel={}，场景={}，无可用联系方式", channel, message.getSceneCode());
+                continue;
+            }
             try {
                 smsEmailPort.send(channel, receivers, truncate(message.getTitle(), TITLE_LIMIT),
                         truncate(message.getContent(), CONTENT_LIMIT));
@@ -135,6 +141,21 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
                 log.warn("外部通知发送失败：channel={}，场景={}", channel, message.getSceneCode(), ex);
             }
         }
+    }
+
+    /**
+     * 按通道解析接收地址，不再用姓名兜底冒充手机号。
+     *
+     * @param user    接收人
+     * @param channel 渠道 SMS/EMAIL/WECHAT
+     * @return 接收地址，无可用地址时返回 null
+     */
+    private String addressOf(SysUser user, String channel) {
+        if ("SMS".equalsIgnoreCase(channel) && StringUtils.hasText(user.getPhone())) {
+            return user.getPhone().strip();
+        }
+        log.warn("通知接收人缺少 {} 联系方式，userId={}", channel, user.getUserId());
+        return null;
     }
 
     @Override

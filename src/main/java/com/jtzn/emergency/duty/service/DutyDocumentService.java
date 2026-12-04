@@ -28,26 +28,81 @@ public class DutyDocumentService {
     @org.springframework.beans.factory.annotation.Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
 
+    /** 收发文列表公共查询部分，列表与计数共用，避免两处口径漂移。 */
+    private static final String DOC_SELECT = "SELECT d.document_id documentId,d.document_no documentNo,"
+            + "d.document_type documentType,d.category,d.title,d.confidentiality,d.status,d.version,"
+            + "d.approved_at approvedAt,d.archived_at archivedAt,d.retention_until retentionUntil,"
+            + "d.create_by createBy,d.create_time createTime, "
+            + "(SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0) recipientCount, "
+            + "(SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0 AND r.received_at IS NOT NULL) receivedCount ";
+
+    private static final String DOC_WHERE = " FROM emg_duty_document d WHERE d.deleted=0 AND d.org_id IN (:orgIds)"
+            + " AND (:type IS NULL OR d.document_type=:type) AND (:status IS NULL OR d.status=:status)"
+            + " AND (:keyword IS NULL OR d.document_no LIKE :keyword OR d.title LIKE :keyword OR d.content LIKE :keyword)";
+
+    private static final String ACK_CLAUSE = " AND d.status='DISTRIBUTED' AND EXISTS ("
+            + "SELECT 1 FROM emg_duty_document_recipient r2 WHERE r2.document_id=d.document_id"
+            + " AND r2.user_id=:uid AND r2.received_at IS NULL AND r2.deleted=0)";
+
     public List<Map<String, Object>> list(String keyword, String type, String status, boolean ack, int page, int size) {
         AuthPrincipal p = principal();
         Set<Long> orgIds = p.includeChildren() ? orgScopeService.getOrgAndDescendantIds(p.orgId()) : java.util.Set.of(p.orgId());
         if (orgIds.isEmpty()) return List.of();
-        var params = new MapSqlParameterSource().addValue("orgIds", orgIds)
-                .addValue("keyword", contains(keyword)).addValue("type", blankToNull(type)).addValue("status", blankToNull(status))
-                .addValue("uid", p.userId())
-                .addValue("offset", Math.max(0, page - 1) * Math.min(Math.max(size, 1), 100))
-                .addValue("limit", Math.min(Math.max(size, 1), 100));
-        String ackClause = ack
-                ? " AND d.status='DISTRIBUTED' AND EXISTS (SELECT 1 FROM emg_duty_document_recipient r2 WHERE r2.document_id=d.document_id AND r2.user_id=:uid AND r2.received_at IS NULL AND r2.deleted=0)"
-                : "";
-        return jdbc.queryForList("SELECT d.document_id documentId,d.document_no documentNo,d.document_type documentType,d.category,d.title,d.confidentiality,d.status,d.version,d.approved_at approvedAt,d.archived_at archivedAt,d.retention_until retentionUntil,d.create_by createBy,d.create_time createTime, (SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0) recipientCount, (SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0 AND r.received_at IS NOT NULL) receivedCount FROM emg_duty_document d WHERE d.deleted=0 AND d.org_id IN (:orgIds) AND (:type IS NULL OR d.document_type=:type) AND (:status IS NULL OR d.status=:status) AND (:keyword IS NULL OR d.document_no LIKE :keyword OR d.title LIKE :keyword OR d.content LIKE :keyword)" + ackClause + " ORDER BY d.create_time DESC,d.document_id DESC LIMIT :offset,:limit", params);
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        int safePage = Math.max(page, 1);
+        var params = filterParams(keyword, type, status, orgIds, p.userId())
+                .addValue("offset", (safePage - 1) * safeSize)
+                .addValue("limit", safeSize);
+        return jdbc.queryForList(DOC_SELECT + DOC_WHERE + (ack ? ACK_CLAUSE : "")
+                + " ORDER BY d.create_time DESC,d.document_id DESC LIMIT :offset,:limit", params);
+    }
+
+    /**
+     * 收发文分页查询，返回总数以便前端翻页。
+     *
+     * @param keyword 文号/标题/正文关键词
+     * @param type    收/发文
+     * @param status  状态
+     * @param ack     只看待我签收
+     * @param page    页码，从 1 开始
+     * @param size    每页条数，上限 100
+     * @return 分页结果
+     */
+    public Map<String, Object> page(String keyword, String type, String status, boolean ack, int page, int size) {
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        int safePage = Math.max(page, 1);
+        List<Map<String, Object>> records = list(keyword, type, status, ack, safePage, safeSize);
+        return Map.of("records", records, "total", count(keyword, type, status, ack),
+                "page", safePage, "size", safeSize);
+    }
+
+    /** 与列表同条件的总数统计。 */
+    private long count(String keyword, String type, String status, boolean ack) {
+        AuthPrincipal p = principal();
+        Set<Long> orgIds = p.includeChildren() ? orgScopeService.getOrgAndDescendantIds(p.orgId()) : java.util.Set.of(p.orgId());
+        if (orgIds.isEmpty()) return 0;
+        Long total = jdbc.queryForObject("SELECT COUNT(*)" + DOC_WHERE + (ack ? ACK_CLAUSE : ""),
+                filterParams(keyword, type, status, orgIds, p.userId()), Long.class);
+        return total == null ? 0 : total;
+    }
+
+    private MapSqlParameterSource filterParams(String keyword, String type, String status,
+                                              Set<Long> orgIds, Long userId) {
+        return new MapSqlParameterSource().addValue("orgIds", orgIds)
+                .addValue("keyword", contains(keyword)).addValue("type", blankToNull(type))
+                .addValue("status", blankToNull(status)).addValue("uid", userId);
     }
 
     public Map<String, Object> detail(long id) {
         AuthPrincipal p = principal();
         Set<Long> orgIds = p.includeChildren() ? orgScopeService.getOrgAndDescendantIds(p.orgId()) : java.util.Set.of(p.orgId());
         var params = new MapSqlParameterSource().addValue("id", id).addValue("orgIds", orgIds);
-        Map<String, Object> doc = jdbc.queryForMap("SELECT document_id documentId,org_id orgId,document_no documentNo,document_type documentType,category,title,content,confidentiality,status,version,approved_by approvedBy,approved_at approvedAt,archived_at archivedAt,retention_until retentionUntil,create_by createBy,create_time createTime,update_time updateTime FROM emg_duty_document WHERE document_id=:id AND org_id IN (:orgIds) AND deleted=0", params);
+        Map<String, Object> doc;
+        try {
+            doc = jdbc.queryForMap("SELECT document_id documentId,org_id orgId,document_no documentNo,document_type documentType,category,title,content,confidentiality,status,version,approved_by approvedBy,approved_at approvedAt,archived_at archivedAt,retention_until retentionUntil,create_by createBy,create_time createTime,update_time updateTime FROM emg_duty_document WHERE document_id=:id AND org_id IN (:orgIds) AND deleted=0", params);
+        } catch (org.springframework.dao.EmptyResultDataAccessException ex) {
+            throw new ServiceException("收发文不存在或无权查看");
+        }
         params.addValue("orgId", doc.get("orgId"));
         doc.put("recipients", jdbc.queryForList("SELECT recipient_id recipientId,user_id userId,user_name userName,received_at receivedAt,receipt_remark receiptRemark FROM emg_duty_document_recipient WHERE document_id=:id AND org_id=:orgId AND deleted=0 ORDER BY user_name", params));
         doc.put("attachments", jdbc.queryForList("SELECT attachment_id attachmentId,file_name fileName,file_size fileSize,content_type contentType,create_time createTime FROM emg_duty_document_attachment WHERE document_id=:id AND org_id=:orgId AND deleted=0 ORDER BY attachment_id", params));
@@ -63,7 +118,7 @@ public class DutyDocumentService {
     }
 
     /**
-     * 待当前用户审批的收发文数量，不含本人登记的文件。
+     * 待当前用户审批的收发文数量。放开自审后本人登记的也计入。
      *
      * @return 待审批数量
      */
@@ -72,8 +127,8 @@ public class DutyDocumentService {
         if (p.includeChildren()) return 0;
         Long count = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM emg_duty_document WHERE deleted=0 AND org_id=:orgId"
-                        + " AND status='PENDING_APPROVAL' AND create_by<>:uid",
-                new MapSqlParameterSource().addValue("orgId", p.orgId()).addValue("uid", p.userId()),
+                        + " AND status='PENDING_APPROVAL'",
+                new MapSqlParameterSource().addValue("orgId", p.orgId()),
                 Long.class);
         return count == null ? 0 : count;
     }

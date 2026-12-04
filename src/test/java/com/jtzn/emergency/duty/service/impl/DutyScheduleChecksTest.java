@@ -82,7 +82,10 @@ class DutyScheduleChecksTest {
         assertThat(DutyScheduleChecks.check(MONTH, List.of(2L), shifts, cells, List.of(), groups, users, List.of(leave))
                 .stream().filter(issue -> "APPROVED_LEAVE".equals(issue.getCode())))
                 .singleElement().satisfies(issue -> {
+                    // 单人请假不再阻塞整月排班，只做预警
+                    assertThat(issue.getLevel()).isEqualTo("WARNING");
                     assertThat(issue.getDutyDate()).isEqualTo(LocalDate.of(2028, 2, 29));
+                    assertThat(issue.getDetail()).contains("2028-03-01 02:00").contains("2028-03-01 03:00");
                     assertThat(issue.getDetail()).doesNotContain("sensitive text");
                 });
         leave.setStartTime(LocalDateTime.parse("2028-03-01T08:00"));

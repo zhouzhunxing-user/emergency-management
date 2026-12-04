@@ -1,5 +1,6 @@
 package com.jtzn.emergency.duty.pojo.response.dutySchedule;
 
+import com.jtzn.emergency.duty.entity.DutyShift;
 import lombok.Data;
 
 import java.util.List;
@@ -24,6 +25,9 @@ public class DutyScheduleVO {
 
     /** 本月参与班次ID，按显示顺序 */
     private List<Long> shiftIds;
+
+    /** 当月班次快照，含已停用班次，保证历史排班不丢列 */
+    private List<DutyShift> shifts;
 
     /** 应排岗位数 */
     private int requiredSlots;

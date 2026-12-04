@@ -101,8 +101,14 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private static final String REVIEW_RETURNED = "RETURNED";
     /** 登记信息记录所需权限码 */
     private static final String PERM_CREATE = "emg:duty:record:create";
-    /** 编辑/删除记录所需权限码 */
+    /** 编辑记录所需权限码 */
     private static final String PERM_EDIT = "emg:duty:record:edit";
+    /** 删除记录所需权限码 */
+    private static final String PERM_DELETE = "emg:duty:record:delete";
+    /** 处理记录所需权限码 */
+    private static final String PERM_PROCESS = "emg:duty:record:process";
+    /** 转派记录所需权限码 */
+    private static final String PERM_ASSIGN = "emg:duty:record:assign";
     /** 复核权限码 */
     private static final String PERM_REVIEW = "emg:duty:record:review";
     /** 重点关注权限码 */
@@ -169,7 +175,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     @Transactional(rollbackFor = Exception.class)
     public void edit(DutyRecordEditRequest param) {
         DutyRecord entity = lockCurrentRecord(param.getRecordId());
-        assertWritableRecord(entity);
+        assertWritableRecord(entity, PERM_EDIT);
         assertOpen(entity, "编辑");
         entity.setRecordTitle(param.getRecordTitle().trim());
         entity.setRecordType(param.getRecordType());
@@ -195,7 +201,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     @Transactional(rollbackFor = Exception.class)
     public void deleteById(Long id) {
         DutyRecord entity = lockCurrentRecord(id);
-        assertWritableRecord(entity);
+        assertWritableRecord(entity, PERM_DELETE);
         assertOpen(entity, "删除");
         if (entity.getSourceRefId() != null || REVIEW_RETURNED.equals(entity.getReviewStatus())) {
             throw new ServiceException("已关联来源或已退回整改的事项不能删除");
@@ -280,7 +286,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     @Transactional(rollbackFor = Exception.class)
     public void process(DutyRecordProcessRequest param) {
         DutyRecord entity = lockCurrentRecord(param.getRecordId());
-        assertProcessable(entity);
+        assertProcessable(entity, PERM_PROCESS);
         assertOpen(entity, "处理");
         boolean complete = Boolean.TRUE.equals(param.getComplete());
         LambdaUpdateWrapper<DutyRecord> update = recordUpdate(entity)
@@ -349,7 +355,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     @Transactional(rollbackFor = Exception.class)
     public void assign(DutyRecordAssignRequest param) {
         DutyRecord entity = lockCurrentRecord(param.getRecordId());
-        assertProcessable(entity);
+        assertProcessable(entity, PERM_ASSIGN);
         assertOpen(entity, "转派");
         SysUser assignee = userMapper.selectById(param.getAssigneeId());
         if (assignee == null || !Objects.equals(assignee.getOrgId(), requireCurrentOrgId())
@@ -729,14 +735,15 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
      *
      * @param entity 记录
      */
-    private void assertWritableRecord(DutyRecord entity) {
+    private void assertWritableRecord(DutyRecord entity, String permission) {
         assertCurrentOrg(entity);
+        // 先看操作权，再看数据范围：数据范围只决定"能改本单位全部还是仅本人"，不能替代操作权限
+        assertAuthority(permission);
         Long userId = requireUserId();
-        // 数据范围覆盖本机构的人可兜底编辑未闭环记录；仅本人范围只能动自己登记或被指派的记录。
         if (userDataScope.seesWholeOrg()) {
             return;
         }
-        if (!SecurityUtils.hasAuthority(PERM_EDIT) || !canOperate(entity, userId)) {
+        if (!canOperate(entity, userId)) {
             throw new AccessDeniedException("当前账号或记录归属不允许执行该操作");
         }
     }
@@ -751,8 +758,9 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
      *
      * @param entity 记录
      */
-    private void assertProcessable(DutyRecord entity) {
+    private void assertProcessable(DutyRecord entity, String permission) {
         assertCurrentOrg(entity);
+        assertAuthority(permission);
         Long userId = requireUserId();
         if (userDataScope.seesWholeOrg()) {
             return;

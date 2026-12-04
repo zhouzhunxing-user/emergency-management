@@ -42,11 +42,10 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                 JOIN sys_role_menu rm ON rm.role_id = ur.role_id
                 JOIN sys_menu m ON m.menu_id = rm.menu_id AND m.status = 1 AND m.deleted = 0
                 WHERE u.org_id = #{orgId} AND u.status = 1 AND u.deleted = 0
-                  AND u.user_id NOT IN (#{outgoing}, #{incoming}) AND m.perms = 'emg:duty:handover:review'
+                  AND m.perms = 'emg:duty:handover:review'
             )
             """)
-    boolean hasIndependentReviewer(@Param("orgId") Long orgId, @Param("outgoing") Long outgoing,
-                                   @Param("incoming") Long incoming);
+    boolean hasReviewer(@Param("orgId") Long orgId);
 
     /**
      * 查询当前值班长已结束但尚未交班的班次。
@@ -64,7 +63,8 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
             JOIN emg_duty_schedule sch ON sch.schedule_id = c.schedule_id AND sch.deleted = 0
                  AND sch.status = 'PUBLISHED' AND sch.org_id = #{orgId}
             JOIN emg_duty_schedule_shift ss ON ss.schedule_id = c.schedule_id AND ss.shift_id = c.shift_id
-            JOIN emg_duty_shift s ON s.shift_id = c.shift_id AND s.deleted = 0
+            JOIN emg_duty_shift s ON s.shift_id = c.shift_id AND s.deleted = 0 AND s.status = 1
+                 AND NOT (s.start_time = '00:00:00' AND s.end_time = '23:59:59')
             JOIN emg_duty_group g ON g.group_id = c.group_id AND g.deleted = 0
             LEFT JOIN emg_duty_handover h ON h.handover_id = (
                 SELECT MAX(h2.handover_id) FROM emg_duty_handover h2
@@ -145,12 +145,20 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                    i.source AS source, i.owner_name AS ownerName, i.assignee_name AS assigneeName,
                    i.assigned_to_name AS assignedToName, i.item_group AS itemGroup,
                    i.manual_flag AS manualFlag, i.record_status AS snapshotStatus,
-                   r.record_status AS currentStatus, r.review_status AS currentReviewStatus,
+                   CASE
+                       WHEN r.record_id IS NOT NULL THEN r.record_status
+                       WHEN i.source = 'PATROL' THEN
+                           CASE WHEN p.task_status IN ('NORMAL', 'ACCEPTED', 'UNAVAILABLE') THEN 'COMPLETED' ELSE 'PENDING' END
+                       WHEN i.manual_flag = 1 THEN i.record_status
+                   END AS currentStatus,
+                   r.review_status AS currentReviewStatus,
                    r.assignee_name AS currentAssigneeName, r.correction_deadline AS correctionDeadline,
                    r.happen_time AS happenTime
             FROM emg_duty_handover_item i
             JOIN emg_duty_handover h ON h.handover_id = i.handover_id AND h.deleted = 0
             LEFT JOIN emg_duty_record r ON r.record_id = i.record_id AND r.deleted = 0
+            LEFT JOIN emg_duty_patrol_task p ON p.task_id = i.source_ref_id
+                 AND i.source = 'PATROL' AND p.deleted = 0
             WHERE h.handover_status = 'CONFIRMED'
               AND h.org_id IN
               <foreach collection="orgIds" item="orgId" open="(" separator="," close=")">#{orgId}</foreach>
@@ -161,10 +169,22 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
               <if test="openOnly != null">
                 <choose>
                   <when test="openOnly">
-                    AND (r.record_id IS NULL OR r.record_status IN ('PENDING','PROCESSING','PENDING_REVIEW'))
+                    AND COALESCE(
+                        CASE
+                            WHEN r.record_id IS NOT NULL THEN r.record_status
+                            WHEN i.source = 'PATROL' THEN
+                                CASE WHEN p.task_status IN ('NORMAL', 'ACCEPTED', 'UNAVAILABLE') THEN 'COMPLETED' ELSE 'PENDING' END
+                            WHEN i.manual_flag = 1 THEN i.record_status
+                        END, 'PENDING') NOT IN ('COMPLETED', 'ARCHIVED')
                   </when>
                   <otherwise>
-                    AND r.record_status IN ('COMPLETED','ARCHIVED')
+                    AND COALESCE(
+                        CASE
+                            WHEN r.record_id IS NOT NULL THEN r.record_status
+                            WHEN i.source = 'PATROL' THEN
+                                CASE WHEN p.task_status IN ('NORMAL', 'ACCEPTED', 'UNAVAILABLE') THEN 'COMPLETED' ELSE 'PENDING' END
+                            WHEN i.manual_flag = 1 THEN i.record_status
+                        END, 'PENDING') IN ('COMPLETED', 'ARCHIVED')
                   </otherwise>
                 </choose>
               </if>

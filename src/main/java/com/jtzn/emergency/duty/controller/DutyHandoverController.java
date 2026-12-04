@@ -181,6 +181,13 @@ public class DutyHandoverController {
         return ApiResult.ok(handoverService.confirm(id, request));
     }
 
+    @PostMapping("/{id}/items/{itemId}/close")
+    @PreAuthorize("hasAnyAuthority('emg:duty:handover:create', 'emg:duty:handover:review')")
+    public ApiResult<Void> closeItem(@PathVariable Long id, @PathVariable Long itemId) {
+        handoverService.closeItem(id, itemId);
+        return ApiResult.ok(null);
+    }
+
     @PostMapping("/{id}/items/{itemId}/assign")
     @PreAuthorize("hasAuthority('emg:duty:handover:assign')")
     public ApiResult<DutyHandoverVO> assignItem(@PathVariable Long id,

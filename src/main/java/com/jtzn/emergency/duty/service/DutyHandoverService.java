@@ -112,8 +112,21 @@ public interface DutyHandoverService {
 
     /**
      * 接班指派
+     *
+     * @param handoverId 交接单ID
+     * @param itemId     事项ID
+     * @param request    指派请求
+     * @return 交接单
      */
     DutyHandoverVO assignItem(Long handoverId, Long itemId, DutyHandoverAssignRequest request);
+
+    /**
+     * 手工事项标记闭环。
+     *
+     * @param handoverId 交接单ID
+     * @param itemId     事项ID
+     */
+    void closeItem(Long handoverId, Long itemId);
 
     /**
      * 上传值班记事附件

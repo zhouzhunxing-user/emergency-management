@@ -117,7 +117,21 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         switch (action) {
             case "APPROVE" -> { permission = APPROVE; requireState("PENDING_APPROVAL".equals(status)); requireNotRequester(task); next = "ASSIGNED"; task.setApprovalOpinion(required(request.remark(), "审批意见")); }
             case "RETURN" -> { permission = APPROVE; requireState("PENDING_APPROVAL".equals(status)); requireNotRequester(task); next = "RETURNED"; task.setApprovalOpinion(required(request.remark(), "退回原因")); }
-            case "RESUBMIT" -> { permission = DISPATCH; requireState("RETURNED".equals(status)); requireRequester(task); next = "PENDING_APPROVAL"; task.setApprovalOpinion(""); }
+            case "RESUBMIT" -> {
+                permission = DISPATCH; requireState("RETURNED".equals(status)); requireRequester(task);
+                next = "PENDING_APPROVAL"; task.setApprovalOpinion("");
+                // 退回后可按审批意见修正内容与承办人再提交
+                if (StringUtils.hasText(request.title())) task.setTitle(request.title().strip());
+                if (StringUtils.hasText(request.description())) task.setDescription(request.description().strip());
+                if (StringUtils.hasText(request.priority())) task.setPriority(request.priority());
+                if (request.dueAt() != null) task.setDueAt(request.dueAt());
+                if (request.assigneeId() != null) {
+                    var person = taskMapper.selectCandidates(currentOrg()).stream()
+                            .filter(c -> c.userId().equals(request.assigneeId())).findFirst()
+                            .orElseThrow(() -> new ServiceException("请选择有办理权限的启用人员"));
+                    task.setAssigneeId(person.userId()); task.setAssigneeName(person.nickName());
+                }
+            }
             case "CANCEL" -> { permission = DISPATCH; requireState(Set.of("PENDING_APPROVAL","RETURNED").contains(status)); requireRequester(task); next = "CANCELLED"; }
             case "START" -> { requireAssignee(task); requireState("ASSIGNED".equals(status)); next = "IN_PROGRESS"; }
             case "PROGRESS" -> { requireAssignee(task); requireState("IN_PROGRESS".equals(status)); required(request.remark(), "进展说明"); }

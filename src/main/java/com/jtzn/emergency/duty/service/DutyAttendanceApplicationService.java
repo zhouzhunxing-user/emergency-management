@@ -165,7 +165,8 @@ public class DutyAttendanceApplicationService {
                 .eq(DutyAttendance::getOrgId, row.getOrgId())
                 .eq(DutyAttendance::getUserId, row.getApplicantId())
                 .eq(DutyAttendance::getAttendanceStatus, DutyAttendanceStatus.LEAVE)
-                .ge(DutyAttendance::getAttendanceDate, row.getStartTime().toLocalDate())
+                // 跨天夜班的考勤记录挂在起始日前一天，起点回退一天再由 onLeave 精确过滤
+                .ge(DutyAttendance::getAttendanceDate, row.getStartTime().toLocalDate().minusDays(1))
                 .le(DutyAttendance::getAttendanceDate, row.getEndTime().toLocalDate())
                 .last("FOR UPDATE"));
         for (DutyAttendance attendance : targets) {
