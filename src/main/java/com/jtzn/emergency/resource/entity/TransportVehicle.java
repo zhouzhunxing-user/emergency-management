@@ -30,6 +30,7 @@ public class TransportVehicle extends BaseEntity {
     private String driver;
     private String vehicleStatus;
     private String auditStatus;
+    private String auditRemark;
     private String location;
     private BigDecimal longitude;
     private BigDecimal latitude;

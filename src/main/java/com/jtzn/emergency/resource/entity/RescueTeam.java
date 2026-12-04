@@ -36,4 +36,5 @@ public class RescueTeam extends BaseEntity {
     private String techLevel;
     private String teamStatus;
     private String auditStatus;
+    private String auditRemark;
 }

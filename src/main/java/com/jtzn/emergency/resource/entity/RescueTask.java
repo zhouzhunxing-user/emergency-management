@@ -20,6 +20,7 @@ public class RescueTask extends BaseEntity {
     @TableId(type = IdType.AUTO)
     private Long taskId;
     private Long orgId;
+    private Long eventId;
     private String eventType;
     private String title;
     private Long staffId;

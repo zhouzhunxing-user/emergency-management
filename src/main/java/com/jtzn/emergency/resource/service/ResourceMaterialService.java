@@ -5,6 +5,7 @@ import cn.hutool.core.text.csv.CsvReadConfig;
 import cn.hutool.core.text.csv.CsvRow;
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
 import com.jtzn.emergency.duty.support.DutyNoticeMessage;
 import com.jtzn.emergency.exception.ServiceException;
@@ -230,8 +231,7 @@ public class ResourceMaterialService {
         materialMapper.updateById(material);
         ResourceStockMove move = new ResourceStockMove();
         move.setOrgId(orgId);
-        move.setMoveNo(nextNo("IOT-", moveMapper.selectCount(new LambdaQueryWrapper<ResourceStockMove>()
-                .eq(ResourceStockMove::getDataSource, "IOT"))));
+        move.setMoveNo(nextMoveNo(orgId, "IOT-"));
         move.setMoveType(after.compareTo(before) > 0 ? "IN" : "OUT");
         move.setMaterialId(material.getMaterialId());
         move.setQuantity(after.subtract(before).abs());
@@ -349,7 +349,8 @@ public class ResourceMaterialService {
         if (request.getWarehouseId() != null) {
             requireWarehouse(request.getWarehouseId());
         }
-        if (request.getQuantity() == null || request.getQuantity().compareTo(ZERO) < 0) {
+        if (request.getMaterialId() == null
+                && (request.getQuantity() == null || request.getQuantity().compareTo(ZERO) < 0)) {
             throw new ServiceException("库存数量不能小于0");
         }
         if (request.getWarnThreshold() == null || request.getWarnThreshold().compareTo(ZERO) < 0) {
@@ -364,11 +365,23 @@ public class ResourceMaterialService {
         if (request.getMaterialId() == null) {
             request.setOrgId(support.currentOrgId());
             request.setDataSource("MANUAL");
+            request.setStatus(Integer.valueOf(0).equals(request.getStatus()) ? 0 : 1);
             materialMapper.insert(request);
             return request.getMaterialId();
         }
         ResourceMaterial entity = requireMaterial(request.getMaterialId());
         request.setOrgId(entity.getOrgId());
+        // 既有物资严禁直接修改库存数，库存变动一律走入出库/调拨/盘点留痕
+        request.setQuantity(entity.getQuantity());
+        request.setDataSource(entity.getDataSource());
+        if (request.getBatchNo() == null) {
+            request.setBatchNo(entity.getBatchNo());
+        }
+        if (request.getStatus() == null) {
+            request.setStatus(entity.getStatus() == null ? 1 : entity.getStatus());
+        } else {
+            request.setStatus(Integer.valueOf(0).equals(request.getStatus()) ? 0 : 1);
+        }
         materialMapper.updateById(request);
         return entity.getMaterialId();
     }
@@ -384,7 +397,7 @@ public class ResourceMaterialService {
         records += transferMapper.selectCount(new LambdaQueryWrapper<ResourceTransfer>()
                 .eq(ResourceTransfer::getMaterialId, id));
         if (records > 0) {
-            throw new ServiceException("该物资已有出入库、盘点或调拨记录，不能删除；如需停用请调整库存为 0");
+            throw new ServiceException("该物资已有出入库、盘点或调拨记录，不能删除；如需停用请在编辑物资中将其状态设为停用");
         }
         materialMapper.deleteById(id);
     }
@@ -416,32 +429,66 @@ public class ResourceMaterialService {
             csv.writeLine("所属单位", "物资名称", "分类", "规格型号", "单位", "库存", "预警阈值", "仓库", "货位",
                     "负责人", "联系方式", "参考单价", "数据来源", "状态");
             for (Map<String, Object> row : rows) {
+                String statusText = Integer.valueOf(0).equals(row.get("status"))
+                        ? "停用" : (Boolean.TRUE.equals(row.get("warn")) ? "预警" : "正常");
                 csv.writeLine(safe(row.get("orgName")), safe(row.get("materialName")), safe(row.get("categoryName")),
                         safe(row.get("spec")), safe(row.get("unit")), String.valueOf(row.get("quantity")),
                         String.valueOf(row.get("warnThreshold")), safe(row.get("warehouseName")), safe(row.get("location")),
                         safe(row.get("ownerName")), safe(row.get("ownerPhone")), safe(row.get("refPrice")),
-                        safe(row.get("dataSource")), Boolean.TRUE.equals(row.get("warn")) ? "预警" : "正常");
+                        safe(row.get("dataSource")), statusText);
             }
         }
         return "\uFEFF" + output;
     }
 
     /**
-     * 可关联的事件：本机构未闭环事件。
+     * 可关联的事件：本机构（及可选调入机构）未闭环事件与近 90 天已闭环事件（支持事后补录）。
      *
      * @return 事件选项
      */
     public List<Map<String, Object>> listOpenEvents() {
+        return listOpenEvents(null);
+    }
+
+    /**
+     * 可关联的事件：包含本机构及可选调入机构的未闭环事件与近 90 天已闭环事件。
+     *
+     * @param targetOrgId 调入机构ID，可空
+     * @return 事件选项
+     */
+    public List<Map<String, Object>> listOpenEvents(Long targetOrgId) {
+        Set<Long> orgIds = new LinkedHashSet<>();
+        orgIds.add(support.currentOrgId());
+        if (targetOrgId != null) {
+            orgIds.add(targetOrgId);
+        }
+        LocalDateTime recentSince = LocalDateTime.now().minusDays(90);
         return planEventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
-                        .eq(PlanEvent::getOrgId, support.currentOrgId())
-                        .ne(PlanEvent::getStatus, "CLOSED")
+                        .in(PlanEvent::getOrgId, orgIds)
+                        .ne(PlanEvent::getStatus, "CANCELED")
+                        .and(w -> w.ne(PlanEvent::getStatus, "CLOSED")
+                                .or().ge(PlanEvent::getClosedAt, recentSince)
+                                .or().ge(PlanEvent::getOccurredAt, recentSince))
                         .orderByDesc(PlanEvent::getOccurredAt)
                         .last("LIMIT 200")).stream()
+                .sorted((a, b) -> {
+                    boolean aClosed = "CLOSED".equals(a.getStatus());
+                    boolean bClosed = "CLOSED".equals(b.getStatus());
+                    if (aClosed != bClosed) {
+                        return Boolean.compare(aClosed, bClosed);
+                    }
+                    LocalDateTime ta = a.getOccurredAt() == null ? LocalDateTime.MIN : a.getOccurredAt();
+                    LocalDateTime tb = b.getOccurredAt() == null ? LocalDateTime.MIN : b.getOccurredAt();
+                    return tb.compareTo(ta);
+                })
                 .map(event -> {
                     Map<String, Object> row = new LinkedHashMap<>();
                     row.put("eventId", event.getEventId());
                     row.put("eventNo", event.getEventNo());
                     row.put("title", event.getTitle());
+                    row.put("status", event.getStatus());
+                    row.put("orgId", event.getOrgId());
+                    row.put("orgName", support.orgName(event.getOrgId()));
                     row.put("occurredAt", event.getOccurredAt());
                     return row;
                 }).toList();
@@ -509,7 +556,10 @@ public class ResourceMaterialService {
                     ? "当前角色没有物资入库权限" : "当前角色没有物资出库权限");
         }
         ResourceMaterial material = requireMaterial(request.getMaterialId());
-        requireOpenEvent(request.getEventId());
+        if ("OUT".equals(request.getMoveType()) && !Integer.valueOf(1).equals(material.getStatus())) {
+            throw new ServiceException("该物资已停用，不能出库");
+        }
+        requireLinkableEvent(request.getEventId(), support.currentOrgId());
         if (request.getQuantity() == null || request.getQuantity().compareTo(ZERO) <= 0) {
             throw new ServiceException("数量必须大于0");
         }
@@ -522,8 +572,7 @@ public class ResourceMaterialService {
         request.setApplicantId(support.userId());
         request.setMoveTime(request.getMoveTime() == null ? LocalDateTime.now() : request.getMoveTime());
         request.setStatus("PENDING");
-        request.setMoveNo(nextNo(("IN".equals(request.getMoveType()) ? "RK-" : "CK-"), moveMapper.selectCount(
-                new LambdaQueryWrapper<ResourceStockMove>().eq(ResourceStockMove::getMoveType, request.getMoveType()))));
+        request.setMoveNo(nextMoveNo(material.getOrgId(), "IN".equals(request.getMoveType()) ? "RK-" : "CK-"));
         moveMapper.insert(request);
         notifyStockApproval(request, material);
         return request.getMoveId();
@@ -541,15 +590,23 @@ public class ResourceMaterialService {
         }
         if (approved) {
             ResourceMaterial material = requireMaterial(move.getMaterialId());
-            BigDecimal after = "IN".equals(move.getMoveType())
-                    ? material.getQuantity().add(move.getQuantity())
-                    : material.getQuantity().subtract(move.getQuantity());
-            if (after.compareTo(ZERO) < 0) {
-                throw new ServiceException("库存不足，无法出库");
+            if ("IN".equals(move.getMoveType())) {
+                if (StringUtils.hasText(move.getBatchNo())) {
+                    materialMapper.addQuantityAndBatch(material.getMaterialId(), move.getQuantity(), move.getBatchNo());
+                } else {
+                    materialMapper.addQuantity(material.getMaterialId(), move.getQuantity());
+                }
+            } else {
+                int updated = materialMapper.deductIfEnough(material.getMaterialId(), move.getQuantity());
+                if (updated == 0) {
+                    throw new ServiceException("库存不足，无法出库");
+                }
+                if (StringUtils.hasText(move.getBatchNo())) {
+                    materialMapper.update(null, new LambdaUpdateWrapper<ResourceMaterial>()
+                            .eq(ResourceMaterial::getMaterialId, material.getMaterialId())
+                            .set(ResourceMaterial::getBatchNo, move.getBatchNo()));
+                }
             }
-            material.setQuantity(after);
-            material.setBatchNo(StringUtils.hasText(move.getBatchNo()) ? move.getBatchNo() : material.getBatchNo());
-            materialMapper.updateById(material);
             move.setStatus("ACCEPTED");
         } else {
             move.setStatus("REJECTED");
@@ -576,6 +633,11 @@ public class ResourceMaterialService {
                 : materialMapper.selectBatchIds(materialIds).stream()
                 .collect(Collectors.toMap(ResourceMaterial::getMaterialId, item -> item, (a, b) -> a));
         Map<Long, PlanEvent> events = eventMap(list.stream().map(ResourceTransfer::getEventId).toList());
+        Set<Long> receiveWarehouseIds = list.stream().map(ResourceTransfer::getReceiveWarehouseId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, String> receiveWarehouses = receiveWarehouseIds.isEmpty() ? Map.of()
+                : warehouseMapper.selectBatchIds(receiveWarehouseIds).stream()
+                .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, ResourceWarehouse::getWarehouseName, (a, b) -> a));
         String key = keyword == null ? "" : keyword.strip();
         return list.stream().filter(item -> {
             ResourceMaterial material = materials.get(item.getMaterialId());
@@ -602,6 +664,9 @@ public class ResourceMaterialService {
             row.put("quantity", item.getQuantity());
             row.put("fromLocation", item.getFromLocation());
             row.put("toLocation", item.getToLocation());
+            row.put("receiveWarehouseId", item.getReceiveWarehouseId());
+            row.put("receiveWarehouseName", receiveWarehouses.get(item.getReceiveWarehouseId()));
+            row.put("receiveLocation", item.getReceiveLocation());
             row.put("reason", item.getReason());
             row.put("priority", item.getPriority());
             row.put("applicant", item.getApplicant());
@@ -642,9 +707,14 @@ public class ResourceMaterialService {
     public Long createTransfer(ResourceTransfer request) {
         support.assertLocalWrite();
         ResourceMaterial material = requireMaterial(request.getMaterialId());
-        requireOpenEvent(request.getEventId());
+        if (!Integer.valueOf(1).equals(material.getStatus())) {
+            throw new ServiceException("该物资已停用，不能发起调拨");
+        }
         if (request.getQuantity() == null || request.getQuantity().compareTo(ZERO) <= 0) {
             throw new ServiceException("调拨数量必须大于0");
+        }
+        if (request.getCost() != null && request.getCost().compareTo(ZERO) < 0) {
+            throw new ServiceException("调拨成本不能小于0");
         }
         if (material.getQuantity().compareTo(request.getQuantity()) < 0) {
             throw new ServiceException("库存不足，当前库存 " + material.getQuantity() + material.getUnit());
@@ -658,6 +728,7 @@ public class ResourceMaterialService {
         if (targetOrg == null || !Integer.valueOf(1).equals(targetOrg.getStatus())) {
             throw new ServiceException("调入机构不存在或已停用");
         }
+        requireLinkableEvent(request.getEventId(), toOrg);
         request.setOrgId(fromOrg);
         request.setFromOrgId(fromOrg);
         request.setToOrgId(toOrg);
@@ -665,8 +736,7 @@ public class ResourceMaterialService {
         request.setApplicant(support.userName());
         request.setApplicantId(support.userId());
         request.setStatus("PENDING");
-        request.setTransferNo(nextNo("DB-", transferMapper.selectCount(
-                new LambdaQueryWrapper<ResourceTransfer>())));
+        request.setTransferNo(nextTransferNo(fromOrg));
         request.setPriority(StringUtils.hasText(request.getPriority()) ? request.getPriority() : "NORMAL");
         transferMapper.insert(request);
         notifyTransferApproval(request, material);
@@ -705,23 +775,88 @@ public class ResourceMaterialService {
             throw new ServiceException("调拨单尚未审批通过");
         }
         ResourceMaterial material = requireMaterial(transfer.getMaterialId());
-        if (material.getQuantity().compareTo(transfer.getQuantity()) < 0) {
+        int updated = materialMapper.deductIfEnough(material.getMaterialId(), transfer.getQuantity());
+        if (updated == 0) {
             throw new ServiceException("库存不足，无法出库");
         }
-        material.setQuantity(material.getQuantity().subtract(transfer.getQuantity()));
-        materialMapper.updateById(material);
         transfer.setStatus("OUTBOUND");
         transfer.setOutTime(LocalDateTime.now());
         transferMapper.updateById(transfer);
         appendTransferLog(transfer, "OUTBOUND", "调拨出库");
+        notifyTransferSign(transfer, material);
+    }
+
+    /**
+     * 取消未出库的调拨单（PENDING / APPROVED -> CANCELLED）。
+     *
+     * @param id     调拨单ID
+     * @param reason 取消原因
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void cancelTransfer(Long id, String reason) {
+        support.assertLocalWrite();
+        ResourceTransfer transfer = requireOutboundTransfer(id);
+        if (!Set.of("PENDING", "APPROVED").contains(transfer.getStatus())) {
+            throw new ServiceException("只有待审批或已审批未出库的调拨单可以取消");
+        }
+        String note = StringUtils.hasText(reason) ? reason.strip() : "申请人取消";
+        transfer.setStatus("CANCELLED");
+        transfer.setRejectReason(note);
+        transferMapper.updateById(transfer);
+        appendTransferLog(transfer, "CANCEL", "取消调拨：" + note);
+    }
+
+    /**
+     * 已出库调拨单拒收或退回出库：回滚调出方库存并标记为 REJECTED。
+     *
+     * @param id     调拨单ID
+     * @param reason 拒收/退回原因
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void rejectTransferOutbound(Long id, String reason) {
+        support.assertLocalWrite();
+        if (!StringUtils.hasText(reason)) {
+            throw new ServiceException("请填写拒收或退回原因");
+        }
+        ResourceTransfer transfer = requireTransfer(id);
+        if (!"OUTBOUND".equals(transfer.getStatus())) {
+            throw new ServiceException("只有已出库待签收的调拨单可以拒收或退回");
+        }
+        Long current = support.currentOrgId();
+        Long fromOrg = transfer.getFromOrgId() == null ? transfer.getOrgId() : transfer.getFromOrgId();
+        Long toOrg = transfer.getToOrgId() == null ? transfer.getOrgId() : transfer.getToOrgId();
+        boolean canToReject = current.equals(toOrg) && support.hasPermission("resource:transfer:sign");
+        boolean canFromRecall = current.equals(fromOrg) && support.hasPermission("resource:transfer:outbound");
+        if (!canToReject && !canFromRecall) {
+            throw new AccessDeniedException("当前机构或角色无权拒收/退回该出库单");
+        }
+        materialMapper.addQuantity(transfer.getMaterialId(), transfer.getQuantity());
+        String note = reason.strip();
+        transfer.setStatus("REJECTED");
+        transfer.setRejectReason(note);
+        transferMapper.updateById(transfer);
+        appendTransferLog(transfer, "REJECT_OUTBOUND", "拒收/退回出库并回滚库存：" + note);
+        notifyTransferResult(transfer, false);
     }
 
     @Transactional(rollbackFor = Exception.class)
     public void signTransfer(Long id) {
+        signTransfer(id, null, null);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void signTransfer(Long id, Long receiveWarehouseId, String receiveLocation) {
         support.assertLocalWrite();
         ResourceTransfer transfer = requireInboundTransfer(id);
         if (!"OUTBOUND".equals(transfer.getStatus())) {
             throw new ServiceException("请先完成调拨出库");
+        }
+        if (receiveWarehouseId != null) {
+            requireWarehouse(receiveWarehouseId);
+            transfer.setReceiveWarehouseId(receiveWarehouseId);
+        }
+        if (StringUtils.hasText(receiveLocation)) {
+            transfer.setReceiveLocation(receiveLocation.strip());
         }
         Long fromOrg = transfer.getFromOrgId() == null ? transfer.getOrgId() : transfer.getFromOrgId();
         Long toOrg = transfer.getToOrgId() == null ? transfer.getOrgId() : transfer.getToOrgId();
@@ -731,7 +866,10 @@ public class ResourceMaterialService {
         transfer.setStatus("SIGNED");
         transfer.setSignTime(LocalDateTime.now());
         transferMapper.updateById(transfer);
-        appendTransferLog(transfer, "SIGN", "调入方签收");
+        String signRemark = transfer.getReceiveWarehouseId() == null
+                ? "调入方签收"
+                : "调入方签收至仓库「" + warehouseName(transfer.getReceiveWarehouseId()) + "」";
+        appendTransferLog(transfer, "SIGN", signRemark);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -751,21 +889,20 @@ public class ResourceMaterialService {
             throw new ServiceException("该物资为消耗品，不需要归还");
         }
         if (Objects.equals(fromOrg, toOrg)) {
-            source.setQuantity(source.getQuantity().add(transfer.getQuantity()));
-            materialMapper.updateById(source);
+            materialMapper.addQuantity(source.getMaterialId(), transfer.getQuantity());
         } else {
             if (transfer.getToMaterialId() == null) {
                 throw new ServiceException("调入物资不存在，无法归还");
             }
             ResourceMaterial inbound = materialMapper.selectById(transfer.getToMaterialId());
-            if (inbound == null || !toOrg.equals(inbound.getOrgId())
-                    || inbound.getQuantity().compareTo(transfer.getQuantity()) < 0) {
+            if (inbound == null || !toOrg.equals(inbound.getOrgId())) {
+                throw new ServiceException("调入方物资不存在，无法归还");
+            }
+            int deducted = materialMapper.deductIfEnough(inbound.getMaterialId(), transfer.getQuantity());
+            if (deducted == 0) {
                 throw new ServiceException("调入方库存不足，无法归还");
             }
-            inbound.setQuantity(inbound.getQuantity().subtract(transfer.getQuantity()));
-            materialMapper.updateById(inbound);
-            source.setQuantity(source.getQuantity().add(transfer.getQuantity()));
-            materialMapper.updateById(source);
+            materialMapper.addQuantity(source.getMaterialId(), transfer.getQuantity());
         }
         transfer.setStatus("RETURNED");
         transfer.setReturnTime(LocalDateTime.now());
@@ -784,22 +921,34 @@ public class ResourceMaterialService {
         if (source == null) {
             throw new ServiceException("调出物资不存在");
         }
-        ResourceMaterial existing = materialMapper.selectOne(new LambdaQueryWrapper<ResourceMaterial>()
+        LambdaQueryWrapper<ResourceMaterial> query = new LambdaQueryWrapper<ResourceMaterial>()
                 .eq(ResourceMaterial::getOrgId, toOrgId)
                 .eq(ResourceMaterial::getMaterialName, source.getMaterialName())
-                .eq(source.getSpec() != null, ResourceMaterial::getSpec, source.getSpec())
-                .last("LIMIT 1"));
+                .eq(ResourceMaterial::getStatus, 1);
+        if (StringUtils.hasText(source.getSpec())) {
+            query.eq(ResourceMaterial::getSpec, source.getSpec());
+        } else {
+            query.and(w -> w.isNull(ResourceMaterial::getSpec).or().eq(ResourceMaterial::getSpec, ""));
+        }
+        if (transfer.getReceiveWarehouseId() != null) {
+            query.eq(ResourceMaterial::getWarehouseId, transfer.getReceiveWarehouseId());
+        }
+        ResourceMaterial existing = materialMapper.selectOne(query.last("LIMIT 1"));
         if (existing != null) {
-            existing.setQuantity(existing.getQuantity().add(transfer.getQuantity()));
-            materialMapper.updateById(existing);
+            materialMapper.addQuantity(existing.getMaterialId(), transfer.getQuantity());
             transfer.setToMaterialId(existing.getMaterialId());
             return;
         }
-        ResourceWarehouse warehouse = warehouseMapper.selectOne(new LambdaQueryWrapper<ResourceWarehouse>()
-                .eq(ResourceWarehouse::getOrgId, toOrgId)
-                .eq(ResourceWarehouse::getStatus, 1)
-                .orderByAsc(ResourceWarehouse::getWarehouseId)
-                .last("LIMIT 1"));
+        Long targetWarehouseId = transfer.getReceiveWarehouseId();
+        if (targetWarehouseId == null) {
+            ResourceWarehouse warehouse = warehouseMapper.selectOne(new LambdaQueryWrapper<ResourceWarehouse>()
+                    .eq(ResourceWarehouse::getOrgId, toOrgId)
+                    .eq(ResourceWarehouse::getStatus, 1)
+                    .orderByAsc(ResourceWarehouse::getWarehouseId)
+                    .last("LIMIT 1"));
+            targetWarehouseId = warehouse == null ? null : warehouse.getWarehouseId();
+            transfer.setReceiveWarehouseId(targetWarehouseId);
+        }
         ResourceMaterial target = new ResourceMaterial();
         target.setOrgId(toOrgId);
         target.setCategoryId(resolveCategoryId(source.getCategoryId(), toOrgId));
@@ -808,8 +957,9 @@ public class ResourceMaterialService {
         target.setUnit(source.getUnit());
         target.setQuantity(transfer.getQuantity());
         target.setWarnThreshold(ZERO);
-        target.setWarehouseId(warehouse == null ? null : warehouse.getWarehouseId());
-        target.setLocation("调拨接收");
+        target.setWarehouseId(targetWarehouseId);
+        target.setLocation(StringUtils.hasText(transfer.getReceiveLocation())
+                ? transfer.getReceiveLocation() : "调拨接收");
         target.setOwnerName(support.userName());
         target.setBatchNo(transfer.getTransferNo());
         target.setDataSource("TRANSFER");
@@ -969,20 +1119,30 @@ public class ResourceMaterialService {
         Map<Long, BigDecimal> realMap = request.items() == null ? Map.of()
                 : request.items().stream().filter(item -> item.materialId() != null && item.realQty() != null)
                 .collect(Collectors.toMap(CheckItem::materialId, CheckItem::realQty, (a, b) -> a));
+        String method = StringUtils.hasText(request.checkMethod()) ? request.checkMethod() : "FULL";
+        List<ResourceMaterial> targets = "SAMPLE".equalsIgnoreCase(method)
+                ? materials.stream().filter(item -> realMap.containsKey(item.getMaterialId())).toList()
+                : materials;
+        if (targets.isEmpty()) {
+            throw new ServiceException("抽盘请至少勾选 1 项物资");
+        }
         ResourceStockCheck check = new ResourceStockCheck();
         check.setOrgId(warehouse.getOrgId());
         check.setWarehouseId(warehouse.getWarehouseId());
         check.setCheckDate(request.checkDate() == null ? LocalDate.now() : request.checkDate());
-        check.setCheckMethod(StringUtils.hasText(request.checkMethod()) ? request.checkMethod() : "FULL");
+        check.setCheckMethod(method);
         check.setChecker(support.userName());
         check.setAssignee(request.assignee());
         check.setNote(request.note());
-        check.setCheckNo(nextNo("PD-", checkMapper.selectCount(new LambdaQueryWrapper<>())));
+        check.setCheckNo(nextCheckNo(warehouse.getOrgId()));
         boolean diff = false;
         long diffCount = 0;
         checkMapper.insert(check);
-        for (ResourceMaterial material : materials) {
+        for (ResourceMaterial material : targets) {
             BigDecimal real = realMap.getOrDefault(material.getMaterialId(), material.getQuantity());
+            if (real.compareTo(ZERO) < 0) {
+                throw new ServiceException("实盘数量不能小于 0");
+            }
             BigDecimal diffQty = real.subtract(material.getQuantity());
             if (diffQty.compareTo(ZERO) != 0) {
                 diff = true;
@@ -1034,7 +1194,7 @@ public class ResourceMaterialService {
         check.setCheckMethod("FULL");
         check.setChecker("系统周期盘点");
         check.setNote("MONTHLY".equals(cycle) ? "月度周期盘点" : "季度周期盘点");
-        check.setCheckNo(nextNo("PD-", checkMapper.selectCount(new LambdaQueryWrapper<>())));
+        check.setCheckNo(nextCheckNo(orgId));
         check.setStatus("DRAFT");
         checkMapper.insert(check);
         for (ResourceMaterial material : materials) {
@@ -1065,13 +1225,39 @@ public class ResourceMaterialService {
         if (approved) {
             List<ResourceStockCheckItem> items = checkItemMapper.selectList(new LambdaQueryWrapper<ResourceStockCheckItem>()
                     .eq(ResourceStockCheckItem::getCheckId, checkId));
+            LocalDateTime now = LocalDateTime.now();
             for (ResourceStockCheckItem item : items) {
-                if (item.getDiffQty().compareTo(ZERO) == 0) {
+                BigDecimal diffQty = item.getDiffQty();
+                if (diffQty == null || diffQty.compareTo(ZERO) == 0) {
                     continue;
                 }
                 ResourceMaterial material = requireMaterial(item.getMaterialId());
-                material.setQuantity(item.getRealQty());
-                materialMapper.updateById(material);
+                // 按盘点差值原子调账，不覆盖期间发生的出入库变动
+                if (diffQty.compareTo(ZERO) > 0) {
+                    materialMapper.addQuantity(material.getMaterialId(), diffQty);
+                } else {
+                    int updated = materialMapper.deductIfEnough(material.getMaterialId(), diffQty.abs());
+                    if (updated == 0) {
+                        throw new ServiceException("物资「" + item.getMaterialName()
+                                + "」当前库存不足以扣减盘亏差值，请核对最新库存后重新盘点");
+                    }
+                }
+                ResourceStockMove adjustMove = new ResourceStockMove();
+                adjustMove.setOrgId(check.getOrgId());
+                adjustMove.setMoveNo(nextMoveNo(check.getOrgId(), "TZ-"));
+                adjustMove.setMoveType("CHECK");
+                adjustMove.setMaterialId(material.getMaterialId());
+                adjustMove.setQuantity(diffQty.abs());
+                adjustMove.setWarehouseId(check.getWarehouseId());
+                adjustMove.setOperator(support.userName());
+                adjustMove.setApplicantId(support.userId());
+                adjustMove.setMoveTime(now);
+                adjustMove.setStatus("ACCEPTED");
+                adjustMove.setDataSource("CHECK");
+                String dir = diffQty.compareTo(ZERO) > 0 ? "盘盈 +" : "盘亏 -";
+                adjustMove.setNote(appendRemark("盘点调账（" + check.getCheckNo() + "）：" + dir
+                        + decimal(diffQty.abs()) + safe(item.getUnit()), remark));
+                moveMapper.insert(adjustMove);
             }
             check.setStatus("ADJUSTED");
         } else {
@@ -1162,6 +1348,21 @@ public class ResourceMaterialService {
         pushNotice(transfer.getOrgId(), "resource:transfer:approve", "RESOURCE_TRANSFER_APPROVAL", "RESOURCE_TRANSFER",
                 transfer.getTransferId(), "/resource/materials?tab=transfer&status=PENDING",
                 "RESOURCE_TRANSFER_APPROVAL:" + transfer.getTransferId(), vars);
+    }
+
+    private void notifyTransferSign(ResourceTransfer transfer, ResourceMaterial material) {
+        Long fromOrg = transfer.getFromOrgId() == null ? transfer.getOrgId() : transfer.getFromOrgId();
+        Long toOrg = transfer.getToOrgId() == null ? transfer.getOrgId() : transfer.getToOrgId();
+        Map<String, String> vars = new LinkedHashMap<>();
+        vars.put("fromOrgName", support.orgName(fromOrg));
+        vars.put("orgName", support.orgName(toOrg));
+        vars.put("transferNo", transfer.getTransferNo());
+        vars.put("materialName", material.getMaterialName());
+        vars.put("quantity", decimal(transfer.getQuantity()));
+        vars.put("unit", material.getUnit());
+        pushNotice(toOrg, "resource:transfer:sign", "RESOURCE_TRANSFER_SIGN", "RESOURCE_TRANSFER",
+                transfer.getTransferId(), "/resource/materials?tab=transfer&status=OUTBOUND",
+                "RESOURCE_TRANSFER_SIGN:" + transfer.getTransferId(), vars);
     }
 
     private void notifyCheckDiff(ResourceStockCheck check, long diffCount) {
@@ -1319,6 +1520,7 @@ public class ResourceMaterialService {
             case "SIGNED" -> "已签收";
             case "RETURNED" -> "已归还";
             case "REJECTED" -> "已驳回";
+            case "CANCELLED" -> "已取消";
             default -> "待审批";
         };
     }
@@ -1451,20 +1653,26 @@ public class ResourceMaterialService {
 
     // ------------------------------------------------------------------ 内部
     /**
-     * 资源单据只能关联本机构未闭环的事件。
+     * 资源单据可关联本机构或调入机构的未作废事件（含已闭环事件，便于事后补录与成本归集）。
      *
-     * @param eventId 事件ID，可空
+     * @param eventId     事件ID，可空
+     * @param targetOrgId 允许关联的附加机构ID（如跨机构调入方）
      */
-    private void requireOpenEvent(Long eventId) {
+    private void requireLinkableEvent(Long eventId, Long targetOrgId) {
         if (eventId == null) {
             return;
         }
         PlanEvent event = planEventMapper.selectById(eventId);
-        if (event == null || !support.currentOrgId().equals(event.getOrgId())) {
-            throw new ServiceException("关联事件不存在或不属于本机构");
+        if (event == null) {
+            throw new ServiceException("关联事件不存在");
         }
-        if ("CLOSED".equals(event.getStatus())) {
-            throw new ServiceException("关联事件已闭环，不能再关联新的资源单据");
+        boolean orgAllowed = support.currentOrgId().equals(event.getOrgId())
+                || (targetOrgId != null && targetOrgId.equals(event.getOrgId()));
+        if (!orgAllowed) {
+            throw new ServiceException("关联事件不属于本机构或调入机构");
+        }
+        if ("CANCELED".equals(event.getStatus())) {
+            throw new ServiceException("已作废的事件不能关联资源单据");
         }
     }
 
@@ -1687,12 +1895,40 @@ public class ResourceMaterialService {
     }
 
     private boolean isWarn(ResourceMaterial item) {
-        return item.getQuantity() != null && item.getWarnThreshold() != null
+        return Integer.valueOf(1).equals(item.getStatus())
+                && item.getQuantity() != null && item.getWarnThreshold() != null
                 && item.getQuantity().compareTo(item.getWarnThreshold()) <= 0;
     }
 
-    private String nextNo(String prefix, long count) {
-        return prefix + LocalDate.now().format(NO_DATE) + "-" + String.format("%03d", count + 1);
+    private String nextMoveNo(Long orgId, String prefix) {
+        orgMapper.lockDutyConfiguration(orgId);
+        String dayPrefix = prefix + LocalDate.now().format(NO_DATE) + "-";
+        return nextSeqNo(dayPrefix, moveMapper.selectMaxMoveNo(dayPrefix));
+    }
+
+    private String nextTransferNo(Long orgId) {
+        orgMapper.lockDutyConfiguration(orgId);
+        String dayPrefix = "DB-" + LocalDate.now().format(NO_DATE) + "-";
+        return nextSeqNo(dayPrefix, transferMapper.selectMaxTransferNo(dayPrefix));
+    }
+
+    private String nextCheckNo(Long orgId) {
+        orgMapper.lockDutyConfiguration(orgId);
+        String dayPrefix = "PD-" + LocalDate.now().format(NO_DATE) + "-";
+        return nextSeqNo(dayPrefix, checkMapper.selectMaxCheckNo(dayPrefix));
+    }
+
+    private String nextSeqNo(String dayPrefix, String maxNo) {
+        long seq = 0L;
+        if (StringUtils.hasText(maxNo) && maxNo.startsWith(dayPrefix)) {
+            String suffix = maxNo.substring(dayPrefix.length());
+            try {
+                seq = Long.parseLong(suffix);
+            } catch (NumberFormatException ignored) {
+                seq = 0L;
+            }
+        }
+        return dayPrefix + String.format("%03d", seq + 1);
     }
 
     private String appendRemark(String note, String remark) {

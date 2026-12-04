@@ -249,6 +249,13 @@ public class ResourceLedgerController {
         return ApiResult.ok();
     }
 
+    @PostMapping("/tasks/{id}/cancel")
+    @PreAuthorize("hasAuthority('resource:staff:task')")
+    public ApiResult<Void> cancelTask(@PathVariable Long id) {
+        ledgerService.updateTaskStatus(id, "CANCELLED");
+        return ApiResult.ok();
+    }
+
     // ------------------------------------------------------------------ 专家
 
     @GetMapping("/experts")

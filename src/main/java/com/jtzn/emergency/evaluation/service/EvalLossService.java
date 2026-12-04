@@ -218,8 +218,10 @@ public class EvalLossService {
         }
 
         transferMapper.selectList(new LambdaQueryWrapper<ResourceTransfer>()
-                        .eq(ResourceTransfer::getEventId, task.getEventId())).forEach(transfer -> {
-                    BigDecimal price = transfer.getCost() == null ? nvl(setting.getVehiclePrice()) : transfer.getCost();
+                        .eq(ResourceTransfer::getEventId, task.getEventId())
+                        .in(ResourceTransfer::getStatus, List.of("OUTBOUND", "SIGNED", "RETURNED"))).forEach(transfer -> {
+                    BigDecimal price = (transfer.getCost() == null || transfer.getCost().compareTo(BigDecimal.ZERO) <= 0)
+                            ? nvl(setting.getVehiclePrice()) : transfer.getCost();
                     EvalCostItem row = costRow(task, "VEHICLE", "应急车辆台班：" + safe(transfer.getTransferNo()),
                             transfer.getReason(), BigDecimal.ONE, "台班", price, transfer.getTransferNo());
                     rows.add(row);

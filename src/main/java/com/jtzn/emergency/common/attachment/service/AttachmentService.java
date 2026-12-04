@@ -154,6 +154,27 @@ public class AttachmentService {
     }
 
     /**
+     * 按业务对象清理全部统一附件（主业务删除时级联清理）。
+     *
+     * @param bizType 业务类型
+     * @param bizId   业务对象ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteByBiz(String bizType, Long bizId) {
+        AttachmentBizType type = AttachmentBizType.of(bizType);
+        if (bizId == null) {
+            return;
+        }
+        List<Attachment> rows = attachmentMapper.selectList(new LambdaQueryWrapper<Attachment>()
+                .eq(Attachment::getBizType, type.name())
+                .eq(Attachment::getBizId, bizId));
+        for (Attachment row : rows) {
+            attachmentMapper.deleteById(row.getAttachmentId());
+            fileStorageService.delete(row.getFilePath());
+        }
+    }
+
+    /**
      * 查询附件，不存在时抛出业务异常。
      *
      * @param attachmentId 附件ID

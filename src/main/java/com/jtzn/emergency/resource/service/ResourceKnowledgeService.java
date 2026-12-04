@@ -94,6 +94,9 @@ public class ResourceKnowledgeService {
             return request.getDocId();
         }
         KnowledgeDoc entity = requireDoc(request.getDocId());
+        if ("PENDING".equals(entity.getDocStatus())) {
+            throw new ServiceException("待审核文献不能直接编辑，请等待审核完成");
+        }
         request.setOrgId(entity.getOrgId());
         request.setOwnerName(entity.getOwnerName());
         request.setVersion(nextVersion(entity.getVersion()));
@@ -140,6 +143,7 @@ public class ResourceKnowledgeService {
     public void deleteDoc(Long docId) {
         support.assertLocalWrite();
         requireDoc(docId);
+        attachmentService.deleteByBiz(AttachmentBizType.KNOWLEDGE.name(), docId);
         versionMapper.delete(new LambdaQueryWrapper<KnowledgeVersion>()
                 .eq(KnowledgeVersion::getDocId, docId));
         docMapper.deleteById(docId);
@@ -223,14 +227,21 @@ public class ResourceKnowledgeService {
         if (rows.isEmpty()) {
             throw new ServiceException("勾选的资源不存在");
         }
-        StringWriter output = new StringWriter();
-        try (var csv = CsvUtil.getWriter(output)) {
-            csv.writeLine("资源名称", "分类", "规格型号", "数量", "单位", "存放位置", "负责人", "联系方式");
-            for (Map<String, Object> row : rows) {
-                csv.writeLine(safe(row.get("materialName")), safe(row.get("categoryName")), safe(row.get("spec")),
-                        String.valueOf(row.get("quantity")), safe(row.get("unit")), safe(row.get("location")),
-                        safe(row.get("ownerName")), safe(row.get("ownerPhone")));
+        boolean isText = "TEXT".equalsIgnoreCase(format);
+        String content;
+        if (isText) {
+            content = formatShareTextBody(rows);
+        } else {
+            StringWriter output = new StringWriter();
+            try (var csv = CsvUtil.getWriter(output)) {
+                csv.writeLine("资源名称", "分类", "规格型号", "数量", "单位", "存放位置", "负责人", "联系方式");
+                for (Map<String, Object> row : rows) {
+                    csv.writeLine(safe(row.get("materialName")), safe(row.get("categoryName")), safe(row.get("spec")),
+                            String.valueOf(row.get("quantity")), safe(row.get("unit")), safe(row.get("location")),
+                            safe(row.get("ownerName")), safe(row.get("ownerPhone")));
+                }
             }
+            content = "\uFEFF" + output;
         }
         ResourceShareRecord record = new ResourceShareRecord();
         record.setOrgId(support.currentOrgId());
@@ -239,7 +250,7 @@ public class ResourceKnowledgeService {
         record.setShareMode(StringUtils.hasText(mode) ? mode : "MANUAL");
         record.setScope(rows.stream().map(row -> row.get("materialName") + " " + row.get("quantity") + safe(row.get("unit")))
                 .collect(Collectors.joining("、")));
-        record.setFormat(StringUtils.hasText(format) ? format : "CSV");
+        record.setFormat(isText ? "TEXT" : "CSV");
         record.setShareTime(LocalDateTime.now());
         record.setRecordStatus("PENDING");
         record.setOperator(support.userName());
@@ -252,17 +263,21 @@ public class ResourceKnowledgeService {
         }
         record.setRecordStatus(status);
         shareRecordMapper.updateById(record);
-        log.info("资源共享导出：orgId={}，target={}，count={}", record.getOrgId(), target, rows.size());
-        return "\uFEFF" + output;
+        log.info("资源共享导出：orgId={}，target={}，format={}，count={}", record.getOrgId(), target, record.getFormat(), rows.size());
+        return content;
     }
 
     /**
-     * 生成可直接粘贴到 QQ/微信群的共享文本。
+     * 生成可直接粘贴到 QQ/微信群的共享文本，并同步记录共享台账。
      *
      * @param materialIds 选中的物资
+     * @param target      接收方（可空，默认“群消息共享”）
+     * @param channel     渠道（可空，默认“微信群”）
      * @return 共享文本
      */
-    public String shareText(List<Long> materialIds) {
+    @Transactional(rollbackFor = Exception.class)
+    public String shareText(List<Long> materialIds, String target, String channel) {
+        support.assertLocalWrite();
         if (materialIds == null || materialIds.isEmpty()) {
             throw new ServiceException("请勾选需要共享的资源");
         }
@@ -271,6 +286,23 @@ public class ResourceKnowledgeService {
         if (rows.isEmpty()) {
             throw new ServiceException("勾选的资源不存在");
         }
+        String text = formatShareTextBody(rows);
+        ResourceShareRecord record = new ResourceShareRecord();
+        record.setOrgId(support.currentOrgId());
+        record.setTarget(StringUtils.hasText(target) ? target.strip() : "群消息共享");
+        record.setChannel(StringUtils.hasText(channel) ? channel.strip() : "微信群");
+        record.setShareMode("MANUAL");
+        record.setScope(rows.stream().map(row -> row.get("materialName") + " " + row.get("quantity") + safe(row.get("unit")))
+                .collect(Collectors.joining("、")));
+        record.setFormat("TEXT");
+        record.setShareTime(LocalDateTime.now());
+        record.setRecordStatus("SENT");
+        record.setOperator(support.userName());
+        shareRecordMapper.insert(record);
+        return text;
+    }
+
+    private String formatShareTextBody(List<Map<String, Object>> rows) {
         StringBuilder text = new StringBuilder("【应急资源信息共享】")
                 .append(LocalDateTime.now().toLocalDate()).append(' ').append(support.orgName(support.currentOrgId()))
                 .append('\n');

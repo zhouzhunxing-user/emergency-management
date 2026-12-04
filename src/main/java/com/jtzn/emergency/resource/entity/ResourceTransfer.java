@@ -34,6 +34,8 @@ public class ResourceTransfer extends BaseEntity {
     private BigDecimal quantity;
     private String fromLocation;
     private String toLocation;
+    private Long receiveWarehouseId;
+    private String receiveLocation;
     private String reason;
     private String priority;
     private String applicant;

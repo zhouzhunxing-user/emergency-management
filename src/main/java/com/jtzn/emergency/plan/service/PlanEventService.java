@@ -37,6 +37,7 @@ import com.jtzn.emergency.resource.entity.ResourceMaterial;
 import com.jtzn.emergency.resource.mapper.RescueStaffMapper;
 import com.jtzn.emergency.resource.mapper.RescueTeamMapper;
 import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
+import com.jtzn.emergency.resource.service.ResourceLedgerService;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
@@ -81,6 +82,7 @@ public class PlanEventService {
     private final RescueStaffMapper staffMapper;
     private final RescueTeamMapper teamMapper;
     private final ResourceMaterialMapper materialMapper;
+    private final ResourceLedgerService resourceLedgerService;
     private final PlanSupport support;
     private final EventOutcomeMapper outcomeMapper;
     private final DutyRecordMapper dutyRecordMapper;
@@ -464,6 +466,7 @@ public class PlanEventService {
         event.setPushedAt(now);
         event.setReceipt(receipt);
         eventMapper.updateById(event);
+        occupyDisposalStaff(event, disposal);
         addLog(event, "PUSH", "推送协同调度", receipt, "系统");
         return receipt;
     }
@@ -478,6 +481,7 @@ public class PlanEventService {
         event.setStatus("HANDLING");
         event.setStartedAt(LocalDateTime.now());
         eventMapper.updateById(event);
+        occupyDisposalStaff(event, disposalByEvent(eventId));
         addLog(event, "START", "开始处置", "现场处置启动，进入处置跟踪", support.userName());
     }
 
@@ -495,6 +499,7 @@ public class PlanEventService {
         event.setStatus("CLOSED");
         event.setClosedAt(now);
         eventMapper.updateById(event);
+        resourceLedgerService.releaseStaffForEvent(eventId, "COMPLETED");
         addLog(event, "CLOSE", "事件闭环", "处置完成，事件闭环", support.userName());
         publishClosed(event);
     }
@@ -792,9 +797,9 @@ public class PlanEventService {
     }
 
     private List<Map<String, Object>> matchStaff(Long orgId, Long eventOrgId, List<PlanStaffRule> rules) {
-        List<RescueStaff> pool = staffMapper.selectList(new LambdaQueryWrapper<RescueStaff>()
-                .eq(RescueStaff::getOrgId, orgId)
-                .eq(RescueStaff::getStaffStatus, "ON_DUTY"));
+        List<RescueStaff> pool = resourceLedgerService.availableStaffForOrg(orgId);
+        Map<Long, RescueStaff> availableMap = pool.stream()
+                .collect(java.util.stream.Collectors.toMap(RescueStaff::getStaffId, s -> s, (a, b) -> a));
         List<Map<String, Object>> rows = new ArrayList<>();
         if (rules == null) {
             return rows;
@@ -804,9 +809,8 @@ public class PlanEventService {
             int need = rule.getCount() == null ? 1 : rule.getCount();
             int matched = 0;
             if (rule.getStaffId() != null) {
-                RescueStaff fixed = staffMapper.selectById(rule.getStaffId());
-                if (fixed != null && orgId.equals(fixed.getOrgId()) && !used.contains(fixed.getStaffId())
-                        && !"TRAINING".equals(fixed.getStaffStatus())) {
+                RescueStaff fixed = availableMap.get(rule.getStaffId());
+                if (fixed != null && !used.contains(fixed.getStaffId())) {
                     rows.add(staffRow(fixed, rule));
                     used.add(fixed.getStaffId());
                     matched++;
@@ -828,6 +832,27 @@ public class PlanEventService {
             }
         }
         return rows;
+    }
+
+    private void occupyDisposalStaff(PlanEvent event, PlanDisposal disposal) {
+        if (disposal == null) {
+            return;
+        }
+        List<Long> staffIds = new ArrayList<>();
+        for (Map<String, Object> row : support.parseMapList(disposal.getStaffJson())) {
+            Object raw = row.get("staffId");
+            if (raw instanceof Number number) {
+                staffIds.add(number.longValue());
+            } else if (raw != null && StringUtils.hasText(String.valueOf(raw))) {
+                try {
+                    staffIds.add(Long.parseLong(String.valueOf(raw).strip()));
+                } catch (NumberFormatException ignored) {
+                    // ignore invalid staffId
+                }
+            }
+        }
+        resourceLedgerService.occupyStaffForEvent(event.getOrgId(), event.getEventId(),
+                event.getCategory(), event.getTitle(), staffIds);
     }
 
     private Map<String, Object> staffRow(RescueStaff staff, PlanStaffRule rule) {

@@ -48,6 +48,12 @@ public class ResourceMaterialController {
     public record ExceptionRequest(String note) {
     }
 
+    public record ReasonRequest(String reason) {
+    }
+
+    public record SignRequest(Long receiveWarehouseId, String receiveLocation) {
+    }
+
     // ------------------------------------------------------------------ 分类与仓库
 
     @GetMapping("/categories")
@@ -157,14 +163,15 @@ public class ResourceMaterialController {
     }
 
     /**
-     * 可关联的本机构未闭环事件。
+     * 可关联的事件：本机构（及可选调入机构）未作废事件与近 90 天已闭环事件。
      *
+     * @param targetOrgId 调入机构ID，可空
      * @return 事件选项
      */
     @GetMapping("/events")
     @PreAuthorize("hasAuthority('resource:material:list')")
-    public ApiResult<List<Map<String, Object>>> events() {
-        return ApiResult.ok(materialService.listOpenEvents());
+    public ApiResult<List<Map<String, Object>>> events(@RequestParam(required = false) Long targetOrgId) {
+        return ApiResult.ok(materialService.listOpenEvents(targetOrgId));
     }
 
     // ------------------------------------------------------------------ 出入库
@@ -237,10 +244,29 @@ public class ResourceMaterialController {
         return ApiResult.ok();
     }
 
+    @PostMapping("/transfers/{id}/cancel")
+    @PreAuthorize("hasAnyAuthority('resource:transfer:create', 'resource:transfer:approve', 'resource:transfer:outbound')")
+    public ApiResult<Void> cancelTransfer(@PathVariable Long id,
+                                          @RequestBody(required = false) ReasonRequest request) {
+        materialService.cancelTransfer(id, request == null ? null : request.reason());
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/transfers/{id}/reject-outbound")
+    @PreAuthorize("hasAnyAuthority('resource:transfer:sign', 'resource:transfer:outbound')")
+    public ApiResult<Void> rejectTransferOutbound(@PathVariable Long id,
+                                                  @RequestBody ReasonRequest request) {
+        materialService.rejectTransferOutbound(id, request == null ? null : request.reason());
+        return ApiResult.ok();
+    }
+
     @PostMapping("/transfers/{id}/sign")
     @PreAuthorize("hasAuthority('resource:transfer:sign')")
-    public ApiResult<Void> signTransfer(@PathVariable Long id) {
-        materialService.signTransfer(id);
+    public ApiResult<Void> signTransfer(@PathVariable Long id,
+                                        @RequestBody(required = false) SignRequest request) {
+        materialService.signTransfer(id,
+                request == null ? null : request.receiveWarehouseId(),
+                request == null ? null : request.receiveLocation());
         return ApiResult.ok();
     }
 

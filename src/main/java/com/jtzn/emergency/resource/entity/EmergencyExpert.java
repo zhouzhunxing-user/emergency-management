@@ -31,5 +31,6 @@ public class EmergencyExpert extends BaseEntity {
     private String field;
     private String specialties;
     private String auditStatus;
+    private String auditRemark;
     private String dataSource;
 }

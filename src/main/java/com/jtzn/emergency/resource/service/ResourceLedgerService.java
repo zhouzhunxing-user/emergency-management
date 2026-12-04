@@ -197,6 +197,7 @@ public class ResourceLedgerService {
             row.put("leaveActive", item.getLeaveEndDate() != null && !item.getLeaveEndDate().isBefore(today));
             row.put("taskBusy", item.getTaskBusy() == null ? 0 : item.getTaskBusy());
             row.put("auditStatus", item.getAuditStatus());
+            row.put("auditRemark", item.getAuditRemark());
             row.put("certState", state);
             row.put("certs", own.stream().map(cert -> {
                 Map<String, Object> certRow = new LinkedHashMap<>();
@@ -368,6 +369,12 @@ public class ResourceLedgerService {
     public void deleteOrg(Long id) {
         support.assertLocalWrite();
         requireOrg(id);
+        long linked = orgLinkMapper.selectCount(new LambdaQueryWrapper<EmergencyOrgLink>()
+                .eq(EmergencyOrgLink::getFromOrgId, id)
+                .or().eq(EmergencyOrgLink::getToOrgId, id));
+        if (linked > 0) {
+            throw new ServiceException("该应急机构存在关联协同关系，请先删除相关协同关系后再删除");
+        }
         orgMapper.deleteById(id);
     }
 
@@ -421,6 +428,7 @@ public class ResourceLedgerService {
         RescueTeam entity = requireTeam(request.getTeamId());
         request.setOrgId(entity.getOrgId());
         request.setAuditStatus("PENDING");
+        request.setAuditRemark(null);
         teamMapper.updateById(request);
         return entity.getTeamId();
     }
@@ -469,6 +477,7 @@ public class ResourceLedgerService {
         RescueStaff entity = requireStaff(request.getStaffId());
         request.setOrgId(entity.getOrgId());
         request.setAuditStatus("PENDING");
+        request.setAuditRemark(null);
         staffMapper.updateById(request);
         return entity.getStaffId();
     }
@@ -522,6 +531,141 @@ public class ResourceLedgerService {
     }
 
     /**
+     * 统一救援人员可用性过滤：排除未审核、休假/培训、离岗期、任务占用、值班请假及已纳入值班排班但当日轮休人员。
+     * 未纳入值班排班表的专职救援队员不受排班过滤误杀。
+     *
+     * @param orgIds 机构范围
+     * @param today  基准日期
+     * @return 可用人员列表（在岗优先于备勤）
+     */
+    public List<RescueStaff> listAvailableStaff(Set<Long> orgIds, LocalDate today) {
+        if (orgIds == null || orgIds.isEmpty()) {
+            return List.of();
+        }
+        LocalDate baseDate = today == null ? LocalDate.now() : today;
+        List<RescueStaff> staff = staffMapper.selectList(new LambdaQueryWrapper<RescueStaff>()
+                .in(RescueStaff::getOrgId, orgIds)
+                .eq(RescueStaff::getAuditStatus, "APPROVED")
+                .notIn(RescueStaff::getStaffStatus, List.of("LEAVE", "TRAINING"))
+                .and(wrapper -> wrapper.isNull(RescueStaff::getLeaveEndDate)
+                        .or().lt(RescueStaff::getLeaveEndDate, baseDate))
+                .and(wrapper -> wrapper.isNull(RescueStaff::getTaskBusy)
+                        .or().eq(RescueStaff::getTaskBusy, 0)));
+        if (staff.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> busyStaffIds = taskMapper.selectList(new LambdaQueryWrapper<RescueTask>()
+                        .in(RescueTask::getOrgId, orgIds)
+                        .in(RescueTask::getTaskStatus, List.of("PENDING", "ACCEPTED"))).stream()
+                .map(RescueTask::getStaffId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<String, Long> userByPhone = userByPhone(orgIds);
+        Set<Long> dutyUnavailable = dutyUnavailableUserIds(orgIds, baseDate);
+        List<RescueStaff> available = new ArrayList<>();
+        for (RescueStaff item : staff) {
+            if (busyStaffIds.contains(item.getStaffId())) {
+                continue;
+            }
+            Long userId = StringUtils.hasText(item.getPhone()) ? userByPhone.get(item.getPhone()) : null;
+            if (userId != null && dutyUnavailable.contains(userId)) {
+                continue;
+            }
+            available.add(item);
+        }
+        available.sort(Comparator.comparingInt((RescueStaff s) -> "ON_DUTY".equals(s.getStaffStatus()) ? 0 : 1)
+                .thenComparing(RescueStaff::getStaffId));
+        return available;
+    }
+
+    /**
+     * 获取指定机构当前可用救援人员，供预案处置方案选人复用统一口径。
+     *
+     * @param orgId 机构ID
+     * @return 可用人员列表
+     */
+    public List<RescueStaff> availableStaffForOrg(Long orgId) {
+        if (orgId == null) {
+            return List.of();
+        }
+        return listAvailableStaff(Set.of(orgId), LocalDate.now());
+    }
+
+    /**
+     * 应急事件执行处置时占用方案中的救援人员，幂等写入来源为 PLAN 的人员任务。
+     *
+     * @param orgId      机构ID
+     * @param eventId    事件ID
+     * @param eventType  事件类型
+     * @param eventTitle 事件标题
+     * @param staffIds   人员ID集合
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void occupyStaffForEvent(Long orgId, Long eventId, String eventType, String eventTitle,
+                                    List<Long> staffIds) {
+        if (orgId == null || eventId == null || staffIds == null || staffIds.isEmpty()) {
+            return;
+        }
+        Set<Long> existingStaff = taskMapper.selectList(new LambdaQueryWrapper<RescueTask>()
+                        .eq(RescueTask::getEventId, eventId)
+                        .in(RescueTask::getTaskStatus, List.of("PENDING", "ACCEPTED"))).stream()
+                .map(RescueTask::getStaffId).filter(Objects::nonNull).collect(Collectors.toSet());
+        String title = "事件处置：" + (StringUtils.hasText(eventTitle) ? eventTitle.strip() : ("#" + eventId));
+        String type = StringUtils.hasText(eventType) ? eventType.strip() : "应急处置";
+        for (Long staffId : new LinkedHashSet<>(staffIds)) {
+            if (staffId == null || existingStaff.contains(staffId)) {
+                continue;
+            }
+            RescueStaff staff = staffMapper.selectById(staffId);
+            if (staff == null || !orgId.equals(staff.getOrgId())) {
+                continue;
+            }
+            RescueTask task = new RescueTask();
+            task.setOrgId(orgId);
+            task.setEventId(eventId);
+            task.setEventType(type);
+            task.setTitle(title);
+            task.setStaffId(staff.getStaffId());
+            task.setTeamId(staff.getTeamId());
+            task.setPost(staff.getPost());
+            task.setTaskStatus("ACCEPTED");
+            task.setSource("PLAN");
+            taskMapper.insert(task);
+            staff.setTaskBusy(1);
+            staffMapper.updateById(staff);
+        }
+    }
+
+    /**
+     * 应急事件闭环或作废时释放该事件占用的救援人员（仅当该人员无其他未完成任务时置空闲）。
+     *
+     * @param eventId      事件ID
+     * @param targetStatus 结束状态（COMPLETED 或 CANCELLED）
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void releaseStaffForEvent(Long eventId, String targetStatus) {
+        if (eventId == null) {
+            return;
+        }
+        String finalStatus = "CANCELLED".equals(targetStatus) ? "CANCELLED" : "COMPLETED";
+        List<RescueTask> tasks = taskMapper.selectList(new LambdaQueryWrapper<RescueTask>()
+                .eq(RescueTask::getEventId, eventId)
+                .in(RescueTask::getTaskStatus, List.of("PENDING", "ACCEPTED")));
+        if (tasks.isEmpty()) {
+            return;
+        }
+        Set<Long> affectedStaffIds = new LinkedHashSet<>();
+        for (RescueTask task : tasks) {
+            task.setTaskStatus(finalStatus);
+            taskMapper.updateById(task);
+            if (task.getStaffId() != null) {
+                affectedStaffIds.add(task.getStaffId());
+            }
+        }
+        for (Long staffId : affectedStaffIds) {
+            refreshStaffBusyFlag(staffId);
+        }
+    }
+
+    /**
      * 按事件类型匹配持证且状态合适的人员，返回建议名单。
      *
      * @param eventType 事件类型
@@ -534,20 +678,7 @@ public class ResourceLedgerService {
         Set<String> required = requiredCerts(eventType);
         Set<Long> orgIds = support.readableOrgIds();
         LocalDate today = LocalDate.now();
-        List<RescueStaff> staff = staffMapper.selectList(new LambdaQueryWrapper<RescueStaff>()
-                .in(RescueStaff::getOrgId, orgIds)
-                .eq(RescueStaff::getAuditStatus, "APPROVED")
-                .ne(RescueStaff::getStaffStatus, "TRAINING")
-                .and(wrapper -> wrapper.isNull(RescueStaff::getLeaveEndDate)
-                        .or().lt(RescueStaff::getLeaveEndDate, today))
-                .and(wrapper -> wrapper.isNull(RescueStaff::getTaskBusy)
-                        .or().eq(RescueStaff::getTaskBusy, 0)));
-        Set<Long> busyStaffIds = taskMapper.selectList(new LambdaQueryWrapper<RescueTask>()
-                        .in(RescueTask::getOrgId, orgIds)
-                        .in(RescueTask::getTaskStatus, List.of("PENDING", "ACCEPTED"))).stream()
-                .map(RescueTask::getStaffId).filter(Objects::nonNull).collect(Collectors.toSet());
-        Map<String, Long> userByPhone = userByPhone(orgIds);
-        Set<Long> dutyUnavailable = dutyUnavailableUserIds(orgIds, today);
+        List<RescueStaff> staff = listAvailableStaff(orgIds, today);
         Map<Long, String> teams = teamMapper.selectList(new LambdaQueryWrapper<RescueTeam>()
                         .in(RescueTeam::getOrgId, orgIds)).stream()
                 .collect(Collectors.toMap(RescueTeam::getTeamId, RescueTeam::getTeamName, (a, b) -> a));
@@ -556,16 +687,14 @@ public class ResourceLedgerService {
                 .collect(Collectors.groupingBy(StaffCert::getStaffId));
         List<Map<String, Object>> result = new ArrayList<>();
         for (RescueStaff item : staff) {
-            if (busyStaffIds.contains(item.getStaffId())) {
-                continue;
-            }
-            Long userId = StringUtils.hasText(item.getPhone()) ? userByPhone.get(item.getPhone()) : null;
-            if (userId != null && dutyUnavailable.contains(userId)) {
-                continue;
-            }
-            List<StaffCert> own = certs.getOrDefault(item.getStaffId(), List.of());
-            List<String> matched = own.stream().map(StaffCert::getCertName)
-                    .filter(required::contains).distinct().toList();
+            // 仅采信未过期有效资质证书，并做名称归一化比对
+            List<StaffCert> validCerts = certs.getOrDefault(item.getStaffId(), List.of()).stream()
+                    .filter(cert -> cert.getExpireDate() == null || !cert.getExpireDate().isBefore(today))
+                    .toList();
+            List<String> matched = validCerts.stream()
+                    .map(StaffCert::getCertName)
+                    .filter(name -> matchesAnyCert(name, required))
+                    .distinct().toList();
             int score = matched.size() * 10 + ("ON_DUTY".equals(item.getStaffStatus()) ? 5 : 0);
             if (!required.isEmpty() && matched.isEmpty()) {
                 continue;
@@ -595,8 +724,8 @@ public class ResourceLedgerService {
     }
 
     /**
-     * 当天不可派出的人员：已批准请假，或当月排班已发布但当天没有班次。
-     * 当月没有任何已发布排班时不按排班过滤，避免把全部人员排除。
+     * 当天不可派出的人员：已批准请假；以及已纳入当月已发布值班排班表、但当日轮休的值班人员。
+     * 未纳入值班排班表的专职救援队员不会被排除。
      */
     private Set<Long> dutyUnavailableUserIds(Set<Long> orgIds, LocalDate today) {
         Set<Long> result = new LinkedHashSet<>();
@@ -620,19 +749,66 @@ public class ResourceLedgerService {
         if (scheduleIds.isEmpty()) {
             return result;
         }
-        Set<Long> todayGroupIds = scheduleCellMapper.selectList(new LambdaQueryWrapper<DutyScheduleCell>()
-                        .in(DutyScheduleCell::getScheduleId, scheduleIds)
-                        .eq(DutyScheduleCell::getDutyDate, today)).stream()
+        List<DutyScheduleCell> monthCells = scheduleCellMapper.selectList(new LambdaQueryWrapper<DutyScheduleCell>()
+                .in(DutyScheduleCell::getScheduleId, scheduleIds));
+        Set<Long> monthGroupIds = monthCells.stream()
                 .map(DutyScheduleCell::getGroupId).filter(Objects::nonNull).collect(Collectors.toSet());
-        Set<Long> scheduledUsers = todayGroupIds.isEmpty() ? Set.of()
-                : groupMemberMapper.selectList(new LambdaQueryWrapper<DutyGroupMember>()
-                        .in(DutyGroupMember::getGroupId, todayGroupIds)).stream()
-                .map(DutyGroupMember::getUserId).collect(Collectors.toSet());
-        userMapper.selectList(new LambdaQueryWrapper<SysUser>().in(SysUser::getOrgId, orgIds)).stream()
-                .map(SysUser::getUserId)
-                .filter(userId -> !scheduledUsers.contains(userId))
+        if (monthGroupIds.isEmpty()) {
+            return result;
+        }
+        Set<Long> todayGroupIds = monthCells.stream()
+                .filter(cell -> today.equals(cell.getDutyDate()))
+                .map(DutyScheduleCell::getGroupId).filter(Objects::nonNull).collect(Collectors.toSet());
+        List<DutyGroupMember> rosteredMembers = groupMemberMapper.selectList(new LambdaQueryWrapper<DutyGroupMember>()
+                .in(DutyGroupMember::getGroupId, monthGroupIds));
+        Set<Long> todayUsers = rosteredMembers.stream()
+                .filter(member -> todayGroupIds.contains(member.getGroupId()))
+                .map(DutyGroupMember::getUserId).filter(Objects::nonNull).collect(Collectors.toSet());
+        rosteredMembers.stream()
+                .map(DutyGroupMember::getUserId).filter(Objects::nonNull)
+                .filter(userId -> !todayUsers.contains(userId))
                 .forEach(result::add);
         return result;
+    }
+
+    private boolean matchesAnyCert(String certName, Set<String> required) {
+        if (!StringUtils.hasText(certName) || required.isEmpty()) {
+            return false;
+        }
+        String norm = normalizeCertName(certName);
+        for (String req : required) {
+            String reqNorm = normalizeCertName(req);
+            if (norm.equals(reqNorm) || norm.contains(reqNorm) || reqNorm.contains(norm)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String normalizeCertName(String name) {
+        if (name == null) {
+            return "";
+        }
+        return name.replace("（", "(")
+                .replace("）", ")")
+                .replaceAll("\\s+", "")
+                .toLowerCase();
+    }
+
+    private void refreshStaffBusyFlag(Long staffId) {
+        if (staffId == null) {
+            return;
+        }
+        long active = taskMapper.selectCount(new LambdaQueryWrapper<RescueTask>()
+                .eq(RescueTask::getStaffId, staffId)
+                .in(RescueTask::getTaskStatus, List.of("PENDING", "ACCEPTED")));
+        if (active == 0) {
+            RescueStaff staff = staffMapper.selectById(staffId);
+            if (staff != null) {
+                staff.setTaskBusy(0);
+                staffMapper.updateById(staff);
+            }
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -659,26 +835,27 @@ public class ResourceLedgerService {
     @Transactional(rollbackFor = Exception.class)
     public void updateTaskStatus(Long taskId, String status) {
         support.assertLocalWrite();
-        if (!Set.of("ACCEPTED", "COMPLETED").contains(status)) {
+        if (!Set.of("ACCEPTED", "COMPLETED", "CANCELLED").contains(status)) {
             throw new ServiceException("任务状态不支持");
         }
         RescueTask task = taskMapper.selectById(taskId);
         if (task == null || !support.currentOrgId().equals(task.getOrgId())) {
             throw new ServiceException("任务不存在或无权操作");
         }
+        String current = task.getTaskStatus();
+        if ("ACCEPTED".equals(status) && !"PENDING".equals(current)) {
+            throw new ServiceException("只有待接受的任务可以接受");
+        }
+        if ("COMPLETED".equals(status) && !"ACCEPTED".equals(current)) {
+            throw new ServiceException("只有已接受的任务可以标记完成");
+        }
+        if ("CANCELLED".equals(status) && !Set.of("PENDING", "ACCEPTED").contains(current)) {
+            throw new ServiceException("只有未完成的任务可以取消");
+        }
         task.setTaskStatus(status);
         taskMapper.updateById(task);
-        if ("COMPLETED".equals(status) && task.getStaffId() != null) {
-            long active = taskMapper.selectCount(new LambdaQueryWrapper<RescueTask>()
-                    .eq(RescueTask::getStaffId, task.getStaffId())
-                    .in(RescueTask::getTaskStatus, List.of("PENDING", "ACCEPTED")));
-            if (active == 0) {
-                RescueStaff staff = staffMapper.selectById(task.getStaffId());
-                if (staff != null) {
-                    staff.setTaskBusy(0);
-                    staffMapper.updateById(staff);
-                }
-            }
+        if (Set.of("COMPLETED", "CANCELLED").contains(status) && task.getStaffId() != null) {
+            refreshStaffBusyFlag(task.getStaffId());
         }
     }
 
@@ -698,6 +875,7 @@ public class ResourceLedgerService {
         EmergencyExpert entity = requireExpert(request.getExpertId());
         request.setOrgId(entity.getOrgId());
         request.setAuditStatus("PENDING");
+        request.setAuditRemark(null);
         expertMapper.updateById(request);
         return entity.getExpertId();
     }
@@ -724,6 +902,7 @@ public class ResourceLedgerService {
         TransportCompany entity = requireCompany(request.getCompanyId());
         request.setOrgId(entity.getOrgId());
         request.setAuditStatus("PENDING");
+        request.setAuditNote(null);
         companyMapper.updateById(request);
         return entity.getCompanyId();
     }
@@ -760,6 +939,7 @@ public class ResourceLedgerService {
         TransportVehicle entity = requireVehicle(request.getVehicleId());
         request.setOrgId(entity.getOrgId());
         request.setAuditStatus("PENDING");
+        request.setAuditRemark(null);
         vehicleMapper.updateById(request);
         return entity.getVehicleId();
     }
@@ -795,6 +975,7 @@ public class ResourceLedgerService {
         }
         request.setOrgId(entity.getOrgId());
         request.setAuditStatus("PENDING");
+        request.setAuditRemark(null);
         driverMapper.updateById(request);
         return entity.getDriverId();
     }
@@ -833,18 +1014,21 @@ public class ResourceLedgerService {
                 RescueTeam entity = requireTeam(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 entity.setAuditStatus(status);
+                entity.setAuditRemark(remark);
                 teamMapper.updateById(entity);
             }
             case "staff" -> {
                 RescueStaff entity = requireStaff(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 entity.setAuditStatus(status);
+                entity.setAuditRemark(remark);
                 staffMapper.updateById(entity);
             }
             case "expert" -> {
                 EmergencyExpert entity = requireExpert(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 entity.setAuditStatus(status);
+                entity.setAuditRemark(remark);
                 expertMapper.updateById(entity);
             }
             case "company" -> {
@@ -858,12 +1042,14 @@ public class ResourceLedgerService {
                 TransportVehicle entity = requireVehicle(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 entity.setAuditStatus(status);
+                entity.setAuditRemark(remark);
                 vehicleMapper.updateById(entity);
             }
             default -> {
                 TransportDriver entity = requireDriver(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 entity.setAuditStatus(status);
+                entity.setAuditRemark(remark);
                 driverMapper.updateById(entity);
             }
         }
@@ -984,12 +1170,18 @@ public class ResourceLedgerService {
             }
         }
         Map<Long, Long> expertCounts = expertMapper.selectList(new LambdaQueryWrapper<EmergencyExpert>()
-                        .in(EmergencyExpert::getOrgId, orgIds)).stream()
+                        .in(EmergencyExpert::getOrgId, orgIds)
+                        .eq(EmergencyExpert::getAuditStatus, "APPROVED")).stream()
                 .collect(Collectors.groupingBy(EmergencyExpert::getOrgId, Collectors.counting()));
+        Set<Long> expertMarkedOrgs = new LinkedHashSet<>();
         for (EmergencyOrg org : orgs) {
+            if (expertMarkedOrgs.contains(org.getOrgId())) {
+                continue;
+            }
             long count = expertCounts.getOrDefault(org.getOrgId(), 0L);
             if (count > 0 && org.getLongitude() != null && org.getLatitude() != null) {
-                rows.add(point("expert", org.getEmergencyOrgId(), support.orgName(org.getOrgId()) + " 专家",
+                expertMarkedOrgs.add(org.getOrgId());
+                rows.add(point("expert", org.getOrgId(), support.orgName(org.getOrgId()) + " 专家",
                         "已审核专家 " + count + " 人", org.getLongitude(), org.getLatitude(), (int) count, false));
             }
         }

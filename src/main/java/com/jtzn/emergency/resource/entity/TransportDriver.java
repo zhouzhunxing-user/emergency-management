@@ -32,5 +32,6 @@ public class TransportDriver extends BaseEntity {
     private LocalDate licenseExpire;
     private String driverStatus;
     private String auditStatus;
+    private String auditRemark;
     private Integer trips;
 }

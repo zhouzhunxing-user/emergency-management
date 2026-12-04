@@ -34,4 +34,5 @@ public class RescueStaff extends BaseEntity {
     private Integer taskBusy;
     private String dataSource;
     private String auditStatus;
+    private String auditRemark;
 }

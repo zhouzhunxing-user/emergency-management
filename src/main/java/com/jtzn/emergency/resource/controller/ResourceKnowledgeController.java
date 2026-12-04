@@ -135,15 +135,19 @@ public class ResourceKnowledgeController {
     public ResponseEntity<byte[]> exportShare(@RequestBody ShareRequest request) {
         String content = knowledgeService.exportShare(request.materialIds(), request.target(),
                 request.channel(), request.mode(), request.format());
+        boolean isText = "TEXT".equalsIgnoreCase(request.format());
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"resource-share.csv\"")
-                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        isText ? "attachment; filename=\"resource-share.txt\""
+                                : "attachment; filename=\"resource-share.csv\"")
+                .contentType(isText ? new MediaType("text", "plain", StandardCharsets.UTF_8)
+                        : new MediaType("text", "csv", StandardCharsets.UTF_8))
                 .body(content.getBytes(StandardCharsets.UTF_8));
     }
 
     @PostMapping("/share/text")
     @PreAuthorize("hasAuthority('resource:share:export')")
     public ApiResult<String> shareText(@RequestBody ShareRequest request) {
-        return ApiResult.ok(knowledgeService.shareText(request.materialIds()));
+        return ApiResult.ok(knowledgeService.shareText(request.materialIds(), request.target(), request.channel()));
     }
 }
