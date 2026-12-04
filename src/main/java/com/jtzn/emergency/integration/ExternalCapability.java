@@ -8,7 +8,7 @@ import java.util.Arrays;
 import java.util.Locale;
 
 /**
- * 外部能力清单，与《应急管理-开发总纲与实施规范》1.4.2 一致。
+ * 外部能力清单，供统一接入层与外部接入状态页使用。
  * <p>
  * kind 表示本系统与该能力的交互方向；mockBehavior 表示未接入外部平台时模拟实现能提供什么：
  * SIMULATED 能给出可用于流程的模拟结果，UNAVAILABLE 只能返回“未接入/空”，NONE 没有任何实现。
