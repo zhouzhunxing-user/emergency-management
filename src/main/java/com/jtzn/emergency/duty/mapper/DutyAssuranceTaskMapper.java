@@ -32,4 +32,14 @@ public interface DutyAssuranceTaskMapper extends BaseMapper<DutyAssuranceTask> {
             ORDER BY u.user_id
             """)
     List<UserOption> selectCandidates(@Param("orgId") Long orgId);
+
+    /**
+     * 查询同机构当日最大保障任务编号，用于并发安全递增。
+     *
+     * @param orgId  机构ID
+     * @param prefix 编号前缀（含日期与连字符）
+     * @return 最大任务编号
+     */
+    @Select("SELECT MAX(task_no) FROM emg_duty_assurance_task WHERE org_id = #{orgId} AND task_no LIKE CONCAT(#{prefix}, '%')")
+    String selectMaxTaskNo(@Param("orgId") Long orgId, @Param("prefix") String prefix);
 }

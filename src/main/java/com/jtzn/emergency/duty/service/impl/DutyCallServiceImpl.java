@@ -146,6 +146,29 @@ public class DutyCallServiceImpl implements DutyCallService {
         return registerCall(call, userId, request.registration());
     }
 
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void ignore(Long callId, String remark) {
+        Long userId = requireRegistrar();
+        DutyCall call = callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
+                .eq(DutyCall::getOrgId, requireCurrentOrgId())
+                .eq(DutyCall::getCallId, callId)
+                .last("FOR UPDATE"));
+        if (call == null) {
+            throw new ServiceException("本级来电不存在或已被删除");
+        }
+        if (!"WAITING".equals(call.getCallStatus())) {
+            throw new ServiceException("只有待登记来电可以忽略");
+        }
+        SysUser receiver = userMapper.selectById(userId);
+        call.setCallStatus("IGNORED");
+        call.setReceiverId(userId);
+        call.setReceiverName(receiver == null ? null : receiver.getNickName());
+        String note = blankToNull(remark);
+        call.setCallSummary(note == null ? "已忽略（无效/骚扰来电）" : note);
+        callMapper.updateById(call);
+    }
+
     private Long requireRegistrar() {
         if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
             throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再操作");

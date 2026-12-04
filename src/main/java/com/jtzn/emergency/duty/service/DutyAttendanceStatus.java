@@ -31,7 +31,7 @@ public final class DutyAttendanceStatus {
 
     /**
      * 外部推送未给状态时，按应上下班时间与容忍规则判定。
-     * 既无签到也无签退视为缺勤；只缺一头时按已有的那头判。
+     * 既无签到也无签退视为缺勤；存在排班应上下班时间但单边漏打卡按异常（缺勤）处理，不再误判正常。
      */
     public static Judgement judge(LocalDateTime scheduledStart, LocalDateTime scheduledEnd,
                                   LocalDateTime checkIn, LocalDateTime checkOut,
@@ -46,7 +46,11 @@ public final class DutyAttendanceStatus {
                 ? (int) Duration.between(checkOut, scheduledEnd).toMinutes() : orZero(pushedEarly);
         int lateOver = Math.max(0, late - Math.max(0, lateTolerance));
         int earlyOver = Math.max(0, early - Math.max(0, earlyTolerance));
-        String status = lateOver > 0 ? "LATE" : earlyOver > 0 ? "EARLY" : "NORMAL";
+        boolean singleSideMissing = (checkIn == null && scheduledStart != null)
+                || (checkOut == null && scheduledEnd != null);
+        String status = lateOver > 0 ? "LATE"
+                : earlyOver > 0 ? "EARLY"
+                : singleSideMissing ? "ABSENT" : "NORMAL";
         return new Judgement(status, lateOver, earlyOver);
     }
 

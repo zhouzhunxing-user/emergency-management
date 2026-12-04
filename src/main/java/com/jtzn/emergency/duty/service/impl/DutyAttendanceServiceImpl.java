@@ -275,7 +275,8 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
             int absent = 0;
             int leave = 0;
             for (DutyAttendanceVO item : list) {
-                if (Integer.valueOf(1).equals(item.getAppealPassed())) {
+                if (Integer.valueOf(1).equals(item.getAppealPassed())
+                        || Integer.valueOf(1).equals(item.getMakeupFlag())) {
                     normal++;
                     continue;
                 }
@@ -333,12 +334,70 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         }
         attendance.setMakeupFlag(1);
         attendance.setMakeupBy(currentUserId());
-        attendance.setMakeupTime(LocalDateTime.now());
+        attendance.setMakeupTime(LocalDateTime.now(BUSINESS_ZONE));
         attendance.setExceptionHandled(1);
         attendance.setExceptionRemark("补签：" + remark.strip());
         attendance.setHandledBy(currentUserId());
-        attendance.setHandledTime(LocalDateTime.now());
+        attendance.setHandledTime(LocalDateTime.now(BUSINESS_ZONE));
         attendanceMapper.updateById(attendance);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void makeupPlanned(String plannedKey, LocalDate attendanceDate, String remark) {
+        if (SecurityUtils.getCurrentIncludeChildren().orElse(false) || isOperator()) {
+            throw new AccessDeniedException("仅允许在当前机构办理补签");
+        }
+        if (!StringUtils.hasText(plannedKey) || attendanceDate == null) {
+            throw new ServiceException("缺少待补签的排班班次信息");
+        }
+        if (!StringUtils.hasText(remark)) {
+            throw new ServiceException("请填写补签说明");
+        }
+        Long orgId = currentOrgId();
+        orgMapper.lockDutyConfiguration(orgId);
+        List<DutyAttendanceVO> period = loadPeriod(attendanceDate, attendanceDate, null);
+        DutyAttendanceVO target = period.stream()
+                .filter(row -> plannedKey.equals(row.getPlannedKey()) && row.getAttendanceId() == null)
+                .findFirst()
+                .orElseThrow(() -> new ServiceException("该班次已有考勤记录或不在当前排班中，请刷新后重试"));
+        if (!NOT_SYNCED.equals(target.getAttendanceStatus())) {
+            throw new ServiceException("该班次状态已变更（如已请假），无需补签");
+        }
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        if (target.getScheduledEnd() == null || !now.isAfter(target.getScheduledEnd())) {
+            throw new ServiceException("班次尚未结束，暂不支持补签");
+        }
+        String externalId = "MAKEUP-" + orgId + "-" + plannedKey;
+        if (attendanceMapper.selectCount(new LambdaQueryWrapper<DutyAttendance>()
+                .eq(DutyAttendance::getExternalRecordId, externalId)) > 0) {
+            throw new ServiceException("该班次已补签，请刷新页面");
+        }
+        DutyAttendance row = new DutyAttendance();
+        row.setOrgId(orgId);
+        row.setUserId(target.getUserId());
+        row.setExternalEmployeeNo(StringUtils.hasText(target.getExternalEmployeeNo())
+                ? target.getExternalEmployeeNo() : "EMP-" + target.getUserId());
+        row.setExternalRecordId(externalId);
+        row.setDataSource("MAKEUP");
+        row.setAttendanceDate(attendanceDate);
+        row.setShiftName(target.getShiftName());
+        row.setScheduledStart(target.getScheduledStart());
+        row.setScheduledEnd(target.getScheduledEnd());
+        row.setAttendanceStatus("ABSENT");
+        row.setLateMinutes(0);
+        row.setEarlyMinutes(0);
+        row.setWorkMinutes(target.getScheduledStart() != null && target.getScheduledEnd() != null
+                ? Math.max(0, (int) Duration.between(target.getScheduledStart(), target.getScheduledEnd()).toMinutes()) : 0);
+        row.setSyncTime(now);
+        row.setMakeupFlag(1);
+        row.setMakeupBy(currentUserId());
+        row.setMakeupTime(now);
+        row.setExceptionHandled(1);
+        row.setExceptionRemark("补签：" + remark.strip());
+        row.setHandledBy(currentUserId());
+        row.setHandledTime(now);
+        attendanceMapper.insert(row);
     }
 
     @Override
@@ -476,7 +535,8 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
                     .noneMatch(synced -> matchesShift(synced, row)))
                     .forEach(row -> {
                         row.setAppealPassed(0);
-                        row.setBusinessStatus(businessStatus(row.getAttendanceStatus(), 0,
+                        row.setMakeupFlag(0);
+                        row.setBusinessStatus(businessStatus(row.getAttendanceStatus(), 0, 0,
                                 row.getScheduledStart(), row.getScheduledEnd()));
                         result.add(row);
                     });
@@ -511,6 +571,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
             if (DutyAttendanceStatus.onLeave(row.getScheduledStart(), row.getScheduledEnd(), row.getAttendanceDate(),
                     leavesByUser.getOrDefault(row.getUserId(), List.of()))) {
                 row.setAttendanceStatus(DutyAttendanceStatus.LEAVE);
+                row.setBusinessStatus("请假");
                 row.setLateMinutes(0);
                 row.setEarlyMinutes(0);
             }
@@ -569,8 +630,10 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
             vo.setCheckOutTime(record.getCheckOutTime());
             vo.setAttendanceStatus(record.getAttendanceStatus());
             vo.setAppealPassed(record.getAppealPassed());
+            vo.setMakeupFlag(record.getMakeupFlag());
+            vo.setMakeupTime(record.getMakeupTime());
             vo.setBusinessStatus(businessStatus(record.getAttendanceStatus(), record.getAppealPassed(),
-                    record.getScheduledStart(), record.getScheduledEnd()));
+                    record.getMakeupFlag(), record.getScheduledStart(), record.getScheduledEnd()));
             vo.setLateMinutes(record.getLateMinutes());
             vo.setEarlyMinutes(record.getEarlyMinutes());
             vo.setWorkMinutes(record.getWorkMinutes());
@@ -584,12 +647,16 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     }
 
     private boolean isException(DutyAttendanceVO vo) {
+        if (Integer.valueOf(1).equals(vo.getAppealPassed()) || Integer.valueOf(1).equals(vo.getMakeupFlag())) {
+            return false;
+        }
         return DutyAttendanceStatus.isException(vo.getAttendanceStatus(), vo.getLateMinutes(), vo.getEarlyMinutes());
     }
 
     private int countStatus(List<DutyAttendanceVO> records, String status) {
         return (int) records.stream().filter(item -> {
-            if (Integer.valueOf(1).equals(item.getAppealPassed())) {
+            if (Integer.valueOf(1).equals(item.getAppealPassed())
+                    || Integer.valueOf(1).equals(item.getMakeupFlag())) {
                 return "NORMAL".equals(status);
             }
             return status.equals(item.getAttendanceStatus());
@@ -597,18 +664,22 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     }
 
     /**
-     * 业务状态：未打卡班次按时间显示未到班或无打卡记录，申诉通过单独标识。
+     * 业务状态：未打卡班次按时间显示未到班或无打卡记录，申诉通过与已补签单独标识。
      *
-     * @param status        考勤状态
-     * @param appealPassed  申诉是否通过
+     * @param status         考勤状态
+     * @param appealPassed   申诉是否通过
+     * @param makeupFlag     是否已补签
      * @param scheduledStart 应上班时间
-     * @param scheduledEnd  应下班时间
+     * @param scheduledEnd   应下班时间
      * @return 业务状态
      */
-    private String businessStatus(String status, Integer appealPassed,
+    private String businessStatus(String status, Integer appealPassed, Integer makeupFlag,
                                   LocalDateTime scheduledStart, LocalDateTime scheduledEnd) {
         if (Integer.valueOf(1).equals(appealPassed)) {
             return "申诉通过";
+        }
+        if (Integer.valueOf(1).equals(makeupFlag)) {
+            return "已补签";
         }
         if (!"NOT_SYNCED".equals(status)) {
             return switch (status) {

@@ -11,5 +11,5 @@ public record DutyComplaintActionRequest(
         @Positive Long assigneeId,
         @Size(max = 1000) String note,
         @Size(max = 500) String publicFeedback) {
-    public enum Action { ASSIGN, START, PROGRESS, RESOLVE, FEEDBACK, ISSUE_LOOKUP }
+    public enum Action { ASSIGN, START, PROGRESS, RESOLVE, FEEDBACK, RETURN, CANCEL, ISSUE_LOOKUP }
 }

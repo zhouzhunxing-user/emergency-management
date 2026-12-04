@@ -40,10 +40,16 @@ public class DutyAttendanceVO {
     private LocalDateTime checkOutTime;
 
     private String attendanceStatus;
-    /** 业务状态：未到班/无打卡记录/正常/迟到/早退/缺勤/请假/申诉通过 */
+    /** 业务状态：未到班/无打卡记录/正常/迟到/早退/缺勤/请假/申诉通过/已补签 */
     private String businessStatus;
     /** 申诉是否已通过：1是，0否 */
     private Integer appealPassed;
+    /** 是否补签：1是，0否 */
+    private Integer makeupFlag;
+
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
+    private LocalDateTime makeupTime;
+
     private Integer lateMinutes;
     private Integer earlyMinutes;
     private Integer workMinutes;

@@ -63,5 +63,14 @@ public interface DutyAttendanceService {
      */
     void makeup(Long attendanceId, String remark);
 
+    /**
+     * 对已结束但无打卡记录的排班班次直接补签建行。
+     *
+     * @param plannedKey     排班班次行键
+     * @param attendanceDate 考勤日期
+     * @param remark         补签说明
+     */
+    void makeupPlanned(String plannedKey, LocalDate attendanceDate, String remark);
+
     List<DutyAttendanceSyncLog> syncLogs();
 }

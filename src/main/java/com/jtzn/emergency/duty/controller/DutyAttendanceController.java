@@ -12,8 +12,8 @@ import com.jtzn.emergency.duty.pojo.response.dutyAttendance.DutyAttendanceVO;
 import com.jtzn.emergency.duty.service.DutyAttendanceService;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
-import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.util.StringUtils;
@@ -111,6 +111,19 @@ public class DutyAttendanceController {
     public ApiResult<Void> makeup(@PathVariable Long id,
                                   @RequestBody @Valid AttendanceHandleRequest request) {
         attendanceService.makeup(id, request.getRemark());
+        return ApiResult.ok();
+    }
+
+    /**
+     * 补签未同步班次：对已结束且无外部打卡记录的排班直接补签落库。
+     *
+     * @param request 含 plannedKey、attendanceDate、remark
+     * @return 操作结果
+     */
+    @PostMapping("/emgDutyAttendance/makeup-planned")
+    @PreAuthorize("hasAuthority('emg:duty:attendance:makeup')")
+    public ApiResult<Void> makeupPlanned(@RequestBody @Valid AttendanceHandleRequest request) {
+        attendanceService.makeupPlanned(request.getPlannedKey(), request.getAttendanceDate(), request.getRemark());
         return ApiResult.ok();
     }
 

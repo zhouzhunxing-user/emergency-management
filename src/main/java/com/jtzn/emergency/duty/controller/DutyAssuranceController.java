@@ -24,6 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 保障任务接口。
@@ -55,6 +56,20 @@ public class DutyAssuranceController {
                                                          @RequestParam(defaultValue = "1") int page,
                                                          @RequestParam(defaultValue = "20") int size) {
         return ApiResult.ok(service.list(status, keyword, mine, todo, page, size));
+    }
+
+    /**
+     * 当前范围内保障任务状态全量汇总。
+     *
+     * @param keyword 关键词
+     * @param mine    只看我承办
+     * @return 待办、待验收、已完成数量
+     */
+    @GetMapping("/summary")
+    @PreAuthorize("hasAuthority('emg:duty:assurance:list')")
+    public ApiResult<Map<String, Long>> summary(@RequestParam(required = false) String keyword,
+                                                @RequestParam(defaultValue = "false") boolean mine) {
+        return ApiResult.ok(service.summary(keyword, mine));
     }
 
     /**

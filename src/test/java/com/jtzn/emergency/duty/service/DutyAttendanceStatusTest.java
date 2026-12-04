@@ -49,6 +49,16 @@ class DutyAttendanceStatusTest {
     }
 
     @Test
+    void singleSideMissingPunchIsNotNormal() {
+        DutyAttendanceStatus.Judgement missingOut = DutyAttendanceStatus.judge(START, END, START, null, null, null, 10, 10);
+        DutyAttendanceStatus.Judgement missingIn = DutyAttendanceStatus.judge(START, END, null, END, null, null, 10, 10);
+        assertThat(missingOut.status()).isEqualTo("ABSENT");
+        assertThat(missingIn.status()).isEqualTo("ABSENT");
+        assertThat(DutyAttendanceStatus.isException(missingOut.status(), missingOut.lateMinutes(), missingOut.earlyMinutes())).isTrue();
+        assertThat(DutyAttendanceStatus.isException(missingIn.status(), missingIn.lateMinutes(), missingIn.earlyMinutes())).isTrue();
+    }
+
+    @Test
     void fallsBackToPushedMinutesWhenTimesMissing() {
         DutyAttendanceStatus.Judgement judgement = DutyAttendanceStatus.judge(null, null, START, null, 12, null, 10, 10);
         assertThat(judgement.status()).isEqualTo("LATE");

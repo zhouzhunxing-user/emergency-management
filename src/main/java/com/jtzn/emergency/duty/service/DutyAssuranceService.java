@@ -12,6 +12,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 保障任务服务。
@@ -30,6 +31,15 @@ public interface DutyAssuranceService {
      * @return 分页结果
      */
     PageResult<DutyAssuranceTask> list(String status, String keyword, boolean mine, boolean todo, int page, int size);
+
+    /**
+     * 当前可读机构范围内保障任务全量状态汇总。
+     *
+     * @param keyword 关键词
+     * @param mine    只看我承办
+     * @return 状态统计（todo/accept/completed）
+     */
+    Map<String, Long> summary(String keyword, boolean mine);
 
     /**
      * 任务详情。

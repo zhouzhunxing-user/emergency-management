@@ -92,33 +92,60 @@ public class DutyAttendanceApplicationService {
             application.setStartTime(request.startTime());
             application.setEndTime(request.endTime());
             if ("OVERTIME".equals(request.type())) {
-                assertOvertimeWithinLimit(actor, application);
+                if (orgMapper.lockDutyConfiguration(actor.orgId()) == null) {
+                    throw new AccessDeniedException("当前机构不存在");
+                }
+                assertOvertimeWithinLimit(actor.orgId(), actor.userId(), application, null);
+            } else if ("LEAVE".equals(request.type())) {
+                if (orgMapper.lockDutyConfiguration(actor.orgId()) == null) {
+                    throw new AccessDeniedException("当前机构不存在");
+                }
+                assertNoLeaveOverlap(actor.orgId(), actor.userId(), application.getStartTime(), application.getEndTime(), null);
             }
         }
         mapper.insert(application);
         return application.getApplicationId();
     }
 
-    /** 月度加班上限为 0 表示不限制。 */
-    private void assertOvertimeWithinLimit(AuthPrincipal actor, DutyAttendanceApplication application) {
-        int limitHours = configService.getAttendanceRule(actor.orgId()).getOvertimeMonthlyLimit();
+    /** 月度加班上限为 0 表示不限制；计入待审与已批准申请，防多笔并行绕过上限。 */
+    private void assertOvertimeWithinLimit(Long orgId, Long applicantId, DutyAttendanceApplication application,
+                                           Long excludeId) {
+        int limitHours = configService.getAttendanceRule(orgId).getOvertimeMonthlyLimit();
         if (limitHours <= 0) return;
         YearMonth month = YearMonth.from(application.getStartTime());
-        long approvedMinutes = mapper.selectList(new LambdaQueryWrapper<DutyAttendanceApplication>()
-                        .select(DutyAttendanceApplication::getStartTime, DutyAttendanceApplication::getEndTime)
-                        .eq(DutyAttendanceApplication::getOrgId, actor.orgId())
-                        .eq(DutyAttendanceApplication::getApplicantId, actor.userId())
+        long occupiedMinutes = mapper.selectList(new LambdaQueryWrapper<DutyAttendanceApplication>()
+                        .select(DutyAttendanceApplication::getApplicationId,
+                                DutyAttendanceApplication::getStartTime, DutyAttendanceApplication::getEndTime)
+                        .eq(DutyAttendanceApplication::getOrgId, orgId)
+                        .eq(DutyAttendanceApplication::getApplicantId, applicantId)
                         .eq(DutyAttendanceApplication::getApplicationType, "OVERTIME")
-                        .eq(DutyAttendanceApplication::getStatus, "APPROVED")
+                        .in(DutyAttendanceApplication::getStatus, "PENDING", "APPROVED")
+                        .ne(excludeId != null, DutyAttendanceApplication::getApplicationId, excludeId)
                         .ge(DutyAttendanceApplication::getStartTime, month.atDay(1).atStartOfDay())
                         .lt(DutyAttendanceApplication::getStartTime, month.plusMonths(1).atDay(1).atStartOfDay()))
                 .stream()
                 .mapToLong(row -> Duration.between(row.getStartTime(), row.getEndTime()).toMinutes())
                 .sum();
         long requested = Duration.between(application.getStartTime(), application.getEndTime()).toMinutes();
-        if (approvedMinutes + requested > limitHours * 60L) {
-            throw new ServiceException("本月加班申请累计已达上限 " + limitHours + " 小时（已批 "
-                    + approvedMinutes / 60 + " 小时，本次 " + requested / 60 + " 小时）");
+        if (occupiedMinutes + requested > limitHours * 60L) {
+            throw new ServiceException("本月加班申请累计已达上限 " + limitHours + " 小时（已占 "
+                    + occupiedMinutes / 60 + " 小时，本次 " + requested / 60 + " 小时）");
+        }
+    }
+
+    /** 同人同机构请假时间段不能与已有待审或已批准请假重叠。 */
+    private void assertNoLeaveOverlap(Long orgId, Long applicantId, LocalDateTime start, LocalDateTime end,
+                                      Long excludeId) {
+        long overlap = mapper.selectCount(new LambdaQueryWrapper<DutyAttendanceApplication>()
+                .eq(DutyAttendanceApplication::getOrgId, orgId)
+                .eq(DutyAttendanceApplication::getApplicantId, applicantId)
+                .eq(DutyAttendanceApplication::getApplicationType, "LEAVE")
+                .in(DutyAttendanceApplication::getStatus, "PENDING", "APPROVED")
+                .ne(excludeId != null, DutyAttendanceApplication::getApplicationId, excludeId)
+                .lt(DutyAttendanceApplication::getStartTime, end)
+                .gt(DutyAttendanceApplication::getEndTime, start));
+        if (overlap > 0) {
+            throw new ServiceException("所选请假时间段与已有待审或已批准请假重叠，请调整时间");
         }
     }
 
@@ -194,6 +221,14 @@ public class DutyAttendanceApplicationService {
         if ("REJECTED".equals(request.decision()) && !StringUtils.hasText(request.remark())) {
             throw new ServiceException("驳回必须填写审批意见");
         }
+        if ("APPROVED".equals(request.decision())) {
+            if ("OVERTIME".equals(row.getApplicationType())) {
+                assertOvertimeWithinLimit(row.getOrgId(), row.getApplicantId(), row, row.getApplicationId());
+            } else if ("LEAVE".equals(row.getApplicationType())) {
+                assertNoLeaveOverlap(row.getOrgId(), row.getApplicantId(),
+                        row.getStartTime(), row.getEndTime(), row.getApplicationId());
+            }
+        }
         row.setStatus(request.decision());
         row.setReviewerId(actor.userId());
         row.setReviewRemark(StringUtils.hasText(request.remark()) ? request.remark().trim() : null);
@@ -215,7 +250,8 @@ public class DutyAttendanceApplicationService {
                     .eq(DutyAttendance::getOrgId, row.getOrgId())
                     .eq(DutyAttendance::getUserId, row.getApplicantId())
                     .ne(DutyAttendance::getAttendanceStatus, DutyAttendanceStatus.LEAVE)
-                    .ge(DutyAttendance::getAttendanceDate, row.getStartTime().toLocalDate())
+                    // 跨天夜班的考勤记录挂在前一天，起点回退一天再由 onLeave 精确匹配
+                    .ge(DutyAttendance::getAttendanceDate, row.getStartTime().toLocalDate().minusDays(1))
                     .le(DutyAttendance::getAttendanceDate, row.getEndTime().toLocalDate()).last("FOR UPDATE"));
         String opinion = StringUtils.hasText(row.getReviewRemark()) ? row.getReviewRemark().trim() : null;
         String remark = appeal

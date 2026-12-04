@@ -17,6 +17,7 @@ import com.jtzn.emergency.duty.service.DutyAssuranceService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.pojo.response.UserOption;
 import com.jtzn.emergency.system.service.OrgScopeService;
@@ -47,6 +48,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -74,6 +76,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     private final DutyAssuranceLogMapper logMapper;
     private final DutyAssuranceAttachmentMapper attachmentMapper;
     private final SysUserMapper userMapper;
+    private final SysOrgMapper orgMapper;
     private final OrgScopeService orgScopeService;
 
     @Value("${emergency.file.upload-dir:./uploads}")
@@ -103,6 +106,33 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         query.orderByAsc(DutyAssuranceTask::getDueAt).orderByDesc(DutyAssuranceTask::getTaskId);
         return PageResult.of(taskMapper.selectPage(
                 new Page<>(Math.max(1, page), Math.max(1, Math.min(size, 100))), query));
+    }
+
+    @Override
+    public Map<String, Long> summary(String keyword, boolean mine) {
+        if (keyword != null && keyword.length() > 100) {
+            throw new ServiceException("关键词不能超过100字");
+        }
+        Long userId = userId();
+        Set<Long> orgs = readableOrgs();
+        long todo = taskMapper.selectCount(summaryBase(orgs, keyword, mine, userId)
+                .in(DutyAssuranceTask::getStatus, OPEN_STATUSES));
+        long accept = taskMapper.selectCount(summaryBase(orgs, keyword, mine, userId)
+                .eq(DutyAssuranceTask::getStatus, "PENDING_ACCEPT"));
+        long completed = taskMapper.selectCount(summaryBase(orgs, keyword, mine, userId)
+                .eq(DutyAssuranceTask::getStatus, "COMPLETED"));
+        return Map.of("todo", todo, "accept", accept, "completed", completed);
+    }
+
+    private LambdaQueryWrapper<DutyAssuranceTask> summaryBase(Set<Long> orgs, String keyword, boolean mine, Long userId) {
+        LambdaQueryWrapper<DutyAssuranceTask> query = new LambdaQueryWrapper<DutyAssuranceTask>()
+                .in(DutyAssuranceTask::getOrgId, orgs)
+                .eq(mine, DutyAssuranceTask::getOwnerId, userId);
+        if (StringUtils.hasText(keyword)) {
+            query.apply("(INSTR(task_no,{0})>0 OR INSTR(title,{0})>0 OR INSTR(description,{0})>0)",
+                    keyword.strip());
+        }
+        return query;
     }
 
     @Override
@@ -247,7 +277,11 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Long uploadAttachment(Long taskId, MultipartFile file) {
+        requireLocal();
         DutyAssuranceTask task = requireTask(taskId);
+        if (!Objects.equals(task.getOrgId(), currentOrg())) {
+            throw new AccessDeniedException("只能给本机构保障任务上传附件");
+        }
         if (!(hasPermission(CREATE) || hasPermission(ASSIGN) || hasPermission(WORK))
                 || (hasPermission(WORK) && !hasPermission(CREATE) && !Objects.equals(task.getOwnerId(), userId()))) {
             throw new AccessDeniedException("当前角色不能上传该任务附件");
@@ -340,10 +374,22 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
 
     private String nextTaskNo() {
         Long orgId = currentOrg();
-        long today = taskMapper.selectCount(new LambdaQueryWrapper<DutyAssuranceTask>()
-                .eq(DutyAssuranceTask::getOrgId, orgId)
-                .ge(DutyAssuranceTask::getCreateTime, LocalDate.now(BUSINESS_ZONE).atStartOfDay()));
-        return "BZ-" + LocalDate.now(BUSINESS_ZONE).format(DAY) + "-" + String.format("%03d", today + 1);
+        // 锁定当前机构配置行，串行化当日编号递增防止并发撞号
+        if (orgMapper.lockDutyConfiguration(orgId) == null) {
+            throw new AccessDeniedException("当前机构不存在");
+        }
+        String prefix = "BZ-" + LocalDate.now(BUSINESS_ZONE).format(DAY) + "-";
+        String latest = taskMapper.selectMaxTaskNo(orgId, prefix);
+        int next = 1;
+        if (StringUtils.hasText(latest)) {
+            String suffix = latest.substring(latest.lastIndexOf('-') + 1);
+            try {
+                next = Integer.parseInt(suffix) + 1;
+            } catch (NumberFormatException ignored) {
+                next = 1;
+            }
+        }
+        return prefix + String.format("%03d", next);
     }
 
     private void append(DutyAssuranceTask task, String action, String remark, String from, String to) {

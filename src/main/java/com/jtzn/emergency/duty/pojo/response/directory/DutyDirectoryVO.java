@@ -2,6 +2,7 @@ package com.jtzn.emergency.duty.pojo.response.directory;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /** 通讯录仅返回业务需要的字段，不返回系统登录凭证或散列。 */
@@ -14,6 +15,7 @@ public final class DutyDirectoryVO {
 
     /** 个人联系人。 */
     public record Contact(Long contactId, String displayName, String phone, String category, String remark,
+                          @JsonFormat(pattern = "yyyy-MM-dd") LocalDate birthday,
                           String dataSource, Integer version,
                           @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8") LocalDateTime createTime,
                           @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8") LocalDateTime updateTime) {}

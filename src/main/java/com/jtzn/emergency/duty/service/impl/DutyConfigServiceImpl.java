@@ -2,9 +2,13 @@ package com.jtzn.emergency.duty.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.duty.entity.DutyAttendanceRule;
+import com.jtzn.emergency.duty.entity.DutyScheduleCell;
+import com.jtzn.emergency.duty.entity.DutyScheduleShift;
 import com.jtzn.emergency.duty.entity.DutyShift;
 import com.jtzn.emergency.duty.entity.DutySpecialDate;
 import com.jtzn.emergency.duty.mapper.DutyAttendanceRuleMapper;
+import com.jtzn.emergency.duty.mapper.DutyScheduleCellMapper;
+import com.jtzn.emergency.duty.mapper.DutyScheduleShiftMapper;
 import com.jtzn.emergency.duty.mapper.DutyShiftMapper;
 import com.jtzn.emergency.duty.mapper.DutySpecialDateMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyConfig.DutyAttendanceRuleRequest;
@@ -35,6 +39,8 @@ import java.util.Objects;
 public class DutyConfigServiceImpl implements DutyConfigService {
 
     private final DutyShiftMapper shiftMapper;
+    private final DutyScheduleShiftMapper scheduleShiftMapper;
+    private final DutyScheduleCellMapper scheduleCellMapper;
     private final SysOrgMapper orgMapper;
     private final DutyAttendanceRuleMapper attendanceRuleMapper;
     private final DutySpecialDateMapper specialDateMapper;
@@ -86,6 +92,13 @@ public class DutyConfigServiceImpl implements DutyConfigService {
         Long orgId = currentOrgId();
         lockShiftConfiguration(orgId);
         DutyShift entity = getShift(shiftId, orgId);
+        long refShifts = scheduleShiftMapper.selectCount(new LambdaQueryWrapper<DutyScheduleShift>()
+                .eq(DutyScheduleShift::getShiftId, shiftId));
+        long refCells = scheduleCellMapper.selectCount(new LambdaQueryWrapper<DutyScheduleCell>()
+                .eq(DutyScheduleCell::getShiftId, shiftId));
+        if (refShifts > 0 || refCells > 0) {
+            throw new ServiceException("该班次已被历史或当前排班引用，请改为停用而非删除");
+        }
         shiftMapper.deleteById(entity.getShiftId());
         log.info("删除值守班次：orgId={}，shiftId={}，name={}", orgId, shiftId, entity.getShiftName());
     }
@@ -137,6 +150,7 @@ public class DutyConfigServiceImpl implements DutyConfigService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void saveAttendanceRule(DutyAttendanceRuleRequest request) {
+        requireLocal();
         validateRule(request);
         Long orgId = currentOrgId();
         DutyAttendanceRule entity = attendanceRuleMapper.selectOne(new LambdaQueryWrapper<DutyAttendanceRule>()
@@ -178,6 +192,7 @@ public class DutyConfigServiceImpl implements DutyConfigService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void addSpecialDate(DutySpecialDateRequest request) {
+        requireLocal();
         Long orgId = currentOrgId();
         checkSpecialDateUnique(orgId, request.getSpecialDate(), null);
         DutySpecialDate entity = new DutySpecialDate();
@@ -195,6 +210,7 @@ public class DutyConfigServiceImpl implements DutyConfigService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateSpecialDate(DutySpecialDateRequest request) {
+        requireLocal();
         if (request.getSpecialDateId() == null) {
             throw new ServiceException("特殊日期ID不能为空");
         }
@@ -214,6 +230,7 @@ public class DutyConfigServiceImpl implements DutyConfigService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteSpecialDate(Long specialDateId) {
+        requireLocal();
         Long orgId = currentOrgId();
         DutySpecialDate entity = getSpecialDate(specialDateId, orgId);
         specialDateMapper.deleteById(entity.getSpecialDateId());
@@ -276,6 +293,12 @@ public class DutyConfigServiceImpl implements DutyConfigService {
     private void lockShiftConfiguration(Long orgId) {
         if (SecurityUtils.getCurrentIncludeChildren().orElse(false) || orgMapper.lockDutyConfiguration(orgId) == null) {
             throw new AccessDeniedException("请在本级机构维护班次配置");
+        }
+    }
+
+    private void requireLocal() {
+        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
+            throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再维护配置");
         }
     }
 

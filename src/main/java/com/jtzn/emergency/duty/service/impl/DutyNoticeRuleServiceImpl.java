@@ -61,6 +61,9 @@ public class DutyNoticeRuleServiceImpl implements DutyNoticeRuleService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void save(DutyNoticeRuleSaveRequest request) {
+        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
+            throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再保存通知规则");
+        }
         Long orgId = requireOrgId();
         DutyNoticeRule base = ruleMapper.selectOne(new LambdaQueryWrapper<DutyNoticeRule>()
                 .eq(DutyNoticeRule::getOrgId, DEFAULT_ORG)

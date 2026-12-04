@@ -111,17 +111,20 @@ public class DutyDirectoryService {
         var query = search(personalScope(), keyword, category).last("LIMIT " + (EXPORT_LIMIT + 1));
         List<DutyContact> records = mapper.selectList(query);
         if (records.size() > EXPORT_LIMIT) throw new ServiceException("导出超过 5000 条，请缩小筛选范围");
-        return "\uFEFF姓名,联系电话,分组,备注\r\n" + records.stream()
-                .map(row -> Stream.of(row.getDisplayName(), row.getPhone(), row.getCategory(), row.getRemark())
+        return "\uFEFF姓名,联系电话,分组,备注,生日\r\n" + records.stream()
+                .map(row -> Stream.of(row.getDisplayName(), row.getPhone(), row.getCategory(),
+                                row.getRemark() == null ? "" : row.getRemark(),
+                                row.getBirthday() == null ? "" : row.getBirthday().toString())
                         .map(DutyDirectoryService::csvCell).collect(Collectors.joining(",")))
                 .collect(Collectors.joining("\r\n"));
     }
 
     static String csvCell(String value) {
-        String stripped = value.stripLeading();
+        String safe = value == null ? "" : value;
+        String stripped = safe.stripLeading();
         if ((!stripped.isEmpty() && "=+-@".indexOf(stripped.charAt(0)) >= 0)
-                || (!value.isEmpty() && "\t\r\n".indexOf(value.charAt(0)) >= 0)) value = "'" + value;
-        return "\"" + value.replace("\"", "\"\"") + "\"";
+                || (!safe.isEmpty() && "\t\r\n".indexOf(safe.charAt(0)) >= 0)) safe = "'" + safe;
+        return "\"" + safe.replace("\"", "\"\"") + "\"";
     }
 
     private Contact insert(AuthPrincipal current, DutyContactRequest request) {
@@ -201,6 +204,7 @@ public class DutyDirectoryService {
 
     private Contact toContact(DutyContact row) {
         return new Contact(row.getContactId(), row.getDisplayName(), row.getPhone(), row.getCategory(),
-                row.getRemark(), row.getDataSource(), row.getVersion(), row.getCreateTime(), row.getUpdateTime());
+                row.getRemark(), row.getBirthday(), row.getDataSource(), row.getVersion(),
+                row.getCreateTime(), row.getUpdateTime());
     }
 }

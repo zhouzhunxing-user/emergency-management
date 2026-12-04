@@ -6,11 +6,12 @@ import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallManualRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallQueryRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallRegisterRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyCallVO;
-import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyVoiceStatsVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyVoiceStatsVO;
 import com.jtzn.emergency.duty.service.DutyCallService;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Size;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -94,5 +95,17 @@ public class DutyCallController {
     public ApiResult<DutyRecordVO> register(@PathVariable Long callId,
                                             @RequestBody @Valid DutyCallRegisterRequest request) {
         return ApiResult.ok(dutyCallService.register(callId, request));
+    }
+
+    /** 忽略无效或骚扰来电。 */
+    @PostMapping("/{callId}/ignore")
+    @PreAuthorize("hasAuthority('emg:duty:comm:register')")
+    public ApiResult<Void> ignore(@PathVariable Long callId,
+                                  @RequestBody(required = false) @Valid IgnoreRequest request) {
+        dutyCallService.ignore(callId, request == null ? null : request.remark());
+        return ApiResult.ok();
+    }
+
+    public record IgnoreRequest(@Size(max = 200, message = "忽略说明不能超过200字") String remark) {
     }
 }

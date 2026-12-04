@@ -10,12 +10,14 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.duty.entity.DutyGroupMember;
+import com.jtzn.emergency.duty.entity.DutyHandoverItem;
 import com.jtzn.emergency.duty.entity.DutyPatrolTask;
 import com.jtzn.emergency.duty.entity.DutyRecord;
 import com.jtzn.emergency.duty.entity.DutyRecordAttachment;
 import com.jtzn.emergency.duty.entity.DutyRecordLog;
 import com.jtzn.emergency.duty.entity.DutyShift;
 import com.jtzn.emergency.duty.mapper.DutyGroupMemberMapper;
+import com.jtzn.emergency.duty.mapper.DutyHandoverItemMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordAttachmentMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordLogMapper;
@@ -120,6 +122,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private final SysUserMapper userMapper;
     private final DutyShiftMapper shiftMapper;
     private final DutyGroupMemberMapper groupMemberMapper;
+    private final DutyHandoverItemMapper handoverItemMapper;
     private final DutyRecordAttachmentMapper attachmentMapper;
     private final DutyRecordLogMapper recordLogMapper;
     private final OrgScopeService orgScopeService;
@@ -205,6 +208,10 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         assertOpen(entity, "删除");
         if (entity.getSourceRefId() != null || REVIEW_RETURNED.equals(entity.getReviewStatus())) {
             throw new ServiceException("已关联来源或已退回整改的事项不能删除");
+        }
+        if (handoverItemMapper.selectCount(new LambdaQueryWrapper<DutyHandoverItem>()
+                .eq(DutyHandoverItem::getRecordId, id)) > 0) {
+            throw new ServiceException("该事项已被交接班引用，不能删除");
         }
         removeAttachments(id, true);
         recordLogMapper.delete(new LambdaQueryWrapper<DutyRecordLog>().eq(DutyRecordLog::getRecordId, id));
@@ -855,7 +862,13 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         }
         entity.setShiftId(shift == null ? null : shift.getShiftId());
         entity.setShiftName(shift == null ? "未匹配班次" : shift.getShiftName());
-        entity.setShiftDate(happenTime.toLocalDate());
+        LocalDate shiftDate = happenTime.toLocalDate();
+        // 跨天夜班次日凌晨段归属前一日值班日期
+        if (shift != null && Integer.valueOf(1).equals(shift.getCrossDay())
+                && shift.getEndTime() != null && happenTime.toLocalTime().isBefore(shift.getEndTime())) {
+            shiftDate = shiftDate.minusDays(1);
+        }
+        entity.setShiftDate(shiftDate);
     }
 
     private boolean covers(DutyShift shift, LocalTime time) {

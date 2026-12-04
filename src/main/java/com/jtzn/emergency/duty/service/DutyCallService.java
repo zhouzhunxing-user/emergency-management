@@ -1,13 +1,12 @@
 package com.jtzn.emergency.duty.service;
 
+import com.jtzn.emergency.common.page.PageResult;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallManualRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallQueryRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallRegisterRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyCallVO;
-import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyVoiceStatsVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
-
-import com.jtzn.emergency.common.page.PageResult;
-import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallManualRequest;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyVoiceStatsVO;
 
 import java.time.LocalDate;
 
@@ -36,6 +35,10 @@ public interface DutyCallService {
      * @return 台账记录
      */
     DutyRecordVO register(Long callId, DutyCallRegisterRequest request);
+
     /** 手工补录并同步入账。 */
     DutyRecordVO recordManually(DutyCallManualRequest request);
+
+    /** 将待登记来电标记为已忽略（如骚扰/误拨/无效来电）。 */
+    void ignore(Long callId, String remark);
 }

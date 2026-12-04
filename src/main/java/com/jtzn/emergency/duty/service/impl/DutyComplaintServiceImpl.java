@@ -6,9 +6,13 @@ import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.duty.entity.DutyCall;
 import com.jtzn.emergency.duty.entity.DutyComplaint;
 import com.jtzn.emergency.duty.entity.DutyComplaintLog;
+import com.jtzn.emergency.duty.entity.DutyRecord;
+import com.jtzn.emergency.duty.entity.DutyRecordLog;
 import com.jtzn.emergency.duty.mapper.DutyCallMapper;
 import com.jtzn.emergency.duty.mapper.DutyComplaintLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyComplaintMapper;
+import com.jtzn.emergency.duty.mapper.DutyRecordLogMapper;
+import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyComplaintActionRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyComplaintVO;
 import com.jtzn.emergency.duty.service.DutyComplaintService;
@@ -29,6 +33,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -45,7 +51,9 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
     private static final String INVESTIGATING = "INVESTIGATING";
     private static final String RESOLVED = "RESOLVED";
     private static final String CLOSED = "CLOSED";
-    private static final Set<String> STATUSES = Set.of(ACCEPTED, ASSIGNED, INVESTIGATING, RESOLVED, CLOSED);
+    private static final String CANCELLED = "CANCELLED";
+    private static final Set<String> STATUSES = Set.of(ACCEPTED, ASSIGNED, INVESTIGATING, RESOLVED, CLOSED, CANCELLED);
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final String WORK = "emg:duty:complaint:work";
     private static final String DISPATCH = "emg:duty:complaint:dispatch";
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -53,6 +61,8 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
     private final DutyComplaintMapper mapper;
     private final DutyComplaintLogMapper logMapper;
     private final DutyCallMapper callMapper;
+    private final DutyRecordMapper recordMapper;
+    private final DutyRecordLogMapper recordLogMapper;
     private final SysUserMapper userMapper;
     private final OrgScopeService orgScopeService;
 
@@ -122,7 +132,7 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         Long orgId = currentOrg();
         Long actorId = currentUser();
         boolean dispatchAction = switch (request.action()) {
-            case ASSIGN, FEEDBACK, ISSUE_LOOKUP -> true;
+            case ASSIGN, FEEDBACK, RETURN, CANCEL, ISSUE_LOOKUP -> true;
             default -> false;
         };
         requirePermission(dispatchAction ? DISPATCH : WORK);
@@ -132,7 +142,7 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         if (!dispatchAction && !Objects.equals(actorId, ticket.getAssigneeId())) {
             throw new AccessDeniedException("仅当前承办人可以办理该工单");
         }
-        String lookupCode = applyAction(ticket, request, orgId);
+        String lookupCode = applyAction(ticket, request, orgId, actorId);
         ticket.setVersion(ticket.getVersion() + 1);
         mapper.updateById(ticket);
         String remark = switch (request.action()) {
@@ -144,7 +154,7 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         return new DutyComplaintVO.ActionResult(lookupCode);
     }
 
-    private String applyAction(DutyComplaint ticket, DutyComplaintActionRequest request, Long orgId) {
+    private String applyAction(DutyComplaint ticket, DutyComplaintActionRequest request, Long orgId, Long actorId) {
         String status = ticket.getStatus();
         switch (request.action()) {
             case ASSIGN -> {
@@ -175,6 +185,18 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
                 requireState(RESOLVED.equals(status));
                 ticket.setPublicFeedback(requiredText(request.publicFeedback(), "对投诉人的反馈"));
                 ticket.setStatus(CLOSED);
+                closeLinkedRecord(ticket, actorId);
+            }
+            case RETURN -> {
+                requireState(RESOLVED.equals(status));
+                requiredText(request.note(), "退回重查原因");
+                ticket.setStatus(INVESTIGATING);
+            }
+            case CANCEL -> {
+                requireState(Set.of(ACCEPTED, ASSIGNED, INVESTIGATING, RESOLVED).contains(status));
+                String reason = requiredText(request.note(), "作废原因");
+                ticket.setStatus(CANCELLED);
+                logLinkedRecord(ticket, actorId, "投诉工单作废", "投诉工单已作废：" + reason);
             }
             case ISSUE_LOOKUP -> {
                 byte[] bytes = new byte[24];
@@ -201,6 +223,43 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException("SHA-256 unavailable", ex);
         }
+    }
+
+    /** 投诉工单对外反馈办结后，自动联动办结关联的信息记录，避免同一事项两头重复闭环。 */
+    private void closeLinkedRecord(DutyComplaint ticket, Long actorId) {
+        if (ticket.getRecordId() == null) return;
+        DutyRecord record = recordMapper.selectOne(new LambdaQueryWrapper<DutyRecord>()
+                .eq(DutyRecord::getOrgId, ticket.getOrgId())
+                .eq(DutyRecord::getRecordId, ticket.getRecordId())
+                .last("FOR UPDATE"));
+        if (record == null || Set.of("COMPLETED", "ARCHIVED").contains(record.getRecordStatus())) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        String feedback = ticket.getPublicFeedback();
+        record.setRecordStatus("COMPLETED");
+        record.setProcessResult(StringUtils.hasText(record.getProcessResult())
+                ? record.getProcessResult() + "\n投诉办结反馈：" + feedback
+                : "投诉工单已办结对外反馈：" + feedback);
+        record.setCompletedAt(now);
+        record.setReviewStatus("APPROVED");
+        record.setReviewerId(actorId);
+        record.setReviewedAt(now);
+        record.setReviewComment("投诉工单对外反馈办结自动联动");
+        recordMapper.updateById(record);
+        logLinkedRecord(ticket, actorId, "投诉办结联动", "关联投诉工单 " + ticket.getComplaintNo() + " 已办结，自动同步办结信息记录");
+    }
+
+    private void logLinkedRecord(DutyComplaint ticket, Long actorId, String action, String remark) {
+        if (ticket.getRecordId() == null) return;
+        SysUser actor = userMapper.selectById(actorId);
+        DutyRecordLog entry = new DutyRecordLog();
+        entry.setRecordId(ticket.getRecordId());
+        entry.setAction(action);
+        entry.setOperatorId(actorId);
+        entry.setOperatorName(actor == null ? "未知用户" : actor.getNickName());
+        entry.setRemark(remark);
+        recordLogMapper.insert(entry);
     }
 
     private void append(DutyComplaint ticket, String action, Long actorId, String remark) {
