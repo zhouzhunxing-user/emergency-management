@@ -5,7 +5,7 @@
 
     <!-- 事件统计的公共筛选条件，别名固定为 e -->
     <sql id="eventFilter">
-        e.deleted = 0
+        e.deleted = 0 AND e.status &lt;&gt; 'CANCELED'
         <if test="q.orgIds != null and q.orgIds.size() > 0">
             AND e.org_id IN
             <foreach collection="q.orgIds" item="orgId" open="(" separator="," close=")">#{orgId}</foreach>
@@ -39,10 +39,10 @@
         </choose>
     </sql>
 
-    <!-- 事件与处置结果 -->
+    <!-- 事件与已确认处置结果 -->
     <sql id="eventFromSimple">
         FROM emg_plan_event e
-        LEFT JOIN emg_event_outcome o ON o.event_id = e.event_id AND o.deleted = 0
+        LEFT JOIN emg_event_outcome o ON o.event_id = e.event_id AND o.deleted = 0 AND o.confirmed = 1
     </sql>
 
     <!-- 事件、处置结果与已核定处置成本 -->
@@ -191,8 +191,9 @@
     </select>
 
     <select id="countEffectTasks" resultType="long">
-        SELECT COUNT(DISTINCT t.task_id)
+        SELECT COUNT(DISTINCT t.event_id)
         FROM emg_plan_event e
+        LEFT JOIN emg_event_outcome o ON o.event_id = e.event_id AND o.deleted = 0 AND o.confirmed = 1
         INNER JOIN emg_eval_task t ON t.event_id = e.event_id AND t.deleted = 0
             AND t.eval_type = 'EFFECT' AND t.status IN ('CONFIRMED', 'REPORTED', 'ARCHIVED')
         WHERE <include refid="eventFilter"/>
@@ -201,7 +202,7 @@
     <select id="selectDistinctCategories" resultType="string">
         SELECT DISTINCT e.category
         FROM emg_plan_event e
-        LEFT JOIN emg_event_outcome o ON o.event_id = e.event_id AND o.deleted = 0
+        LEFT JOIN emg_event_outcome o ON o.event_id = e.event_id AND o.deleted = 0 AND o.confirmed = 1
         WHERE <include refid="eventFilter"/>
           AND e.category IS NOT NULL AND TRIM(e.category) &lt;&gt; ''
         ORDER BY e.category

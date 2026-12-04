@@ -162,7 +162,8 @@ public class EvalTaskService {
         Set<Long> closedIds = closed.stream().map(PlanEvent::getEventId).collect(Collectors.toSet());
         Set<Long> withOutcome = closedIds.isEmpty() ? Set.of()
                 : outcomeMapper.selectList(new LambdaQueryWrapper<EventOutcome>()
-                        .in(EventOutcome::getEventId, closedIds)).stream()
+                        .in(EventOutcome::getEventId, closedIds)
+                        .eq(EventOutcome::getConfirmed, 1)).stream()
                 .map(EventOutcome::getEventId).collect(Collectors.toSet());
         List<PlanEvent> should = closed.stream()
                 .filter(event -> withOutcome.contains(event.getEventId()))
@@ -321,8 +322,8 @@ public class EvalTaskService {
             EventOutcome outcome = outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
                     .eq(EventOutcome::getEventId, event.getEventId())
                     .last("LIMIT 1"));
-            if (outcome == null) {
-                throw new ServiceException("该事件尚未登记处置结果，不能创建评估任务");
+            if (outcome == null || !Integer.valueOf(1).equals(outcome.getConfirmed())) {
+                throw new ServiceException("该事件处置结果尚未确认，请先确认处置结果再创建评估任务");
             }
             long exists = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
                     .eq(EvalTask::getEventId, event.getEventId())
@@ -407,7 +408,7 @@ public class EvalTaskService {
         }
         EventOutcome outcome = outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
                 .eq(EventOutcome::getEventId, eventId).last("LIMIT 1"));
-        if (outcome == null) {
+        if (outcome == null || !Integer.valueOf(1).equals(outcome.getConfirmed())) {
             return;
         }
         EvalSetting setting = settingOf(event.getOrgId());

@@ -23,6 +23,18 @@ public class DutyRecordLinkEventRequest {
     /** 新事件级别 */
     private String level;
 
+    /** 影响程度 */
+    private String impactDegree;
+
+    /** 路线 */
+    private String road;
+
+    /** 方向 */
+    private String direction;
+
+    /** 区域 */
+    private String region;
+
     /** 发生时间 */
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime occurredAt;

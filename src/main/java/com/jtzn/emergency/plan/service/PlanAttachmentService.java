@@ -61,7 +61,7 @@ public class PlanAttachmentService {
     private String uploadDir;
 
     public List<Map<String, Object>> list(String bizType, Long bizId) {
-        assertBiz(bizType, bizId);
+        assertReadableBiz(bizType, bizId);
         return attachmentMapper.selectList(new LambdaQueryWrapper<PlanAttachment>()
                         .eq(PlanAttachment::getBizType, bizType)
                         .eq(PlanAttachment::getBizId, bizId)
@@ -71,7 +71,7 @@ public class PlanAttachmentService {
 
     @Transactional(rollbackFor = Exception.class)
     public Long upload(String bizType, Long bizId, String category, MultipartFile file) {
-        assertBiz(bizType, bizId);
+        assertWritableBiz(bizType, bizId);
         if (file == null || file.isEmpty()) {
             throw new ServiceException("请选择要上传的文件");
         }
@@ -120,7 +120,7 @@ public class PlanAttachmentService {
         if (attachment == null) {
             throw new ServiceException("附件不存在");
         }
-        assertBiz(attachment.getBizType(), attachment.getBizId());
+        assertWritableBiz(attachment.getBizType(), attachment.getBizId());
         boolean manager = support.hasPermission("plan:doc:edit") || support.hasPermission("plan:ref:edit")
                 || support.hasPermission("plan:event:generate") || support.hasPermission("plan:event:push");
         if (!manager && !support.userId().equals(attachment.getUploadedBy())) {
@@ -143,7 +143,7 @@ public class PlanAttachmentService {
         if (attachment == null) {
             throw new ServiceException("附件不存在");
         }
-        assertBiz(attachment.getBizType(), attachment.getBizId());
+        assertReadableBiz(attachment.getBizType(), attachment.getBizId());
         Path root = root();
         Path file = root.resolve(attachment.getStoredName()).normalize();
         if (!file.startsWith(root) || !Files.exists(file)) {
@@ -164,7 +164,7 @@ public class PlanAttachmentService {
         }
     }
 
-    private void assertBiz(String bizType, Long bizId) {
+    private void assertReadableBiz(String bizType, Long bizId) {
         if (!TYPES.contains(bizType)) {
             throw new ServiceException("附件业务类型不支持");
         }
@@ -188,6 +188,37 @@ public class PlanAttachmentService {
         };
         if (!exists) {
             throw new ServiceException("业务单据不存在或不在当前范围");
+        }
+    }
+
+    /**
+     * 写/删附件严格校验：必须处于本级视图，且业务单据归属本机构（防止下级删改上级参考文件附件）。
+     */
+    private void assertWritableBiz(String bizType, Long bizId) {
+        support.assertLocalWrite();
+        if (!TYPES.contains(bizType)) {
+            throw new ServiceException("附件业务类型不支持");
+        }
+        if (bizId == null) {
+            throw new ServiceException("附件业务ID不能为空");
+        }
+        Long localOrgId = support.currentOrgId();
+        boolean owned = switch (bizType) {
+            case "BASIS_DOC" -> {
+                PlanBasisDoc doc = basisDocMapper.selectById(bizId);
+                yield doc != null && localOrgId.equals(doc.getOrgId());
+            }
+            case "EVENT" -> {
+                PlanEvent event = eventMapper.selectById(bizId);
+                yield event != null && localOrgId.equals(event.getOrgId());
+            }
+            default -> {
+                PlanDisposal disposal = disposalMapper.selectById(bizId);
+                yield disposal != null && localOrgId.equals(disposal.getOrgId());
+            }
+        };
+        if (!owned) {
+            throw new ServiceException("只能维护本机构业务单据的附件");
         }
     }
 

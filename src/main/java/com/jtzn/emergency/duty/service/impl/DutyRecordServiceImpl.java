@@ -968,6 +968,9 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         String eventNo;
         if (eventId != null) {
             PlanEvent event = eventQueryService.requireLocal(eventId);
+            if ("CANCELED".equals(event.getStatus())) {
+                throw new ServiceException("已作废的事件不能关联");
+            }
             eventQueryService.bindRecord(eventId, recordId);
             eventNo = event.getEventNo();
         } else {
@@ -978,14 +981,19 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
             event.setTitle(request.getTitle().trim());
             event.setCategory(request.getCategory());
             event.setLevel(request.getLevel());
+            event.setImpactDegree(request.getImpactDegree());
+            event.setRoad(request.getRoad());
+            event.setDirection(request.getDirection());
+            event.setRegion(request.getRegion());
             event.setOccurredAt(request.getOccurredAt() == null ? record.getHappenTime() : request.getOccurredAt());
             event.setLocation(StringUtils.hasText(request.getLocation()) ? request.getLocation() : record.getLocation());
             event.setDescription(StringUtils.hasText(request.getDescription())
                     ? request.getDescription() : record.getRecordContent());
-            event.setSourceSystem("值班记录");
+            event.setSourceSystem("应急值守");
             event.setSourceType("DUTY_RECORD");
             event.setRecordId(recordId);
-            event.setReporter(record.getOwnerName());
+            event.setReporter(StringUtils.hasText(record.getOwnerName())
+                    ? record.getOwnerName() : currentUserName(SecurityUtils.getCurrentUserId().orElse(null)));
             eventId = planEventService.create(event);
             eventNo = event.getEventNo();
         }

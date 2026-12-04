@@ -53,6 +53,9 @@ public class PlanEventController {
     public record CancelRequest(String reason) {
     }
 
+    public record CloseRequest(Boolean confirmOutcome) {
+    }
+
     @GetMapping("/list")
     @PreAuthorize("hasAuthority('plan:event:list')")
     public ApiResult<List<PlanEvent>> list(@RequestParam(required = false) String status,
@@ -140,8 +143,8 @@ public class PlanEventController {
 
     @PostMapping("/{id}/close")
     @PreAuthorize("hasAuthority('plan:event:close')")
-    public ApiResult<Void> close(@PathVariable Long id) {
-        eventService.close(id);
+    public ApiResult<Void> close(@PathVariable Long id, @RequestBody(required = false) CloseRequest request) {
+        eventService.close(id, request != null && Boolean.TRUE.equals(request.confirmOutcome()));
         return ApiResult.ok();
     }
 

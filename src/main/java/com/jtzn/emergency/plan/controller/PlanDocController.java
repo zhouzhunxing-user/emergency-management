@@ -88,6 +88,13 @@ public class PlanDocController {
         return ApiResult.ok();
     }
 
+    @PostMapping("/{id}/withdraw")
+    @PreAuthorize("hasAnyAuthority('plan:doc:submit', 'plan:doc:edit')")
+    public ApiResult<Void> withdraw(@PathVariable Long id) {
+        planService.withdraw(id);
+        return ApiResult.ok();
+    }
+
     @PostMapping("/{id}/approve")
     @PreAuthorize("hasAuthority('plan:doc:approve')")
     public ApiResult<Void> approve(@PathVariable Long id, @RequestBody AuditRequest request) {
@@ -110,7 +117,7 @@ public class PlanDocController {
     }
 
     @PostMapping("/{id}/review")
-    @PreAuthorize("hasAuthority('plan:doc:edit')")
+    @PreAuthorize("hasAnyAuthority('plan:doc:approve', 'plan:doc:publish')")
     public ApiResult<Void> review(@PathVariable Long id, @RequestBody(required = false) ReviewRequest request) {
         planService.review(id, request == null ? null : request.remark());
         return ApiResult.ok();

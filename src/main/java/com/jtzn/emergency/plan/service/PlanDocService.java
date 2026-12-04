@@ -2,13 +2,21 @@ package com.jtzn.emergency.plan.service;
 
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanBasisDoc;
+import com.jtzn.emergency.plan.entity.PlanCase;
+import com.jtzn.emergency.plan.entity.PlanDisposal;
 import com.jtzn.emergency.plan.entity.PlanDoc;
+import com.jtzn.emergency.plan.entity.PlanDrill;
 import com.jtzn.emergency.plan.entity.PlanEvent;
 import com.jtzn.emergency.plan.entity.PlanTemplate;
 import com.jtzn.emergency.plan.entity.PlanVersion;
+import com.jtzn.emergency.plan.mapper.PlanCaseMapper;
+import com.jtzn.emergency.plan.mapper.PlanDisposalMapper;
 import com.jtzn.emergency.plan.mapper.PlanDocMapper;
+import com.jtzn.emergency.plan.mapper.PlanDrillMapper;
+import com.jtzn.emergency.plan.mapper.PlanEventMapper;
 import com.jtzn.emergency.plan.mapper.PlanTemplateMapper;
 import com.jtzn.emergency.plan.mapper.PlanVersionMapper;
 import com.jtzn.emergency.plan.pojo.PlanNode;
@@ -43,6 +51,10 @@ public class PlanDocService {
     private final PlanDocMapper planMapper;
     private final PlanVersionMapper versionMapper;
     private final PlanTemplateMapper templateMapper;
+    private final PlanEventMapper eventMapper;
+    private final PlanDisposalMapper disposalMapper;
+    private final PlanDrillMapper drillMapper;
+    private final PlanCaseMapper caseMapper;
     private final PlanBasisDocService basisDocService;
     private final PlanTemplateService templateService;
     private final PlanSettingService settingService;
@@ -71,10 +83,7 @@ public class PlanDocService {
     }
 
     public PlanDoc detail(Long id) {
-        PlanDoc doc = require(id);
-        if (!support.readableOrgIds().contains(doc.getOrgId())) {
-            throw new ServiceException("预案不存在或无权查看");
-        }
+        PlanDoc doc = requireReadable(id);
         doc.setNodes(support.parseList(doc.getNodesJson(), PlanNode.class));
         doc.setTasks(support.parseList(doc.getTasksJson(), PlanTask.class));
         doc.setResources(support.parseList(doc.getResourcesJson(), PlanResourceRef.class));
@@ -85,6 +94,25 @@ public class PlanDocService {
         List<PlanBasisDoc> docs = basisDocService.byIds(basisIds);
         doc.setBasisDocs(docs);
         doc.setVersions(versions(id));
+        return doc;
+    }
+
+    /**
+     * 安全加载可读预案详情；若历史预案不存在或已删除返回 null，供回溯比对容错。
+     */
+    public PlanDoc findDetailOrNull(Long id) {
+        if (id == null) {
+            return null;
+        }
+        PlanDoc doc = planMapper.selectById(id);
+        if (doc == null || !support.readableOrgIds().contains(doc.getOrgId())) {
+            return null;
+        }
+        doc.setNodes(support.parseList(doc.getNodesJson(), PlanNode.class));
+        doc.setTasks(support.parseList(doc.getTasksJson(), PlanTask.class));
+        doc.setResources(support.parseList(doc.getResourcesJson(), PlanResourceRef.class));
+        doc.setStaff(support.parseList(doc.getStaffJson(), PlanStaffRule.class));
+        doc.setOrgName(support.orgName(doc.getOrgId()));
         return doc;
     }
 
@@ -115,7 +143,17 @@ public class PlanDocService {
         if ("ABOLISHED".equals(entity.getStatus())) {
             throw new ServiceException("已废止预案不能修改");
         }
+        if ("PENDING".equals(entity.getStatus()) || "TO_PUBLISH".equals(entity.getStatus())) {
+            throw new ServiceException("待审核或待发布预案不能直接编辑，请先撤回提交后再修改");
+        }
         if ("PUBLISHED".equals(entity.getStatus())) {
+            long inFlight = planMapper.selectCount(new LambdaQueryWrapper<PlanDoc>()
+                    .eq(PlanDoc::getOrgId, entity.getOrgId())
+                    .eq(PlanDoc::getRevisionOf, entity.getPlanId())
+                    .in(PlanDoc::getStatus, List.of("DRAFT", "PENDING", "TO_PUBLISH")));
+            if (inFlight > 0) {
+                throw new ServiceException("该已发布预案已有在途修订稿，请直接维护现有修订稿后再提交");
+            }
             // 已发布预案修改时生成修订稿，原版本继续生效，审核发布后替换。
             request.setPlanId(null);
             request.setOrgId(entity.getOrgId());
@@ -166,6 +204,29 @@ public class PlanDocService {
                 "/plan/library", "PLAN_SUBMIT:%d:%s".formatted(doc.getPlanId(), doc.getVersion()),
                 support.vars("orgName", support.orgName(doc.getOrgId()), "planName", doc.getPlanName(),
                         "planNo", doc.getPlanCode(), "owner", doc.getOwnerName(), "version", doc.getVersion()));
+    }
+
+    /**
+     * 撤回提交：将待审核或待发布预案退回草稿，清空旧审核字段并留痕。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void withdraw(Long id) {
+        support.assertLocalWrite();
+        PlanDoc doc = requireLocal(id);
+        if (!"PENDING".equals(doc.getStatus()) && !"TO_PUBLISH".equals(doc.getStatus())) {
+            throw new ServiceException("仅待审核或待发布预案可撤回提交");
+        }
+        planMapper.update(null, new LambdaUpdateWrapper<PlanDoc>()
+                .eq(PlanDoc::getPlanId, id)
+                .set(PlanDoc::getStatus, "DRAFT")
+                .set(PlanDoc::getApprover, null)
+                .set(PlanDoc::getApproveTime, null)
+                .set(PlanDoc::getApproveRemark, null));
+        doc.setStatus("DRAFT");
+        doc.setApprover(null);
+        doc.setApproveTime(null);
+        doc.setApproveRemark(null);
+        writeVersion(doc, "WITHDRAW", "撤回提交，退回草稿重新编辑");
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -264,8 +325,16 @@ public class PlanDocService {
     public void delete(Long id) {
         support.assertLocalWrite();
         PlanDoc doc = requireLocal(id);
-        if ("PUBLISHED".equals(doc.getStatus())) {
-            throw new ServiceException("已发布预案不能删除，请先废止");
+        if (!"DRAFT".equals(doc.getStatus())) {
+            throw new ServiceException("仅草稿预案可删除，已发布预案请先废止，历史已废止预案需保留备查");
+        }
+        long refs = eventMapper.selectCount(new LambdaQueryWrapper<PlanEvent>().eq(PlanEvent::getLinkedPlanId, id))
+                + disposalMapper.selectCount(new LambdaQueryWrapper<PlanDisposal>().eq(PlanDisposal::getPlanId, id))
+                + drillMapper.selectCount(new LambdaQueryWrapper<PlanDrill>().eq(PlanDrill::getPlanId, id))
+                + caseMapper.selectCount(new LambdaQueryWrapper<PlanCase>().eq(PlanCase::getPlanId, id))
+                + planMapper.selectCount(new LambdaQueryWrapper<PlanDoc>().eq(PlanDoc::getRevisionOf, id));
+        if (refs > 0) {
+            throw new ServiceException("该预案已被事件、处置方案、演练或案例引用，不能删除");
         }
         versionMapper.delete(new LambdaQueryWrapper<PlanVersion>()
                 .eq(PlanVersion::getPlanId, id));
@@ -273,6 +342,7 @@ public class PlanDocService {
     }
 
     public List<PlanVersion> versions(Long id) {
+        requireReadable(id);
         return versionMapper.selectList(new LambdaQueryWrapper<PlanVersion>()
                 .eq(PlanVersion::getPlanId, id)
                 .orderByDesc(PlanVersion::getVersionId));
@@ -516,6 +586,14 @@ public class PlanDocService {
         PlanDoc doc = planMapper.selectById(id);
         if (doc == null) {
             throw new ServiceException("预案不存在");
+        }
+        return doc;
+    }
+
+    public PlanDoc requireReadable(Long id) {
+        PlanDoc doc = require(id);
+        if (!support.readableOrgIds().contains(doc.getOrgId())) {
+            throw new ServiceException("预案不存在或无权查看");
         }
         return doc;
     }

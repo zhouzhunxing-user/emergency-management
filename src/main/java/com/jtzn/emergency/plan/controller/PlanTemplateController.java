@@ -70,8 +70,9 @@ public class PlanTemplateController {
 
     @PutMapping
     @PreAuthorize("hasAuthority('plan:template:edit')")
-    public ApiResult<Long> edit(@RequestBody PlanTemplate request) {
-        return ApiResult.ok(planTemplateService.save(request));
+    public ApiResult<Long> edit(@RequestBody PlanTemplate request,
+                                @RequestParam(defaultValue = "false") boolean publishNow) {
+        return ApiResult.ok(planTemplateService.save(request, publishNow));
     }
 
     @DeleteMapping("/{id}")

@@ -5,7 +5,8 @@ import com.jtzn.emergency.plan.entity.PlanDoc;
 import com.jtzn.emergency.plan.entity.PlanDrill;
 import com.jtzn.emergency.plan.entity.PlanSetting;
 import com.jtzn.emergency.plan.mapper.PlanDocMapper;
-import com.jtzn.emergency.plan.mapper.PlanSettingMapper;
+import com.jtzn.emergency.system.entity.SysOrg;
+import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -25,24 +26,27 @@ public class PlanScheduler {
 
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("yyyyMM");
 
-    private final PlanSettingMapper settingMapper;
+    private final SysOrgMapper orgMapper;
+    private final PlanSettingService settingService;
     private final PlanDocMapper planDocMapper;
     private final PlanDrillService drillService;
     private final PlanSupport support;
 
     /**
-     * 每天 08:30 扫描待复审预案与临近演练计划。
+     * 每天 08:30 扫描全量启用机构的待复审预案与临近演练计划（不漏扫尚未单独保存配置的新机构）。
      */
     @Scheduled(cron = "${emergency.plan.remind-cron:0 30 8 * * ?}")
     public void scanReminders() {
         LocalDate today = LocalDate.now();
-        List<PlanSetting> settings = settingMapper.selectList(new LambdaQueryWrapper<>());
-        for (PlanSetting setting : settings) {
+        List<SysOrg> orgs = orgMapper.selectList(new LambdaQueryWrapper<SysOrg>()
+                .eq(SysOrg::getStatus, 1));
+        for (SysOrg org : orgs) {
             try {
+                PlanSetting setting = settingService.of(org.getOrgId());
                 scanReview(setting, today);
                 scanDrill(setting, today);
             } catch (RuntimeException ex) {
-                log.warn("预案提醒扫描失败，orgId={}", setting.getOrgId(), ex);
+                log.warn("预案提醒扫描失败，orgId={}", org.getOrgId(), ex);
             }
         }
     }
@@ -55,7 +59,7 @@ public class PlanScheduler {
                 .isNotNull(PlanDoc::getReviewDueDate)
                 .le(PlanDoc::getReviewDueDate, today.plusDays(warnDays)));
         for (PlanDoc plan : plans) {
-            support.notifyByPermission(plan.getOrgId(), "PLAN_REVIEW_REMIND", "plan:doc:edit", "PLAN_DOC",
+            support.notifyByPermission(plan.getOrgId(), "PLAN_REVIEW_REMIND", "plan:doc:approve", "PLAN_DOC",
                     plan.getPlanId(), "/plan/library",
                     "PLAN_REVIEW_REMIND:%d:%s".formatted(plan.getPlanId(), today.format(MONTH)),
                     support.vars("orgName", support.orgName(plan.getOrgId()), "planName", plan.getPlanName(),

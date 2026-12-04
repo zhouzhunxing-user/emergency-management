@@ -3,11 +3,15 @@ package com.jtzn.emergency.plan.service;
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.plan.entity.PlanDisposal;
 import com.jtzn.emergency.plan.entity.PlanDoc;
+import com.jtzn.emergency.plan.entity.PlanEvent;
 import com.jtzn.emergency.plan.entity.PlanTemplate;
 import com.jtzn.emergency.plan.entity.PlanTemplateFeedback;
 import com.jtzn.emergency.plan.entity.PlanTemplateLog;
+import com.jtzn.emergency.plan.mapper.PlanDisposalMapper;
 import com.jtzn.emergency.plan.mapper.PlanDocMapper;
+import com.jtzn.emergency.plan.mapper.PlanEventMapper;
 import com.jtzn.emergency.plan.mapper.PlanTemplateFeedbackMapper;
 import com.jtzn.emergency.plan.mapper.PlanTemplateLogMapper;
 import com.jtzn.emergency.plan.mapper.PlanTemplateMapper;
@@ -44,6 +48,8 @@ public class PlanTemplateService {
     private final PlanTemplateLogMapper logMapper;
     private final PlanTemplateFeedbackMapper feedbackMapper;
     private final PlanDocMapper planDocMapper;
+    private final PlanEventMapper planEventMapper;
+    private final PlanDisposalMapper planDisposalMapper;
     private final ResourceMaterialMapper materialMapper;
     private final RescueStaffMapper staffMapper;
     private final RescueTeamMapper teamMapper;
@@ -156,6 +162,17 @@ public class PlanTemplateService {
 
     @Transactional(rollbackFor = Exception.class)
     public Long save(PlanTemplate request) {
+        return save(request, false);
+    }
+
+    /**
+     * 保存预案模板：
+     * - 草稿修改不刷版本号；
+     * - 允许直接修改已停用模板（修改后转草稿待发布）；
+     * - 修改已发布模板时版本号自动递增，支持 publishNow=true 一步保存并保持发布生效。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Long save(PlanTemplate request, boolean publishNow) {
         support.assertLocalWrite();
         validate(request);
         fillJson(request);
@@ -177,23 +194,36 @@ public class PlanTemplateService {
         if (!Objects.equals(support.currentOrgId(), entity.getOrgId())) {
             throw new ServiceException("只能修改本机构的模板");
         }
-        if ("DISABLED".equals(entity.getStatus())) {
-            throw new ServiceException("已停用模板需先启用后再修改");
+        if (publishNow && !support.hasPermission("plan:template:publish")) {
+            throw new ServiceException("当前账号没有发布模板权限");
         }
         request.setOrgId(entity.getOrgId());
         request.setTemplateCode(entity.getTemplateCode());
         boolean wasPublished = "PUBLISHED".equals(entity.getStatus());
-        request.setStatus(wasPublished ? "DRAFT" : entity.getStatus());
+        boolean wasDisabled = "DISABLED".equals(entity.getStatus());
+        String nextStatus = publishNow ? "PUBLISHED" : (wasPublished || wasDisabled ? "DRAFT" : entity.getStatus());
+        request.setStatus(nextStatus);
         request.setShareScope(StringUtils.hasText(request.getShareScope())
                 ? normalizeShareScope(request.getShareScope()) : normalizeShareScope(entity.getShareScope()));
         request.setSourceEventId(entity.getSourceEventId());
         request.setOwnerName(entity.getOwnerName());
         request.setUsageCount(entity.getUsageCount());
         request.setDataSource(entity.getDataSource());
-        request.setVersion(nextVersion(entity.getVersion()));
+        request.setVersion(wasPublished ? nextVersion(entity.getVersion()) : entity.getVersion());
+        if (publishNow) {
+            request.setEffectiveDate(entity.getEffectiveDate() == null ? LocalDate.now() : entity.getEffectiveDate());
+        }
         templateMapper.updateById(request);
-        writeLog(request, "UPDATE", wasPublished ? "模板修改，需重新发布后生效"
-                : "模板内容修改，版本升至 " + request.getVersion());
+        if (publishNow) {
+            writeLog(request, "UPDATE", "修订已发布模板并保持生效，版本升至 " + request.getVersion());
+            writeLog(request, "PUBLISH", "修订版本 " + request.getVersion() + " 直接发布生效");
+        } else if (wasPublished) {
+            writeLog(request, "UPDATE", "模板修改，版本升至 " + request.getVersion() + "，需重新发布后生效");
+        } else if (wasDisabled) {
+            writeLog(request, "UPDATE", "修订已停用模板，转为草稿待重新发布");
+        } else {
+            writeLog(request, "UPDATE", "修改草稿模板内容");
+        }
         return entity.getTemplateId();
     }
 
@@ -240,9 +270,13 @@ public class PlanTemplateService {
             throw new ServiceException("已发布模板不能删除，请先停用");
         }
         long used = planDocMapper.selectCount(new LambdaQueryWrapper<PlanDoc>()
-                .eq(PlanDoc::getTemplateId, id));
+                .eq(PlanDoc::getTemplateId, id))
+                + planEventMapper.selectCount(new LambdaQueryWrapper<PlanEvent>()
+                .eq(PlanEvent::getLinkedTemplateId, id))
+                + planDisposalMapper.selectCount(new LambdaQueryWrapper<PlanDisposal>()
+                .eq(PlanDisposal::getTemplateId, id));
         if (used > 0) {
-            throw new ServiceException("该模板已被预案引用，不能删除");
+            throw new ServiceException("该模板已被预案、事件或处置方案引用，不能删除");
         }
         logMapper.delete(new LambdaQueryWrapper<PlanTemplateLog>()
                 .eq(PlanTemplateLog::getTemplateId, id));
@@ -270,14 +304,14 @@ public class PlanTemplateService {
     }
 
     public List<PlanTemplateLog> logs(Long id) {
-        require(id);
+        requireReadable(id);
         return logMapper.selectList(new LambdaQueryWrapper<PlanTemplateLog>()
                 .eq(PlanTemplateLog::getTemplateId, id)
                 .orderByDesc(PlanTemplateLog::getLogId));
     }
 
     public List<PlanTemplateFeedback> feedbacks(Long id) {
-        require(id);
+        requireReadable(id);
         return feedbackMapper.selectList(new LambdaQueryWrapper<PlanTemplateFeedback>()
                 .eq(PlanTemplateFeedback::getTemplateId, id)
                 .orderByDesc(PlanTemplateFeedback::getFeedbackId));
@@ -395,6 +429,16 @@ public class PlanTemplateService {
                 .orderByDesc(PlanTemplate::getTemplateId)
                 .last("LIMIT 1"));
         return last.isEmpty() ? null : last.get(0).getTemplateId();
+    }
+
+    private PlanTemplate requireReadable(Long id) {
+        PlanTemplate template = require(id);
+        boolean readable = support.readableOrgIds().contains(template.getOrgId())
+                || support.isTemplateVisibleTo(template, support.currentOrgId());
+        if (!readable) {
+            throw new ServiceException("模板不存在或无权查看");
+        }
+        return template;
     }
 
     private PlanTemplate requireLocal(Long id) {

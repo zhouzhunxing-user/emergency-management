@@ -60,9 +60,9 @@ public class PlanDrillService {
             }
         }
         request.setDrillType(StringUtils.hasText(request.getDrillType()) ? request.getDrillType() : "DRILL");
-        request.setStatus(StringUtils.hasText(request.getStatus()) ? request.getStatus() : "PLANNED");
         if (request.getDrillId() == null) {
             request.setOrgId(support.currentOrgId());
+            request.setStatus("PLANNED");
             drillMapper.insert(request);
             return request.getDrillId();
         }
@@ -70,7 +70,11 @@ public class PlanDrillService {
         if (entity == null || !Objects.equals(support.currentOrgId(), entity.getOrgId())) {
             throw new ServiceException("只能维护本机构的演练计划");
         }
+        if (!"PLANNED".equals(entity.getStatus())) {
+            throw new ServiceException("仅待开展的演练计划可以编辑");
+        }
         request.setOrgId(entity.getOrgId());
+        request.setStatus(entity.getStatus());
         drillMapper.updateById(request);
         return entity.getDrillId();
     }
@@ -103,7 +107,10 @@ public class PlanDrillService {
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long id) {
         support.assertLocalWrite();
-        requireLocal(id);
+        PlanDrill drill = requireLocal(id);
+        if ("DONE".equals(drill.getStatus())) {
+            throw new ServiceException("已完成的演练/培训记录需保留归档，不能删除");
+        }
         drillMapper.deleteById(id);
     }
 

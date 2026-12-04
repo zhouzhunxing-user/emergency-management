@@ -3,6 +3,7 @@ package com.jtzn.emergency.event.service;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.bean.copier.CopyOptions;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.event.entity.EventOutcome;
 import com.jtzn.emergency.event.mapper.EventOutcomeMapper;
@@ -59,6 +60,9 @@ public class EventOutcomeService {
             throw new ServiceException("请选择事件");
         }
         PlanEvent event = eventQueryService.requireLocal(request.getEventId());
+        if ("CANCELED".equals(event.getStatus())) {
+            throw new ServiceException("已作废事件不能登记处置结果");
+        }
         validate(request, event);
         EventOutcome existing = findByEvent(event.getEventId());
         if (existing == null) {
@@ -69,24 +73,51 @@ public class EventOutcomeService {
             request.setConfirmedBy(null);
             request.setConfirmedAt(null);
             outcomeMapper.insert(request);
-            markOutcomeStatus(event, "NONE");
+            markOutcomeStatus(event, "DRAFT");
             eventQueryService.log(event, "OUTCOME_SAVE", "登记处置结果",
                     "到场 " + text(request.getArrivedAt()) + "，恢复通行 " + text(request.getRecoveredAt())
                             + "，结束 " + text(request.getClosedAt()));
             return request.getOutcomeId();
         }
+        boolean wasConfirmed = Integer.valueOf(1).equals(existing.getConfirmed());
         boolean closed = "CLOSED".equals(event.getStatus());
         boolean forecastChanged = changed(existing.getCauseJudged(), request.getCauseJudged())
                 || changed(existing.getTrendForecast(), request.getTrendForecast())
                 || changed(existing.getSecondaryForecast(), request.getSecondaryForecast());
-        if (closed && forecastChanged && !StringUtils.hasText(request.getRemark())) {
-            throw new ServiceException("事件已闭环，修改初判原因或预判趋势需填写修改说明");
+        boolean coreChanged = forecastChanged
+                || !Objects.equals(existing.getReportedAt(), request.getReportedAt())
+                || !Objects.equals(existing.getArrivedAt(), request.getArrivedAt())
+                || !Objects.equals(existing.getRecoveredAt(), request.getRecoveredAt())
+                || !Objects.equals(existing.getClosedAt(), request.getClosedAt())
+                || !Objects.equals(existing.getDeathCount(), request.getDeathCount())
+                || !Objects.equals(existing.getInjuryCount(), request.getInjuryCount())
+                || !Objects.equals(existing.getVehicleCount(), request.getVehicleCount())
+                || decimalChanged(existing.getDirectLoss(), request.getDirectLoss())
+                || decimalChanged(existing.getIndirectLoss(), request.getIndirectLoss())
+                || decimalChanged(existing.getTollLoss(), request.getTollLoss());
+        if ((wasConfirmed && coreChanged) || (closed && forecastChanged)) {
+            if (!StringUtils.hasText(request.getRemark())) {
+                throw new ServiceException("处置结果已确认或事件已闭环，修改时间、伤亡损失或预判指标须填写修改说明");
+            }
         }
         BeanUtil.copyProperties(request, existing,
                 CopyOptions.create().setIgnoreProperties(COPY_IGNORES));
         outcomeMapper.updateById(existing);
-        if (closed && forecastChanged) {
-            eventQueryService.log(event, "OUTCOME_EDIT", "修改处置结果预判", request.getRemark());
+        if (wasConfirmed && coreChanged) {
+            outcomeMapper.update(null, new LambdaUpdateWrapper<EventOutcome>()
+                    .eq(EventOutcome::getOutcomeId, existing.getOutcomeId())
+                    .set(EventOutcome::getConfirmed, 0)
+                    .set(EventOutcome::getConfirmedBy, null)
+                    .set(EventOutcome::getConfirmedAt, null));
+            markOutcomeStatus(event, "DRAFT");
+            eventQueryService.log(event, "OUTCOME_EDIT", "修订处置结果（需重新确认）", request.getRemark().strip());
+        } else {
+            if (!wasConfirmed && !"DRAFT".equals(event.getOutcomeStatus())) {
+                markOutcomeStatus(event, "DRAFT");
+            }
+            if (closed && forecastChanged) {
+                eventQueryService.log(event, "OUTCOME_EDIT", "修改处置结果预判", request.getRemark().strip());
+            }
         }
         return existing.getOutcomeId();
     }
@@ -164,25 +195,16 @@ public class EventOutcomeService {
                 throw new ServiceException("处置结束时间不能早于事件发生时间");
             }
         }
-        LocalDateTime base = firstNonNull(request.getReportedAt(), event.getReportedAt(), occurredAt);
-        if (base != null) {
-            if (request.getArrivedAt() != null && request.getArrivedAt().isBefore(base)) {
-                throw new ServiceException("救援力量到场时间不能早于上报时间");
-            }
-            if (request.getRecoveredAt() != null && request.getRecoveredAt().isBefore(base)) {
-                throw new ServiceException("恢复通行时间不能早于上报时间");
-            }
-        }
         if (request.getArrivedAt() != null && request.getRecoveredAt() != null
                 && request.getRecoveredAt().isBefore(request.getArrivedAt())) {
             throw new ServiceException("恢复通行时间不能早于到场时间");
         }
         LocalDateTime endFloor = request.getRecoveredAt() != null ? request.getRecoveredAt()
-                : request.getArrivedAt() != null ? request.getArrivedAt() : base;
+                : request.getArrivedAt() != null ? request.getArrivedAt() : occurredAt;
         if (endFloor != null && request.getClosedAt().isBefore(endFloor)) {
             throw new ServiceException(request.getRecoveredAt() != null
                     ? "处置结束时间不能早于恢复通行时间"
-                    : request.getArrivedAt() != null ? "处置结束时间不能早于到场时间" : "处置结束时间不能早于上报时间");
+                    : request.getArrivedAt() != null ? "处置结束时间不能早于到场时间" : "处置结束时间不能早于事件发生时间");
         }
         requireNonNegative(request.getDeathCount(), "死亡人数");
         requireNonNegative(request.getInjuryCount(), "受伤人数");
@@ -239,6 +261,16 @@ public class EventOutcomeService {
      */
     private boolean changed(String before, String after) {
         return after != null && !Objects.equals(before == null ? "" : before.trim(), after.trim());
+    }
+
+    private boolean decimalChanged(BigDecimal before, BigDecimal after) {
+        if (before == null && after == null) {
+            return false;
+        }
+        if (before == null || after == null) {
+            return true;
+        }
+        return before.compareTo(after) != 0;
     }
 
     /**

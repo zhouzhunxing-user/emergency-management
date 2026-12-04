@@ -67,11 +67,13 @@ public class EventQueryService {
      */
     public void bindRecord(Long eventId, Long recordId) {
         PlanEvent event = requireLocal(eventId);
-        event.setRecordId(recordId);
-        if (!StringUtils.hasText(event.getSourceType()) || "MANUAL".equals(event.getSourceType())) {
-            event.setSourceType("DUTY_RECORD");
+        if (event.getRecordId() == null) {
+            event.setRecordId(recordId);
+            if (!StringUtils.hasText(event.getSourceType()) || "MANUAL".equals(event.getSourceType())) {
+                event.setSourceType("DUTY_RECORD");
+            }
+            eventMapper.updateById(event);
         }
-        eventMapper.updateById(event);
     }
 
     /**

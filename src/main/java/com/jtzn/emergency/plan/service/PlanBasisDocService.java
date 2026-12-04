@@ -3,7 +3,9 @@ package com.jtzn.emergency.plan.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanBasisDoc;
+import com.jtzn.emergency.plan.entity.PlanDoc;
 import com.jtzn.emergency.plan.mapper.PlanBasisDocMapper;
+import com.jtzn.emergency.plan.mapper.PlanDocMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,6 +22,7 @@ import java.util.Objects;
 public class PlanBasisDocService {
 
     private final PlanBasisDocMapper docMapper;
+    private final PlanDocMapper planDocMapper;
     private final PlanSupport support;
 
     public List<PlanBasisDoc> list(String keyword, String status) {
@@ -69,6 +72,15 @@ public class PlanBasisDocService {
         PlanBasisDoc entity = docMapper.selectById(id);
         if (entity == null || !Objects.equals(support.currentOrgId(), entity.getOrgId())) {
             throw new ServiceException("只能删除本机构的参考文件");
+        }
+        String idText = String.valueOf(id);
+        boolean referenced = planDocMapper.selectList(new LambdaQueryWrapper<PlanDoc>()
+                        .isNotNull(PlanDoc::getBasisDocIds)
+                        .ne(PlanDoc::getBasisDocIds, ""))
+                .stream()
+                .anyMatch(plan -> support.split(plan.getBasisDocIds()).contains(idText));
+        if (referenced) {
+            throw new ServiceException("该参考文件已被应急预案引用为编制依据，不能删除");
         }
         docMapper.deleteById(id);
     }
