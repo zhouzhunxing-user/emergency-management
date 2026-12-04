@@ -296,6 +296,14 @@ public class ResourceMaterialController {
         return ApiResult.ok(materialService.createCheck(request));
     }
 
+    @PutMapping("/checks/{id}")
+    @PreAuthorize("hasAuthority('resource:check:create')")
+    public ApiResult<Void> submitCheck(@PathVariable Long id,
+                                       @RequestBody ResourceMaterialService.CheckCreateRequest request) {
+        materialService.submitDraftCheck(id, request);
+        return ApiResult.ok();
+    }
+
     @PostMapping("/checks/{id}/audit")
     @PreAuthorize("hasAuthority('resource:check:approve')")
     public ApiResult<Void> auditCheck(@PathVariable Long id, @RequestBody AuditRequest request) {

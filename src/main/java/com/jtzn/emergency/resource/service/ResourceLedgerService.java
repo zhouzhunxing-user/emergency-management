@@ -173,8 +173,13 @@ public class ResourceLedgerService {
         for (RescueStaff item : staff) {
             List<StaffCert> own = certs.getOrDefault(item.getStaffId(), List.of());
             String state = certStateOf(own, today, warnDays);
-            if (StringUtils.hasText(certState) && !certState.equals(state)) {
-                continue;
+            if (StringUtils.hasText(certState)) {
+                boolean matched = "WARN".equals(certState)
+                        ? ("EXPIRED".equals(state) || "EXPIRING".equals(state))
+                        : certState.equals(state);
+                if (!matched) {
+                    continue;
+                }
             }
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("staffId", item.getStaffId());
@@ -212,10 +217,19 @@ public class ResourceLedgerService {
     }
 
     public List<StaffCert> listCerts(Long staffId) {
-        requireStaff(staffId);
-        return certMapper.selectList(new LambdaQueryWrapper<StaffCert>()
+        requireReadableStaff(staffId);
+        List<StaffCert> rows = certMapper.selectList(new LambdaQueryWrapper<StaffCert>()
                 .eq(StaffCert::getStaffId, staffId)
                 .orderByAsc(StaffCert::getExpireDate));
+        LocalDate today = LocalDate.now();
+        int warnDays = settingService.settingOf(support.currentOrgId()).getCertWarnDays();
+        for (StaffCert cert : rows) {
+            cert.setState(certStateOf(List.of(cert), today, warnDays));
+            cert.setDaysLeft(cert.getExpireDate() == null ? null
+                    : java.time.temporal.ChronoUnit.DAYS.between(today, cert.getExpireDate()));
+            cert.setWarnDays(warnDays);
+        }
+        return rows;
     }
 
     public List<Map<String, Object>> listTasks(String status) {
@@ -896,13 +910,20 @@ public class ResourceLedgerService {
                 .in(RescueStaff::getOrgId, orgIds).eq(RescueStaff::getAuditStatus, "PENDING"));
         long pendingExpert = expertMapper.selectCount(new LambdaQueryWrapper<EmergencyExpert>()
                 .in(EmergencyExpert::getOrgId, orgIds).eq(EmergencyExpert::getAuditStatus, "PENDING"));
+        long pendingCompany = companyMapper.selectCount(new LambdaQueryWrapper<TransportCompany>()
+                .in(TransportCompany::getOrgId, orgIds).eq(TransportCompany::getAuditStatus, "PENDING"));
         long pendingVehicle = vehicleMapper.selectCount(new LambdaQueryWrapper<TransportVehicle>()
                 .in(TransportVehicle::getOrgId, orgIds).eq(TransportVehicle::getAuditStatus, "PENDING"));
+        long pendingDriver = driverMapper.selectCount(new LambdaQueryWrapper<TransportDriver>()
+                .in(TransportDriver::getOrgId, orgIds).eq(TransportDriver::getAuditStatus, "PENDING"));
         int warnDays = settingService.settingOf(support.currentOrgId()).getCertWarnDays();
         LocalDate limit = LocalDate.now().plusDays(warnDays);
-        long certExpiring = certMapper.selectCount(new LambdaQueryWrapper<StaffCert>()
-                .in(StaffCert::getOrgId, orgIds).isNotNull(StaffCert::getExpireDate)
-                .le(StaffCert::getExpireDate, limit));
+        // 与人员列表「已过期/即将到期」筛选口径对齐，按人员去重统计
+        long certExpiring = certMapper.selectList(new LambdaQueryWrapper<StaffCert>()
+                        .select(StaffCert::getStaffId)
+                        .in(StaffCert::getOrgId, orgIds).isNotNull(StaffCert::getExpireDate)
+                        .le(StaffCert::getExpireDate, limit)).stream()
+                .map(StaffCert::getStaffId).filter(Objects::nonNull).distinct().count();
 
         Map<String, Object> kpi = new LinkedHashMap<>();
         kpi.put("orgCount", orgCount);
@@ -916,12 +937,14 @@ public class ResourceLedgerService {
         todo.put("teamPending", pendingTeam);
         todo.put("staffPending", pendingStaff);
         todo.put("expertPending", pendingExpert);
+        todo.put("companyPending", pendingCompany);
         todo.put("vehiclePending", pendingVehicle);
+        todo.put("driverPending", pendingDriver);
         todo.put("certExpiring", certExpiring);
-        todo.put("certWarnDays", warnDays);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("kpi", kpi);
         result.put("todo", todo);
+        result.put("certWarnDays", warnDays);
         return result;
     }
 
@@ -1342,6 +1365,14 @@ public class ResourceLedgerService {
         RescueTeam entity = teamMapper.selectById(id);
         if (entity == null || !support.currentOrgId().equals(entity.getOrgId())) {
             throw new ServiceException("队伍不存在或无权操作");
+        }
+        return entity;
+    }
+
+    private RescueStaff requireReadableStaff(Long id) {
+        RescueStaff entity = staffMapper.selectById(id);
+        if (entity == null || !support.readableOrgIds().contains(entity.getOrgId())) {
+            throw new ServiceException("人员不存在或不在当前范围");
         }
         return entity;
     }

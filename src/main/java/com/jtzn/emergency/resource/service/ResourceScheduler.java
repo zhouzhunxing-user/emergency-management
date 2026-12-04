@@ -79,7 +79,8 @@ public class ResourceScheduler {
 
     private void notifyCheckTask(Long orgId, String warehouseName, String checkNo) {
         Set<Long> receivers = new LinkedHashSet<>(
-                noticeService.receiversByPermission(orgId, "resource:check:approve"));
+                noticeService.receiversByPermission(orgId, "resource:check:create"));
+        receivers.addAll(noticeService.receiversByPermission(orgId, "resource:check:approve"));
         receivers.remove(null);
         if (receivers.isEmpty()) {
             return;

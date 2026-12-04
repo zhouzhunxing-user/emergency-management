@@ -63,7 +63,7 @@ public class ResourceKnowledgeService {
     }
 
     public Map<String, Object> docDetail(Long docId) {
-        KnowledgeDoc doc = requireDoc(docId);
+        KnowledgeDoc doc = requireReadableDoc(docId);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("doc", doc);
         result.put("versions", versionMapper.selectList(new LambdaQueryWrapper<KnowledgeVersion>()
@@ -288,11 +288,16 @@ public class ResourceKnowledgeService {
 
     // ------------------------------------------------------------------ 内部
 
-    private KnowledgeDoc requireDoc(Long docId) {
+    private KnowledgeDoc requireReadableDoc(Long docId) {
         KnowledgeDoc doc = docMapper.selectById(docId);
         if (doc == null || !support.readableOrgIds().contains(doc.getOrgId())) {
             throw new ServiceException("文献不存在或不在当前范围");
         }
+        return doc;
+    }
+
+    private KnowledgeDoc requireDoc(Long docId) {
+        KnowledgeDoc doc = requireReadableDoc(docId);
         if (!support.currentOrgId().equals(doc.getOrgId())) {
             throw new ServiceException("上级只读：请切换为本级机构后操作");
         }

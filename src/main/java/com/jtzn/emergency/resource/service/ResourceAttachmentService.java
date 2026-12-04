@@ -64,7 +64,7 @@ public class ResourceAttachmentService {
     private String uploadDir;
 
     public List<Map<String, Object>> list(String bizType, Long bizId) {
-        assertBiz(bizType, bizId);
+        assertReadableBiz(bizType, bizId);
         return attachmentMapper.selectList(new LambdaQueryWrapper<ResourceAttachment>()
                         .eq(ResourceAttachment::getBizType, bizType)
                         .eq(ResourceAttachment::getBizId, bizId)
@@ -74,7 +74,8 @@ public class ResourceAttachmentService {
 
     @Transactional(rollbackFor = Exception.class)
     public Long upload(String bizType, Long bizId, MultipartFile file) {
-        assertBiz(bizType, bizId);
+        support.assertLocalWrite();
+        assertWritableBiz(bizType, bizId);
         if (file == null || file.isEmpty()) {
             throw new ServiceException("请选择要上传的文件");
         }
@@ -118,11 +119,12 @@ public class ResourceAttachmentService {
 
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long attachmentId) {
+        support.assertLocalWrite();
         ResourceAttachment attachment = attachmentMapper.selectById(attachmentId);
         if (attachment == null) {
             throw new ServiceException("附件不存在");
         }
-        assertBiz(attachment.getBizType(), attachment.getBizId());
+        assertWritableBiz(attachment.getBizType(), attachment.getBizId());
         boolean admin = support.hasPermission("resource:material:edit");
         if (!admin && !support.userId().equals(attachment.getUploadedBy())) {
             throw new ServiceException("只能删除本人上传的附件");
@@ -144,7 +146,7 @@ public class ResourceAttachmentService {
         if (attachment == null) {
             throw new ServiceException("附件不存在");
         }
-        assertBiz(attachment.getBizType(), attachment.getBizId());
+        assertReadableBiz(attachment.getBizType(), attachment.getBizId());
         Path root = root();
         Path file = root.resolve(attachment.getStoredName()).normalize();
         if (!file.startsWith(root) || !Files.exists(file)) {
@@ -165,14 +167,21 @@ public class ResourceAttachmentService {
         }
     }
 
-    private void assertBiz(String bizType, Long bizId) {
+    private void assertReadableBiz(String bizType, Long bizId) {
+        assertBizInOrgs(bizType, bizId, support.readableOrgIds(), "业务单据不存在或不在当前范围");
+    }
+
+    private void assertWritableBiz(String bizType, Long bizId) {
+        assertBizInOrgs(bizType, bizId, Set.of(support.currentOrgId()), "仅本级单据允许上传或删除附件");
+    }
+
+    private void assertBizInOrgs(String bizType, Long bizId, Set<Long> orgIds, String errorMsg) {
         if (!TYPES.contains(bizType)) {
             throw new ServiceException("附件业务类型不支持");
         }
         if (bizId == null) {
             throw new ServiceException("附件业务ID不能为空");
         }
-        Set<Long> orgIds = support.readableOrgIds();
         boolean exists = switch (bizType) {
             case "MATERIAL" -> {
                 ResourceMaterial material = materialMapper.selectById(bizId);
@@ -193,7 +202,7 @@ public class ResourceAttachmentService {
             }
         };
         if (!exists) {
-            throw new ServiceException("业务单据不存在或不在当前范围");
+            throw new ServiceException(errorMsg);
         }
     }
 

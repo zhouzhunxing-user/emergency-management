@@ -50,6 +50,7 @@ public class ResourceOverviewController {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("kpi", kpi);
         result.put("todo", todo);
+        result.put("certWarnDays", ledger.get("certWarnDays"));
         result.put("categories", material.get("categories"));
         result.put("warehouses", material.get("warehouses"));
         return ApiResult.ok(result);

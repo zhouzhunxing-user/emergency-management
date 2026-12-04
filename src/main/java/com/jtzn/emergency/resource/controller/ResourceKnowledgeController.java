@@ -77,7 +77,7 @@ public class ResourceKnowledgeController {
     }
 
     @PostMapping("/docs/{id}/submit")
-    @PreAuthorize("hasAuthority('resource:knowledge:create')")
+    @PreAuthorize("hasAnyAuthority('resource:knowledge:create', 'resource:knowledge:edit')")
     public ApiResult<Void> submitDoc(@PathVariable Long id) {
         knowledgeService.submitDoc(id);
         return ApiResult.ok();
