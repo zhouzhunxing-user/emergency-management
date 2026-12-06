@@ -255,24 +255,34 @@ public class PlanAttachmentService {
     }
 
     /**
-     * 按业务类型校验附件写权限：参考文件要 plan:ref:edit，事件/方案要事件侧任一写权限。
+     * 按业务类型判断附件写权限：参考文件要 plan:ref:edit，事件/方案要事件侧任一写权限。
      *
      * @param bizType 业务类型
+     * @return 是否具备该类型附件写权限
      */
-    private void assertBizWritePermission(String bizType) {
-        boolean allowed = switch (bizType) {
+    private boolean hasBizWritePermission(String bizType) {
+        return switch (bizType) {
             case "BASIS_DOC" -> support.hasPermission("plan:ref:edit");
             default -> support.hasPermission("plan:event:generate")
                     || support.hasPermission("plan:event:push")
                     || support.hasPermission("plan:event:close");
         };
-        if (!allowed) {
+    }
+
+    /**
+     * 按业务类型校验附件写权限：参考文件要 plan:ref:edit，事件/方案要事件侧任一写权限。
+     *
+     * @param bizType 业务类型
+     */
+    private void assertBizWritePermission(String bizType) {
+        if (!hasBizWritePermission(bizType)) {
             throw new AccessDeniedException("没有维护该类型附件的权限");
         }
     }
 
     /**
-     * 当前用户是否可删除该附件：本级视图、附件归属本机构，且本人上传或具备该类型写权限。
+     * 当前用户是否可删除该附件：本级视图、附件归属本机构，且具备该 bizType 写权限。
+     * 与 {@link #delete(Long)} 的鉴权口径完全一致，本人上传也不例外，避免前端显示按钮但点击 403。
      *
      * @param attachment 附件
      * @return 是否可删除
@@ -281,15 +291,7 @@ public class PlanAttachmentService {
         if (support.includeChildren() || !support.currentOrgId().equals(attachment.getOrgId())) {
             return false;
         }
-        if (support.userId().equals(attachment.getUploadedBy())) {
-            return true;
-        }
-        return switch (attachment.getBizType()) {
-            case "BASIS_DOC" -> support.hasPermission("plan:ref:edit");
-            default -> support.hasPermission("plan:event:generate")
-                    || support.hasPermission("plan:event:push")
-                    || support.hasPermission("plan:event:close");
-        };
+        return hasBizWritePermission(attachment.getBizType());
     }
 
     private Map<String, Object> toVO(PlanAttachment attachment) {
