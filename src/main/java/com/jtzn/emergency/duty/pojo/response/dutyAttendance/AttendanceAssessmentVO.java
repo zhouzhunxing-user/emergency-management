@@ -43,6 +43,9 @@ public class AttendanceAssessmentVO {
     /** 出勤率百分比 */
     private BigDecimal attendanceRate;
 
-    /** 是否达标（出勤率不低于 95%） */
+    /** 是否达标（出勤率不低于机构配置的达标线） */
     private boolean pass;
+
+    /** 机构配置的出勤率达标线（百分比），前端据此展示达标线文案 */
+    private BigDecimal passRate;
 }

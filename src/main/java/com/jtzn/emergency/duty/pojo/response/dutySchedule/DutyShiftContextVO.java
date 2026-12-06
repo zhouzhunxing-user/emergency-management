@@ -57,6 +57,12 @@ public class DutyShiftContextVO {
     /** 下一班次值班长姓名 */
     private String nextLeaderName;
 
+    /** 下一班次值守班组ID，用于按接班班组取候选人 */
+    private Long nextGroupId;
+
+    /** 下一班次所属排班ID，用于按发布快照取接班班组人员 */
+    private Long nextScheduleId;
+
     /** 下一班次未解析到值班长的原因 */
     private String nextHint;
     /** 本机构交接是否需要主管审核，默认 false */

@@ -15,6 +15,8 @@ public class DutyVoiceStatsVO {
     private long waitingCount;
     /** 已登记记录数。 */
     private long registeredCount;
+    /** 已忽略记录数，保证 待登记 + 已登记 + 已忽略 = 总记录数。 */
+    private long ignoredCount;
     /** 手工补录记录数。 */
     private long manualCount;
     /** 初始化来电记录数。 */

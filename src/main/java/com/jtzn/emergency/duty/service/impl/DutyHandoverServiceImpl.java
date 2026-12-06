@@ -12,7 +12,6 @@ import com.jtzn.emergency.duty.entity.DutyShift;
 import com.jtzn.emergency.duty.mapper.DutyHandoverAttachmentMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverItemMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverMapper;
-import com.jtzn.emergency.duty.mapper.DutyGroupMemberMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.duty.mapper.DutyShiftMapper;
@@ -22,7 +21,6 @@ import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverDraftRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverItemAddRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverQueryRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyHandoverSubmitRequest;
-import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordAssignRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverAttachmentVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverItemVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverStatsVO;
@@ -79,6 +77,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Map;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -106,7 +105,6 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     private final DutyHandoverMapper handoverMapper;
     private final DutyHandoverItemMapper itemMapper;
     private final DutyHandoverAttachmentMapper attachmentMapper;
-    private final DutyGroupMemberMapper groupMemberMapper;
     private final DutyRecordMapper recordMapper;
     private final DutyPatrolTaskMapper patrolTaskMapper;
     private final DutyShiftMapper shiftMapper;
@@ -304,8 +302,76 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     }
 
     @Override
-    public List<UserOption> assigneeOptions() {
-        return groupMemberMapper.selectLeaderGroupMembers(requireCurrentOrgId(), requireUserId());
+    public List<UserOption> assigneeOptions(Long handoverId) {
+        Long orgId = requireCurrentOrgId();
+        DutyHandover handover = handoverId == null ? null : getCurrentOrg(handoverId);
+        Set<Long> candidateIds = assigneeCandidateIds(orgId, handover);
+        if (candidateIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<SysUser> users = userMapper.selectBatchIds(candidateIds).stream()
+                .filter(user -> Objects.equals(user.getOrgId(), orgId) && Integer.valueOf(1).equals(user.getStatus()))
+                .sorted(Comparator.comparing(SysUser::getUserId))
+                .toList();
+        List<UserOption> result = new ArrayList<>();
+        for (SysUser user : users) {
+            UserOption option = new UserOption();
+            option.setUserId(user.getUserId());
+            option.setNickName(user.getNickName());
+            option.setOrgId(user.getOrgId());
+            option.setDeptId(user.getDeptId());
+            result.add(option);
+        }
+        return result;
+    }
+
+    /**
+     * D-19：接班指派候选人 = 接班班组全部成员（优先发布快照，缺失回退当前班组成员）。
+     * 解析不到接班班组时回退机构内有记录处理权或交接确认权的启用用户，仍为空则回退全部启用用户，
+     * 避免代班场景下「只能指派给本班组组员」把流程卡死。
+     *
+     * @param orgId    机构ID
+     * @param handover 交接单，可为空
+     * @return 候选人用户ID
+     */
+    private Set<Long> assigneeCandidateIds(Long orgId, DutyHandover handover) {
+        Set<Long> ids = new LinkedHashSet<>();
+        if (handover != null && handover.getHandoverDate() != null && handover.getShiftId() != null) {
+            DutyShiftContextVO context = scheduleService.shiftContext(handover.getHandoverDate(), handover.getShiftId());
+            if (context.isReady() && context.getNextGroupId() != null) {
+                ids.addAll(nextGroupMemberIds(context.getNextGroupId(), context.getNextScheduleId()));
+            }
+        }
+        if (!ids.isEmpty()) {
+            return ids;
+        }
+        ids.addAll(dutyNoticeService.receiversByPermission(orgId, "emg:duty:record:process"));
+        ids.addAll(dutyNoticeService.receiversByPermission(orgId, SIGN_PERMISSION));
+        if (!ids.isEmpty()) {
+            return ids;
+        }
+        return userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                        .eq(SysUser::getOrgId, orgId)
+                        .eq(SysUser::getStatus, 1))
+                .stream().map(SysUser::getUserId).collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    /**
+     * 接班班组人员：优先发布快照中的历史名单，无快照时回退当前班组成员与组长。
+     *
+     * @param groupId    接班班组ID
+     * @param scheduleId 接班班组所在排班ID，可为空
+     * @return 用户ID
+     */
+    private List<Long> nextGroupMemberIds(Long groupId, Long scheduleId) {
+        if (scheduleId != null) {
+            List<Long> snapshot = handoverMapper.selectSnapshotMemberIds(scheduleId, groupId);
+            if (snapshot != null && !snapshot.isEmpty()) {
+                return snapshot;
+            }
+        }
+        List<Long> members = handoverMapper.selectGroupMemberIds(groupId);
+        return members == null ? List.of() : members;
     }
 
     /**
@@ -720,9 +786,9 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
                 || !Integer.valueOf(1).equals(assignee.getStatus())) {
             throw new ServiceException("指派对象必须是当前单位的有效用户");
         }
-        if (groupMemberMapper.countLeaderGroupMember(
-                handover.getOrgId(), requireUserId(), assignee.getUserId()) == 0) {
-            throw new ServiceException("只能指派给本班组的组员");
+        // D-19：不再限定「本班组组员」，代班场景下接班班组成员即为合法候选人
+        if (!assigneeCandidateIds(handover.getOrgId(), handover).contains(assignee.getUserId())) {
+            throw new ServiceException("只能指派给接班班组成员或具备记录处理权的值班人员");
         }
         if (item.getRecordId() != null) {
             DutyRecord record = recordMapper.selectById(item.getRecordId());
@@ -732,11 +798,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             if (!"PENDING".equals(record.getRecordStatus()) && !"PROCESSING".equals(record.getRecordStatus())) {
                 throw new ServiceException("仅待处理或处理中的关联事项可以指派");
             }
-            DutyRecordAssignRequest assignRequest = new DutyRecordAssignRequest();
-            assignRequest.setRecordId(record.getRecordId());
-            assignRequest.setAssigneeId(assignee.getUserId());
-            assignRequest.setRemark("交接班接班指派");
-            recordService.assign(assignRequest);
+            // 交接指派已由 emg:duty:handover:assign 校验，内部指派不再二次校验转派权限
+            recordService.assignInternal(record.getRecordId(), assignee.getUserId(), "交接班接班指派");
         } else if (item.getSourceRefId() != null && "PATROL".equals(item.getSource())) {
             DutyPatrolTask task = patrolTaskMapper.selectById(item.getSourceRefId());
             if (task == null || !Objects.equals(task.getOrgId(), handover.getOrgId())) {
@@ -878,6 +941,36 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             return null;
         }
         return context.getNextLeaderId();
+    }
+
+    /**
+     * 把「本单应当接班的值班长」填进 VO：按交接单自身的日期与班次解析，
+     * 避免前端用当前时刻推算导致过零点、补交场景下前后端推荐对象打架。
+     *
+     * @param vo       交接单响应
+     * @param handover 交接单实体
+     */
+    private void fillExpectedIncoming(DutyHandoverVO vo, DutyHandover handover) {
+        if (handover.getHandoverDate() == null || handover.getShiftId() == null) {
+            return;
+        }
+        DutyShiftContextVO context;
+        try {
+            context = scheduleService.shiftContext(handover.getHandoverDate(), handover.getShiftId());
+        } catch (RuntimeException ex) {
+            return;
+        }
+        if (context == null) {
+            return;
+        }
+        // 审核开关跟随本单所属班次，避免前端用“当前时段”的开关渲染历史单
+        vo.setReviewRequired(context.isReviewRequired());
+        if (!context.isReady() || context.getNextLeaderId() == null
+                || Objects.equals(context.getNextLeaderId(), handover.getOutgoingLeaderId())) {
+            return;
+        }
+        vo.setExpectedIncomingLeaderId(context.getNextLeaderId());
+        vo.setExpectedIncomingLeaderName(context.getNextLeaderName());
     }
 
     private SysUser eligibleUser(Long userId, Long orgId) {
@@ -1102,6 +1195,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         long total = list.size();
         long confirmed = 0;
         long pendingReview = 0;
+        long pendingConfirm = 0;
         long returned = 0;
         long overdue = 0;
         long confirmMinutes = 0;
@@ -1115,6 +1209,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
                 confirmed++;
             } else if (STATUS_REVIEW.equals(handover.getHandoverStatus())) {
                 pendingReview++;
+            } else if (STATUS_PENDING.equals(handover.getHandoverStatus())) {
+                pendingConfirm++;
             } else if (STATUS_RETURNED.equals(handover.getHandoverStatus())) {
                 returned++;
             }
@@ -1141,6 +1237,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         vo.setTotal(total);
         vo.setConfirmed(confirmed);
         vo.setPendingReview(pendingReview);
+        vo.setPendingConfirm(pendingConfirm);
         vo.setReturned(returned);
         vo.setOverdue(overdue);
         vo.setAvgConfirmHours(confirmCount == 0 ? java.math.BigDecimal.ZERO
@@ -1283,6 +1380,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         vo.setSubmittedAt(handover.getSubmittedAt());
         vo.setConfirmedAt(handover.getConfirmedAt());
         vo.setCreateTime(handover.getCreateTime());
+        // D-19：本单应当接班的值班长随 VO 下发，过零点/补交时前端不必再自行推算
+        fillExpectedIncoming(vo, handover);
         if (detail) {
             vo.setEvents(handoverMapper.selectEvents(handover.getHandoverId()));
             List<DutyHandoverItem> items = loadItems(handover.getHandoverId());

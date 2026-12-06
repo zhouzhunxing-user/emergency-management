@@ -90,6 +90,7 @@ public class PlanEventService {
     private final PlanSupport support;
     private final EventOutcomeMapper outcomeMapper;
     private final DutyRecordMapper dutyRecordMapper;
+    private final com.jtzn.emergency.duty.mapper.DutyRecordLogMapper dutyRecordLogMapper;
     private final ApplicationEventPublisher eventPublisher;
     private final DispatchPushPort dispatchPushPort;
     private final IntegrationStatusService integrationStatusService;
@@ -865,6 +866,7 @@ public class PlanEventService {
         eventMapper.updateById(event);
         resourceLedgerService.releaseStaffForEvent(eventId, "CANCELLED");
         addLog(event, "CANCEL", "误报作废", reason.strip(), support.userName());
+        syncDutyRecords(event, false);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -914,7 +916,41 @@ public class PlanEventService {
         }
         resourceLedgerService.releaseStaffForEvent(eventId, "COMPLETED");
         addLog(event, "CLOSE", "事件闭环", "处置完成，事件闭环（结束时间：" + closedAt + "）", support.userName());
+        syncDutyRecords(event, true);
         publishClosed(event);
+    }
+
+    /**
+     * 事件闭环/作废后自动回写关联的值班信息记录，避免记录长期挂在「处理中」无法进入交接与归档。
+     *
+     * @param event  事件
+     * @param closed true=闭环，false=作废
+     */
+    private void syncDutyRecords(PlanEvent event, boolean closed) {
+        List<DutyRecord> records = dutyRecordMapper.selectList(new LambdaQueryWrapper<DutyRecord>()
+                .eq(DutyRecord::getEventId, event.getEventId())
+                .notIn(DutyRecord::getRecordStatus, List.of("COMPLETED", "ARCHIVED")));
+        if (records.isEmpty()) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        String remark = "关联应急事件已" + (closed ? "闭环" : "作废") + "，自动同步办结";
+        for (DutyRecord record : records) {
+            dutyRecordMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<DutyRecord>()
+                    .eq(DutyRecord::getRecordId, record.getRecordId())
+                    .set(DutyRecord::getRecordStatus, "COMPLETED")
+                    .set(DutyRecord::getCompletedAt, now)
+                    .set(DutyRecord::getUpdateTime, now));
+            com.jtzn.emergency.duty.entity.DutyRecordLog log =
+                    new com.jtzn.emergency.duty.entity.DutyRecordLog();
+            log.setRecordId(record.getRecordId());
+            log.setAction(closed ? "事件闭环同步办结" : "事件作废同步办结");
+            log.setOperatorId(support.userId());
+            log.setOperatorName(support.userName());
+            log.setRemark(remark);
+            log.setCreateTime(now);
+            dutyRecordLogMapper.insert(log);
+        }
     }
 
     public List<PlanEventLog> timeline(Long eventId) {

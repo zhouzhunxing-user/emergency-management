@@ -116,7 +116,17 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         String logAction = action;
         switch (action) {
             case "APPROVE" -> { permission = APPROVE; requireState("PENDING_APPROVAL".equals(status)); requireNotRequester(task); next = "ASSIGNED"; task.setApprovalOpinion(required(request.remark(), "审批意见")); }
-            case "RETURN" -> { permission = APPROVE; requireState("PENDING_APPROVAL".equals(status)); requireNotRequester(task); next = "RETURNED"; task.setApprovalOpinion(required(request.remark(), "退回原因")); }
+            case "RETURN" -> {
+                if ("RESOLVED".equals(status)) {
+                    // 已办结但客户不满意时退回重办：回到办理中，必须写明退回原因
+                    permission = DISPATCH;
+                    task.setApprovalOpinion(required(request.remark(), "退回重办原因"));
+                    next = "IN_PROGRESS";
+                } else {
+                    permission = APPROVE; requireState("PENDING_APPROVAL".equals(status)); requireNotRequester(task);
+                    next = "RETURNED"; task.setApprovalOpinion(required(request.remark(), "退回原因"));
+                }
+            }
             case "RESUBMIT" -> {
                 permission = DISPATCH; requireState("RETURNED".equals(status)); requireRequester(task);
                 next = "PENDING_APPROVAL"; task.setApprovalOpinion("");
@@ -132,7 +142,16 @@ public class DutyTransferServiceImpl implements DutyTransferService {
                     task.setAssigneeId(person.userId()); task.setAssigneeName(person.nickName());
                 }
             }
-            case "CANCEL" -> { permission = DISPATCH; requireState(Set.of("PENDING_APPROVAL","RETURNED").contains(status)); requireRequester(task); next = "CANCELLED"; }
+            case "CANCEL" -> {
+                // 发起人可取消自己尚未闭环的任务；有审批权限的人员也可代为取消
+                requireState(Set.of("PENDING_APPROVAL", "RETURNED", "ASSIGNED", "IN_PROGRESS").contains(status));
+                boolean requester = task.getCreateBy() != null && task.getCreateBy().equals(userId());
+                if (!requester && !hasAuthority(APPROVE)) {
+                    throw new AccessDeniedException("仅任务发起人或拥有审批权限的人员可取消");
+                }
+                permission = null;
+                next = "CANCELLED";
+            }
             case "START" -> { requireAssignee(task); requireState("ASSIGNED".equals(status)); next = "IN_PROGRESS"; }
             case "PROGRESS" -> { requireAssignee(task); requireState("IN_PROGRESS".equals(status)); required(request.remark(), "进展说明"); }
             case "REASSIGN" -> {
@@ -145,7 +164,7 @@ public class DutyTransferServiceImpl implements DutyTransferService {
             case "CLOSE" -> { permission = DISPATCH; requireState("RESOLVED".equals(status)); if (request.satisfaction() == null || request.satisfaction() < 1 || request.satisfaction() > 5) throw new ServiceException("满意度请选择1至5分"); task.setCustomerFeedback(required(request.customerFeedback(), "客户反馈")); task.setSatisfaction(request.satisfaction()); next = "CLOSED"; }
             default -> throw new ServiceException("不支持的转办操作");
         }
-        requirePermission(permission);
+        if (permission != null) requirePermission(permission);
         task.setStatus(next); task.setVersion(task.getVersion() + 1);
         boolean updated = taskMapper.update(task, new LambdaUpdateWrapper<DutyTransferTask>()
                 .eq(DutyTransferTask::getTaskId, taskId).eq(DutyTransferTask::getOrgId, currentOrg())
@@ -168,6 +187,7 @@ public class DutyTransferServiceImpl implements DutyTransferService {
     private Set<Long> readableOrgs() { Long org=currentOrg(); if (!SecurityUtils.getCurrentIncludeChildren().orElse(false)) return Set.of(org); Set<Long> ids=orgScopeService.getOrgAndDescendantIds(org); return ids.isEmpty()?Set.of(org):ids; }
     private void requireLocal() { if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) throw new AccessDeniedException("含下级监管视图只读"); }
     private void requirePermission(String permission) { var auth=SecurityContextHolder.getContext().getAuthentication(); if (auth==null || auth.getAuthorities().stream().noneMatch(a->permission.equals(a.getAuthority()))) throw new AccessDeniedException("当前角色没有该项操作权限"); }
+    private boolean hasAuthority(String permission) { var auth=SecurityContextHolder.getContext().getAuthentication(); return auth!=null && auth.getAuthorities().stream().anyMatch(a->permission.equals(a.getAuthority())); }
     private Long currentOrg() { return SecurityUtils.getCurrentOrgId().orElseThrow(()->new AccessDeniedException("当前机构信息缺失")); }
     private Long userId() { return SecurityUtils.getCurrentUserId().orElseThrow(()->new AccessDeniedException("登录已失效")); }
     private static String required(String value,String label) { if (!StringUtils.hasText(value)) throw new ServiceException("请填写"+label); return value.strip(); }

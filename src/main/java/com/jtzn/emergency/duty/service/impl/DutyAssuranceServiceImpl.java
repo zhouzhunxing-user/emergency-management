@@ -282,8 +282,13 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         if (!Objects.equals(task.getOrgId(), currentOrg())) {
             throw new AccessDeniedException("只能给本机构保障任务上传附件");
         }
-        if (!(hasPermission(CREATE) || hasPermission(ASSIGN) || hasPermission(WORK))
-                || (hasPermission(WORK) && !hasPermission(CREATE) && !Objects.equals(task.getOwnerId(), userId()))) {
+        if (Set.of("COMPLETED", "CANCELLED").contains(task.getStatus())) {
+            throw new ServiceException("任务已办结或已取消，不能再上传附件");
+        }
+        // 与前端按钮展示一致：有新建/分派权限，或为该任务承办人（有办理权限）
+        boolean manager = hasPermission(CREATE) || hasPermission(ASSIGN);
+        boolean owner = hasPermission(WORK) && Objects.equals(task.getOwnerId(), userId());
+        if (!manager && !owner) {
             throw new AccessDeniedException("当前角色不能上传该任务附件");
         }
         if (file == null || file.isEmpty()) {

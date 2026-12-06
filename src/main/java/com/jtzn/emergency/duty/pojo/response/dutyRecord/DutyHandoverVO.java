@@ -31,6 +31,15 @@ public class DutyHandoverVO {
 
     private String incomingLeaderName;
 
+    /** 按排班本单应当接班的值班长ID（用于前后端一致的接班人推荐与校验）。 */
+    private Long expectedIncomingLeaderId;
+
+    /** 按排班本单应当接班的值班长姓名。 */
+    private String expectedIncomingLeaderName;
+
+    /** 本单所属班次是否开启主管审核（决定提交后进入 REVIEW 还是直接 PENDING）。 */
+    private Boolean reviewRequired;
+
     /** 代班说明 */
     private String handoverNote;
 

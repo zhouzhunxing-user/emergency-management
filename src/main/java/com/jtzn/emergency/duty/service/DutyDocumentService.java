@@ -114,7 +114,14 @@ public class DutyDocumentService {
     public List<Map<String,Object>> candidates() {
         AuthPrincipal p = principal();
         if (p.includeChildren()) return List.of();
-        return jdbc.queryForList("SELECT user_id userId,nick_name nickName FROM sys_user WHERE org_id=:orgId AND status=1 AND deleted=0 ORDER BY nick_name", new MapSqlParameterSource("orgId", p.orgId()));
+        // 只列出真正拥有收发文查看权（菜单权限 emg:duty:document:list）的启用人员，避免选到无权限的人后签收 403
+        return jdbc.queryForList("SELECT DISTINCT u.user_id userId,u.nick_name nickName FROM sys_user u"
+                + " JOIN sys_user_role ur ON ur.user_id=u.user_id"
+                + " JOIN sys_role r ON r.role_id=ur.role_id AND r.deleted=0 AND r.status=1"
+                + " JOIN sys_role_menu rm ON rm.role_id=r.role_id"
+                + " JOIN sys_menu m ON m.menu_id=rm.menu_id AND m.deleted=0 AND m.perms='emg:duty:document:list'"
+                + " WHERE u.org_id=:orgId AND u.status=1 AND u.deleted=0 ORDER BY u.nick_name",
+                new MapSqlParameterSource("orgId", p.orgId()));
     }
 
     /**
@@ -157,7 +164,11 @@ public class DutyDocumentService {
                 .addValue("type", req.documentType()).addValue("category", req.category().strip()).addValue("title", req.title().strip())
                 .addValue("content", req.content().strip()).addValue("level", req.confidentiality()).addValue("retention", req.retentionUntil())
                 .addValue("uid", p.userId());
-        jdbc.update("INSERT INTO emg_duty_document(org_id,document_no,document_type,category,title,content,confidentiality,retention_until,status,version,create_by,update_by) VALUES(:orgId,:no,:type,:category,:title,:content,:level,:retention,'DRAFT',0,:uid,:uid)", params);
+        try {
+            jdbc.update("INSERT INTO emg_duty_document(org_id,document_no,document_type,category,title,content,confidentiality,retention_until,status,version,create_by,update_by) VALUES(:orgId,:no,:type,:category,:title,:content,:level,:retention,'DRAFT',0,:uid,:uid)", params);
+        } catch (org.springframework.dao.DuplicateKeyException ex) {
+            throw new ServiceException("当前机构已存在相同文号，请检查");
+        }
         Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", params, Long.class);
         log(p, id, "CREATE", null, "DRAFT", "登记收发文");
         snapshot(id, p);
@@ -177,10 +188,15 @@ public class DutyDocumentService {
                 .addValue("content", req.content().strip()).addValue("level", req.confidentiality())
                 .addValue("retention", req.retentionUntil()).addValue("uid", p.userId())
                 .addValue("version", version).addValue("from", from);
-        int n = jdbc.update("UPDATE emg_duty_document SET document_no=:no,document_type=:type,category=:category,"
-                + "title=:title,content=:content,confidentiality=:level,retention_until=:retention,"
-                + "version=version+1,update_by=:uid,update_time=NOW() "
-                + "WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0", a);
+        int n;
+        try {
+            n = jdbc.update("UPDATE emg_duty_document SET document_no=:no,document_type=:type,category=:category,"
+                    + "title=:title,content=:content,confidentiality=:level,retention_until=:retention,"
+                    + "version=version+1,update_by=:uid,update_time=NOW() "
+                    + "WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0", a);
+        } catch (org.springframework.dao.DuplicateKeyException ex) {
+            throw new ServiceException("当前机构已存在相同文号，请检查");
+        }
         if (n != 1) throw new ServiceException("文件状态已变化，请刷新后重试");
         log(p, id, "UPDATE", from, from, "编辑收发文");
         snapshot(id, p);
@@ -196,11 +212,13 @@ public class DutyDocumentService {
         requireState("DRAFT".equals(from) || "RETURNED".equals(from));
         var a = new MapSqlParameterSource().addValue("id", id).addValue("org", p.orgId())
                 .addValue("uid", p.userId()).addValue("version", version).addValue("from", from);
-        int n = jdbc.update("UPDATE emg_duty_document SET status='CANCELLED',version=version+1,"
+        // 撤销时把文号改为「原文号#C{id}」释放原号，避免同机构再登记同号时撞唯一键
+        int n = jdbc.update("UPDATE emg_duty_document SET status='CANCELLED',"
+                + "document_no=CONCAT(LEFT(document_no,60),'#C',document_id),version=version+1,"
                 + "update_by=:uid,update_time=NOW() "
                 + "WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0", a);
         if (n != 1) throw new ServiceException("文件状态已变化，请刷新后重试");
-        log(p, id, "CANCEL", from, "CANCELLED", "删除/撤销收发文");
+        log(p, id, "CANCEL", from, "CANCELLED", "删除/撤销收发文，原红头文号：" + doc.get("documentNo"));
         return detail(id);
     }
 

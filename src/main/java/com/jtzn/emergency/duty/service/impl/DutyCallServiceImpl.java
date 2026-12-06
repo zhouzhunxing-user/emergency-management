@@ -224,11 +224,12 @@ public class DutyCallServiceImpl implements DutyCallService {
     }
 
     private String titleOf(DutyCall call, String summary) {
-        String caller = StringUtils.hasText(call.getCallerName()) ? call.getCallerName() : "来电";
         if ("CUSTOMER".equals(call.getChannel())) {
             return "客服转办：" + abbreviate(summary, 40);
         }
-        return caller + "来电";
+        // 无来电人姓名时直接叫「值班来电」，避免拼成「来电来电」
+        String caller = StringUtils.hasText(call.getCallerName()) ? call.getCallerName() : null;
+        return caller == null ? "值班来电" : caller + "来电";
     }
 
     private String sourceSummaryOf(DutyCall call) {

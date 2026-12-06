@@ -21,6 +21,9 @@ public class DutyHandoverStatsVO {
     /** 待审核 */
     private long pendingReview;
 
+    /** 待接班确认（交班已提交、接班人尚未签字） */
+    private long pendingConfirm;
+
     /** 待补正或已退回 */
     private long returned;
 

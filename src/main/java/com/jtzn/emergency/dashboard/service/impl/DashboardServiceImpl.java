@@ -90,6 +90,8 @@ public class DashboardServiceImpl implements DashboardService {
     private static final String STATUS_PENDING = "PENDING";
     private static final String STATUS_RETURNED = "RETURNED";
     private static final int ITEM_LIMIT = 6;
+    /** 通知中心上限，站内信最多占 3 条，其余留给实时预警 */
+    private static final int NOTICE_LIMIT = 8;
     private static final DateTimeFormatter ITEM_TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm");
 
     private static final Map<String, String> TYPE_LABELS = Map.ofEntries(
@@ -199,7 +201,7 @@ public class DashboardServiceImpl implements DashboardService {
         vo.setWeekday(now.getDayOfWeek().getDisplayName(TextStyle.FULL, Locale.CHINA));
         vo.setRoleLabel(roleLabel(authorities));
         vo.setMonthPlan(monthPlan(schedule));
-        fillShift(vo, schedule, now);
+        fillShift(vo, orgId, schedule, now);
         fillMetrics(vo, orgIds, userId, operatorOnly, todayStart, tomorrowStart);
         fillItems(vo, orgIds, userId, operatorOnly);
         if (!includeChildren) {
@@ -230,8 +232,14 @@ public class DashboardServiceImpl implements DashboardService {
      * @param schedule 当月排班
      * @param now      当前时间
      */
-    private void fillShift(WorkbenchVO vo, DutySchedule schedule, LocalDateTime now) {
+    private void fillShift(WorkbenchVO vo, Long orgId, DutySchedule schedule, LocalDateTime now) {
         if (schedule == null) {
+            // 当月未生成排班时，凌晨时段仍可能处于上月已发布的跨天夜班内
+            WorkbenchVO.ShiftVO overnight = previousMonthOvernight(orgId, now);
+            if (overnight != null) {
+                vo.setShift(overnight);
+                return;
+            }
             vo.setShiftHint("本月排班尚未生成，生成并发布后显示当班信息");
             return;
         }
@@ -244,6 +252,28 @@ public class DashboardServiceImpl implements DashboardService {
         if (shift == null) {
             vo.setShiftHint("当前时刻不在已发布班次内");
         }
+    }
+
+    /**
+     * 跨月 1 日凌晨：回看上月已发布排班的跨天夜班。
+     *
+     * @param orgId 机构ID
+     * @param now   当前时间
+     * @return 班次信息，未命中返回 null
+     */
+    private WorkbenchVO.ShiftVO previousMonthOvernight(Long orgId, LocalDateTime now) {
+        if (orgId == null) {
+            return null;
+        }
+        DutySchedule previous = scheduleMapper.selectOne(new LambdaQueryWrapper<DutySchedule>()
+                .eq(DutySchedule::getOrgId, orgId)
+                .eq(DutySchedule::getScheduleMonth, YearMonth.from(now).minusMonths(1).toString())
+                .eq(DutySchedule::getStatus, STATUS_PUBLISHED)
+                .last("LIMIT 1"));
+        if (previous == null) {
+            return null;
+        }
+        return resolveShift(previous, now);
     }
 
     /**
@@ -273,8 +303,20 @@ public class DashboardServiceImpl implements DashboardService {
         if (Integer.valueOf(1).equals(shift.getCrossDay()) && time.isBefore(shift.getEndTime())) {
             dutyDate = dutyDate.minusDays(1);
         }
+        // 跨月 1 日凌晨的夜班，考勤单元格挂在上一月的已发布排班上，必须换 schedule 查，否则班组会归零
+        Long cellScheduleId = schedule.getScheduleId();
+        if (!YearMonth.from(dutyDate).equals(YearMonth.from(now.toLocalDate()))) {
+            DutySchedule previous = scheduleMapper.selectOne(new LambdaQueryWrapper<DutySchedule>()
+                    .eq(DutySchedule::getOrgId, schedule.getOrgId())
+                    .eq(DutySchedule::getScheduleMonth, YearMonth.from(dutyDate).toString())
+                    .eq(DutySchedule::getStatus, STATUS_PUBLISHED)
+                    .last("LIMIT 1"));
+            if (previous != null) {
+                cellScheduleId = previous.getScheduleId();
+            }
+        }
         DutyScheduleCell cell = scheduleCellMapper.selectOne(new LambdaQueryWrapper<DutyScheduleCell>()
-                .eq(DutyScheduleCell::getScheduleId, schedule.getScheduleId())
+                .eq(DutyScheduleCell::getScheduleId, cellScheduleId)
                 .eq(DutyScheduleCell::getDutyDate, dutyDate)
                 .eq(DutyScheduleCell::getShiftId, shift.getShiftId())
                 .last("LIMIT 1"));
@@ -412,9 +454,7 @@ public class DashboardServiceImpl implements DashboardService {
         if (authorities.contains("emg:duty:handover:review")) {
             long count = handoverMapper.selectCount(new LambdaQueryWrapper<DutyHandover>()
                     .eq(DutyHandover::getOrgId, orgId)
-                    .eq(DutyHandover::getHandoverStatus, STATUS_REVIEW)
-                    .ne(DutyHandover::getOutgoingLeaderId, userId)
-                    .ne(DutyHandover::getIncomingLeaderId, userId));
+                    .eq(DutyHandover::getHandoverStatus, STATUS_REVIEW));
             addTodo(vo, "handover-review", "交接待审核", "交班已提交，等待主管审核", count,
                     "/duty/handovers");
         }
@@ -422,15 +462,13 @@ public class DashboardServiceImpl implements DashboardService {
             long incomingReview = handoverMapper.selectCount(new LambdaQueryWrapper<DutyHandover>()
                     .eq(DutyHandover::getOrgId, orgId)
                     .eq(DutyHandover::getHandoverStatus, STATUS_REVIEW)
-                    .eq(DutyHandover::getIncomingLeaderId, userId)
-                    .ne(DutyHandover::getOutgoingLeaderId, userId));
+                    .eq(DutyHandover::getIncomingLeaderId, userId));
             addTodo(vo, "handover-incoming", "待我接班（审核中）", "主管审核通过后由你核对确认", incomingReview,
                     "/duty/handovers");
             long count = handoverMapper.selectCount(new LambdaQueryWrapper<DutyHandover>()
                     .eq(DutyHandover::getOrgId, orgId)
                     .eq(DutyHandover::getHandoverStatus, STATUS_PENDING)
-                    .eq(DutyHandover::getIncomingLeaderId, userId)
-                    .ne(DutyHandover::getOutgoingLeaderId, userId));
+                    .eq(DutyHandover::getIncomingLeaderId, userId));
             addTodo(vo, "handover-sign", "交接待签字", "逐项核对后签字归档", count, "/duty/handovers");
         }
         if (authorities.contains("emg:duty:handover:create")) {
@@ -444,33 +482,37 @@ public class DashboardServiceImpl implements DashboardService {
         if (authorities.contains("emg:duty:attendance:approve")) {
             long count = applicationMapper.selectCount(new LambdaQueryWrapper<DutyAttendanceApplication>()
                     .eq(DutyAttendanceApplication::getOrgId, orgId)
-                    .eq(DutyAttendanceApplication::getStatus, STATUS_PENDING)
-                    .ne(DutyAttendanceApplication::getApplicantId, userId));
+                    .eq(DutyAttendanceApplication::getStatus, STATUS_PENDING));
             addTodo(vo, "attendance-approve", "考勤申请待审批", "请假、加班与异常申诉", count,
                     "/duty/attendance?applications=1&team=1");
         }
         if (authorities.contains("emg:duty:patrol:review")) {
             long count = patrolTaskMapper.selectCount(new LambdaQueryWrapper<DutyPatrolTask>()
                     .eq(DutyPatrolTask::getOrgId, orgId)
-                    .eq(DutyPatrolTask::getPlanReviewStatus, STATUS_PENDING)
-                    .ne(DutyPatrolTask::getCreateBy, userId));
+                    .eq(DutyPatrolTask::getPlanReviewStatus, STATUS_PENDING));
             addTodo(vo, "patrol-review", "巡查任务待审批", "计划审核通过后才可执行", count,
                     "/duty/patrols?review=1");
         }
-        long patrolTodo = patrolTaskMapper.selectCount(new LambdaQueryWrapper<DutyPatrolTask>()
-                .eq(DutyPatrolTask::getOrgId, orgId)
-                .eq(DutyPatrolTask::getTaskStatus, "TODO")
-                .eq(DutyPatrolTask::getOwnerId, userId)
-                .and(wrapper -> wrapper.isNull(DutyPatrolTask::getPlanReviewStatus)
-                        .or().eq(DutyPatrolTask::getPlanReviewStatus, "APPROVED")));
-        addTodo(vo, "patrol-todo", "今日巡查待执行", "按检查标准逐项确认", patrolTodo, "/duty/patrols");
+        // 今日巡查只统计今天计划、且已审批（或无需审批）的待执行任务；无巡查菜单权限不展示
+        if (authorities.contains("emg:duty:patrol:list")) {
+            LocalDate today = LocalDate.now(BUSINESS_ZONE);
+            LocalDateTime todayStart = today.atStartOfDay();
+            long patrolTodo = patrolTaskMapper.selectCount(new LambdaQueryWrapper<DutyPatrolTask>()
+                    .eq(DutyPatrolTask::getOrgId, orgId)
+                    .eq(DutyPatrolTask::getTaskStatus, "TODO")
+                    .eq(DutyPatrolTask::getOwnerId, userId)
+                    .ge(DutyPatrolTask::getPlanTime, todayStart)
+                    .lt(DutyPatrolTask::getPlanTime, todayStart.plusDays(1))
+                    .and(wrapper -> wrapper.isNull(DutyPatrolTask::getPlanReviewStatus)
+                            .or().eq(DutyPatrolTask::getPlanReviewStatus, "APPROVED")));
+            addTodo(vo, "patrol-todo", "今日巡查待执行", "按检查标准逐项确认", patrolTodo, "/duty/patrols");
+        }
         if (authorities.contains("emg:duty:transfer:approve")) {
             long count = transferTaskMapper.selectCount(new LambdaQueryWrapper<DutyTransferTask>()
                     .eq(DutyTransferTask::getOrgId, orgId)
-                    .eq(DutyTransferTask::getStatus, "PENDING_APPROVAL")
-                    .ne(DutyTransferTask::getCreateBy, userId));
+                    .eq(DutyTransferTask::getStatus, "PENDING_APPROVAL"));
             addTodo(vo, "transfer-approve", "转接咨诉待审批", "咨询转办、工作协调与事项转接", count,
-                    "/duty/communications?tab=TRANSFER");
+                    "/duty/records?transfers=1&transferStatus=PENDING_APPROVAL");
         }
         if (authorities.contains("emg:duty:transfer:work")) {
             long count = transferTaskMapper.selectCount(new LambdaQueryWrapper<DutyTransferTask>()
@@ -478,7 +520,7 @@ public class DashboardServiceImpl implements DashboardService {
                     .in(DutyTransferTask::getStatus, List.of("ASSIGNED", "IN_PROGRESS"))
                     .eq(DutyTransferTask::getAssigneeId, userId));
             addTodo(vo, "transfer-work", "转接咨诉待办理", "按办理要求反馈承办结果", count,
-                    "/duty/communications?tab=TRANSFER");
+                    "/duty/records?transfers=1&transferMine=1");
         }
         if (authorities.contains("emg:duty:complaint:dispatch")) {
             long count = complaintMapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
@@ -491,7 +533,8 @@ public class DashboardServiceImpl implements DashboardService {
             long count = complaintMapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
                     .eq(DutyComplaint::getOrgId, orgId)
                     .eq(DutyComplaint::getAssigneeId, userId)
-                    .in(DutyComplaint::getStatus, List.of("ASSIGNED", "INVESTIGATING")));
+                    // 待对外反馈（RESOLVED）也算待办，否则办结后没人回访
+                    .in(DutyComplaint::getStatus, List.of("ASSIGNED", "INVESTIGATING", "RESOLVED")));
             addTodo(vo, "complaint-work", "投诉工单待办理", "调查核实并反馈处理结果", count,
                     "/duty/communications?tab=COMPLAINTS");
         }
@@ -506,8 +549,7 @@ public class DashboardServiceImpl implements DashboardService {
         if (authorities.contains("emg:duty:assurance:accept")) {
             long count = assuranceTaskMapper.selectCount(new LambdaQueryWrapper<DutyAssuranceTask>()
                     .eq(DutyAssuranceTask::getOrgId, orgId)
-                    .eq(DutyAssuranceTask::getStatus, "PENDING_ACCEPT")
-                    .ne(DutyAssuranceTask::getOwnerId, userId));
+                    .eq(DutyAssuranceTask::getStatus, "PENDING_ACCEPT"));
             addTodo(vo, "assurance-accept", "保障任务待验收", "承办人已提交，等待验收", count,
                     "/duty/assurance?scope=accept");
         }
@@ -570,10 +612,11 @@ public class DashboardServiceImpl implements DashboardService {
     private void fillNotices(WorkbenchVO vo, Long orgId, Set<Long> orgIds, Long userId,
                              boolean operatorOnly, List<String> authorities, LocalDateTime now,
                              LocalDateTime todayStart, LocalDateTime tomorrowStart) {
-        List<DutyNoticeVO> notices = dutyNoticeService.list(false, 5);
+        // 站内信只取未读 3 条，避免刷屏挤掉下面的实时预警
+        List<DutyNoticeVO> notices = dutyNoticeService.list(true, 3);
         vo.setUnreadTotal(dutyNoticeService.unreadCount());
         for (DutyNoticeVO item : notices) {
-            if (vo.getNotices().size() >= 5) {
+            if (vo.getNotices().size() >= NOTICE_LIMIT) {
                 break;
             }
             WorkbenchVO.NoticeVO notice = new WorkbenchVO.NoticeVO();
@@ -586,25 +629,30 @@ public class DashboardServiceImpl implements DashboardService {
             notice.setTime(item.getCreateTime() == null ? null : item.getCreateTime().format(ITEM_TIME));
             vo.getNotices().add(notice);
         }
-        long waitingCalls = callMapper.selectCount(new LambdaQueryWrapper<DutyCall>()
-                .in(DutyCall::getOrgId, orgIds)
-                .eq(DutyCall::getCallStatus, "WAITING")
-                .ge(DutyCall::getCallTime, todayStart)
-                .lt(DutyCall::getCallTime, tomorrowStart));
+        long waitingCalls = authorities.contains("emg:duty:comm:list")
+                ? callMapper.selectCount(new LambdaQueryWrapper<DutyCall>()
+                        .in(DutyCall::getOrgId, orgIds)
+                        .eq(DutyCall::getCallStatus, "WAITING")
+                        .ge(DutyCall::getCallTime, todayStart)
+                        .lt(DutyCall::getCallTime, tomorrowStart))
+                : 0;
         if (waitingCalls > 0) {
             addNotice(vo, "warn", waitingCalls + " 通来电待登记", "来电登记后自动进入信息台账",
                     "/duty/communications");
         }
-        long unclosed = dutyRecordMapper.selectCount(visibleWrapper(orgIds, userId, operatorOnly)
-                .in(DutyRecord::getRecordStatus, OPEN_STATUSES));
+        long unclosed = authorities.contains("emg:duty:record:list")
+                ? dutyRecordMapper.selectCount(visibleWrapper(orgIds, userId, operatorOnly)
+                        .in(DutyRecord::getRecordStatus, OPEN_STATUSES))
+                : 0;
         if (unclosed > 0) {
             addNotice(vo, "warn", unclosed + " 项未闭环事项", "办不完的事项将随交接单自动结转下一班",
                     "/duty/records");
         }
-        if (vo.getShift() == null) {
+        if (vo.getShift() == null && authorities.contains("emg:duty:schedule:list")) {
             addNotice(vo, "info", "本月排班未就绪", vo.getShiftHint(), "/duty/schedule");
         }
-        DutyHandover due = myDueHandover(orgId, userId, authorities);
+        DutyHandover due = authorities.contains("emg:duty:handover:list")
+                ? myDueHandover(orgId, userId, authorities) : null;
         if (due != null && due.getDueAt() != null) {
             boolean overdue = !due.getDueAt().isAfter(now);
             addNotice(vo, overdue ? "danger" : "warn",
@@ -847,7 +895,7 @@ public class DashboardServiceImpl implements DashboardService {
      * @param path  跳转路径
      */
     private void addNotice(WorkbenchVO vo, String tone, String title, String sub, String path) {
-        if (vo.getNotices().size() >= 5) {
+        if (vo.getNotices().size() >= NOTICE_LIMIT) {
             return;
         }
         WorkbenchVO.NoticeVO notice = new WorkbenchVO.NoticeVO();

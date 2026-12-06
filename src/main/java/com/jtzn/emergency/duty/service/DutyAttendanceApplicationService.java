@@ -3,6 +3,7 @@ package com.jtzn.emergency.duty.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.duty.entity.DutyAttendance;
 import com.jtzn.emergency.duty.entity.DutyAttendanceApplication;
+import com.jtzn.emergency.duty.entity.DutyAttendanceRule;
 import com.jtzn.emergency.duty.mapper.DutyAttendanceApplicationMapper;
 import com.jtzn.emergency.duty.mapper.DutyAttendanceMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendanceApplicationRequest;
@@ -185,7 +186,10 @@ public class DutyAttendanceApplicationService {
         revertLeaveAttendance(row);
     }
 
-    /** 销假后把此前标记为请假的班次恢复为未同步，等外部数据或重新计算覆盖。 */
+    /**
+     * 销假后恢复被请假覆盖的班次：有打卡记录按规则重算真实状态，无任何打卡记录直接删行回退到排班底表，
+     * 严禁把落库行写成 NOT_SYNCED（否则该班次既不算出勤也不再提示补签，成为僵尸行）。
+     */
     private void revertLeaveAttendance(DutyAttendanceApplication row) {
         if (row.getStartTime() == null || row.getEndTime() == null) return;
         List<DutyAttendance> targets = attendanceMapper.selectList(new LambdaQueryWrapper<DutyAttendance>()
@@ -196,18 +200,30 @@ public class DutyAttendanceApplicationService {
                 .ge(DutyAttendance::getAttendanceDate, row.getStartTime().toLocalDate().minusDays(1))
                 .le(DutyAttendance::getAttendanceDate, row.getEndTime().toLocalDate())
                 .last("FOR UPDATE"));
+        if (targets.isEmpty()) return;
+        DutyAttendanceRule rule = configService.getAttendanceRule(row.getOrgId());
         for (DutyAttendance attendance : targets) {
             if (!DutyAttendanceStatus.onLeave(attendance.getScheduledStart(), attendance.getScheduledEnd(),
                     attendance.getAttendanceDate(), List.of(row))) {
                 continue;
             }
-            attendance.setAttendanceStatus("NOT_SYNCED");
             attendance.setExceptionHandled(0);
             attendance.setExceptionRemark(null);
             attendance.setHandledBy(null);
             attendance.setHandledTime(null);
-            attendance.setLateMinutes(0);
-            attendance.setEarlyMinutes(0);
+            if (attendance.getCheckInTime() == null && attendance.getCheckOutTime() == null) {
+                // 没有任何打卡痕迹：删掉请假派生行，让它自然回到排班底表待补签/待推送
+                attendanceMapper.deleteById(attendance.getAttendanceId());
+                continue;
+            }
+            DutyAttendanceStatus.Judgement judgement = DutyAttendanceStatus.judge(
+                    attendance.getScheduledStart(), attendance.getScheduledEnd(),
+                    attendance.getCheckInTime(), attendance.getCheckOutTime(),
+                    attendance.getLateMinutes(), attendance.getEarlyMinutes(),
+                    rule.getLateToleranceMinutes(), rule.getEarlyToleranceMinutes());
+            attendance.setAttendanceStatus(judgement.status());
+            attendance.setLateMinutes(judgement.lateMinutes());
+            attendance.setEarlyMinutes(judgement.earlyMinutes());
             attendanceMapper.updateById(attendance);
         }
     }

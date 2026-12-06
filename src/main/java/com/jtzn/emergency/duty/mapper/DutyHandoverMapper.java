@@ -70,17 +70,47 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                 SELECT MAX(h2.handover_id) FROM emg_duty_handover h2
                 WHERE h2.org_id = #{orgId} AND h2.deleted = 0
                   AND h2.handover_date = c.duty_date AND h2.shift_id = c.shift_id
-                  AND h2.outgoing_leader_id = #{userId}
+                  AND h2.handover_status = 'CONFIRMED'
             )
             WHERE g.leader_id = #{userId}
+              AND c.duty_date >= DATE_SUB(DATE(#{now}), INTERVAL 30 DAY)
               AND TIMESTAMPADD(DAY, s.cross_day, TIMESTAMP(c.duty_date, s.end_time)) <= #{now}
-              AND (h.handover_id IS NULL OR h.handover_status <> 'CONFIRMED')
+              AND h.handover_id IS NULL
             ORDER BY c.duty_date DESC, s.start_time DESC
             LIMIT 100
             """)
     List<DutyPendingShiftVO> selectPendingShifts(@Param("orgId") Long orgId,
                                                  @Param("userId") Long userId,
                                                  @Param("now") LocalDateTime now);
+
+    /**
+     * 接班班组在发布快照中的成员ID，用于接班指派候选人。
+     *
+     * @param scheduleId 排班ID
+     * @param groupId    班组ID
+     * @return 成员ID，无快照时为空列表
+     */
+    @Select("""
+            SELECT s.user_id FROM emg_duty_schedule_member_snapshot s
+            WHERE s.schedule_id = #{scheduleId} AND s.group_id = #{groupId}
+            ORDER BY s.sort_order, s.user_id
+            """)
+    List<Long> selectSnapshotMemberIds(@Param("scheduleId") Long scheduleId, @Param("groupId") Long groupId);
+
+    /**
+     * 班组当前成员ID（含组长），快照缺失时兜底使用。
+     *
+     * @param groupId 班组ID
+     * @return 成员ID
+     */
+    @Select("""
+            SELECT gm.user_id FROM emg_duty_group_member gm
+            WHERE gm.group_id = #{groupId} AND gm.deleted = 0
+            UNION
+            SELECT g.leader_id FROM emg_duty_group g
+            WHERE g.group_id = #{groupId} AND g.deleted = 0 AND g.leader_id IS NOT NULL
+            """)
+    List<Long> selectGroupMemberIds(@Param("groupId") Long groupId);
 
     /**
      * 查询已发布排班中某班次的值班长。

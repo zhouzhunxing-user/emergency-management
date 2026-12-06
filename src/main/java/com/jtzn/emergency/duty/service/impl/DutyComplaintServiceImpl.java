@@ -196,7 +196,8 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
                 requireState(Set.of(ACCEPTED, ASSIGNED, INVESTIGATING, RESOLVED).contains(status));
                 String reason = requiredText(request.note(), "作废原因");
                 ticket.setStatus(CANCELLED);
-                logLinkedRecord(ticket, actorId, "投诉工单作废", "投诉工单已作废：" + reason);
+                // 作废投诉同步关掉关联信息记录，否则该记录每天都会滚进交接单未闭环事项
+                cancelLinkedRecord(ticket, actorId, reason);
             }
             case ISSUE_LOOKUP -> {
                 byte[] bytes = new byte[24];
@@ -248,6 +249,27 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         record.setReviewComment("投诉工单对外反馈办结自动联动");
         recordMapper.updateById(record);
         logLinkedRecord(ticket, actorId, "投诉办结联动", "关联投诉工单 " + ticket.getComplaintNo() + " 已办结，自动同步办结信息记录");
+    }
+
+    /** 投诉作废时同步办结关联信息记录，避免作废工单长期挂在未闭环清单里反复滚入交接单。 */
+    private void cancelLinkedRecord(DutyComplaint ticket, Long actorId, String reason) {
+        if (ticket.getRecordId() == null) return;
+        DutyRecord record = recordMapper.selectOne(new LambdaQueryWrapper<DutyRecord>()
+                .eq(DutyRecord::getOrgId, ticket.getOrgId())
+                .eq(DutyRecord::getRecordId, ticket.getRecordId())
+                .last("FOR UPDATE"));
+        if (record == null || Set.of("COMPLETED", "ARCHIVED").contains(record.getRecordStatus())) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        record.setRecordStatus("COMPLETED");
+        record.setProcessResult(StringUtils.hasText(record.getProcessResult())
+                ? record.getProcessResult() + "\n投诉工单已作废：" + reason
+                : "关联投诉工单已作废：" + reason);
+        record.setCompletedAt(now);
+        recordMapper.updateById(record);
+        logLinkedRecord(ticket, actorId, "投诉工单作废",
+                "关联投诉工单 " + ticket.getComplaintNo() + " 已作废，自动同步办结信息记录：" + reason);
     }
 
     private void logLinkedRecord(DutyComplaint ticket, Long actorId, String action, String remark) {

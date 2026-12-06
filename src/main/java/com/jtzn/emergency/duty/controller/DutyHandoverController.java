@@ -92,12 +92,15 @@ public class DutyHandoverController {
     }
 
     /**
-     * 接班指派候选人：当前值班长所带班组的组员。
+     * 接班指派候选人：优先取接班班组，未指定交接单时回退本班组组员。
+     *
+     * @param handoverId 交接单ID，可为空兼容旧调用
+     * @return 候选人
      */
     @GetMapping("/assignee-options")
     @PreAuthorize("hasAuthority('emg:duty:handover:assign')")
-    public ApiResult<List<UserOption>> assigneeOptions() {
-        return ApiResult.ok(handoverService.assigneeOptions());
+    public ApiResult<List<UserOption>> assigneeOptions(@RequestParam(required = false) Long handoverId) {
+        return ApiResult.ok(handoverService.assigneeOptions(handoverId));
     }
 
     /**

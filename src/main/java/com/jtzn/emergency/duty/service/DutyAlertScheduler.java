@@ -226,13 +226,15 @@ public class DutyAlertScheduler {
                         + "a.late_minutes lateMinutes,a.early_minutes earlyMinutes,a.shift_name shiftName,u.nick_name userName"
                         + " FROM emg_duty_attendance a"
                         + " LEFT JOIN sys_user u ON u.user_id=a.user_id"
-                        + " WHERE a.deleted=0 AND a.attendance_date=:date"
+                        + " WHERE a.deleted=0 AND a.attendance_date IN (:today,:yesterday)"
                         + " AND a.attendance_status IN ('LATE','EARLY','ABSENT')"
                         + " AND (a.exception_handled IS NULL OR a.exception_handled=0)"
-                        + " AND EXISTS (SELECT 1 FROM emg_duty_attendance_rule r"
-                        + " WHERE r.org_id=a.org_id AND r.deleted=0 AND r.reminder_enabled=1)"
+                        // 未单独配置提醒开关的机构默认启用，只有显式关闭（reminder_enabled=0）才跳过
+                        + " AND NOT EXISTS (SELECT 1 FROM emg_duty_attendance_rule r"
+                        + " WHERE r.org_id=a.org_id AND r.deleted=0 AND r.reminder_enabled=0)"
                         + " ORDER BY a.attendance_id LIMIT " + BATCH_LIMIT,
-                new MapSqlParameterSource("date", now.toLocalDate()));
+                new MapSqlParameterSource("today", now.toLocalDate())
+                        .addValue("yesterday", now.toLocalDate().minusDays(1)));
         for (Map<String, Object> row : rows) {
             Long orgId = ((Number) row.get("orgId")).longValue();
             Long attendanceId = ((Number) row.get("attendanceId")).longValue();

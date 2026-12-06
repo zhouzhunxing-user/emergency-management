@@ -109,6 +109,15 @@ public interface DutyRecordService extends IService<DutyRecord> {
     void assign(DutyRecordAssignRequest param);
 
     /**
+     * 内部转派：调用方已完成业务侧鉴权（如交接班接班指派），跳过信息记录转派权限二次校验。
+     *
+     * @param recordId   事项ID
+     * @param assigneeId 责任人ID
+     * @param remark     转派说明
+     */
+    void assignInternal(Long recordId, Long assigneeId, String remark);
+
+    /**
      * 标记或取消重点关注
      *
      * @param param 关注参数

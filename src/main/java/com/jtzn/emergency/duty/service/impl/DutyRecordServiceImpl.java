@@ -117,6 +117,8 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private static final String PERM_FOCUS = "emg:duty:record:focus";
     /** 归档权限码 */
     private static final String PERM_ARCHIVE = "emg:duty:record:archive";
+    /** 业务时区，所有业务时间统一按 Asia/Shanghai 计算 */
+    private static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Shanghai");
 
     private final SysUserRoleMapper userRoleMapper;
     private final SysUserMapper userMapper;
@@ -140,9 +142,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     public DutyRecordVO add(DutyRecordAddRequest param) {
         assertLocalView();
         Long userId = requireUserId();
-        if (userRoleMapper.countActiveAdminRoles(userId) > 0) {
-            throw new ServiceException("系统管理员不参与值班登记，请使用值班账号操作");
-        }
+        // 不再按角色名硬编码拦截系统管理员，统一由权限码判定
         if (!canRegister()) {
             throw new AccessDeniedException("当前账号没有信息记录登记权限");
         }
@@ -281,8 +281,8 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
                 vo.setFocus(vo.getFocus() + 1);
             }
             if (STATUS_PENDING_REVIEW.equals(row.getRecordStatus())
-                    && REVIEW_PENDING.equals(row.getReviewStatus())
-                    && !userId.equals(row.getLastSubmitterId())) {
+                    && REVIEW_PENDING.equals(row.getReviewStatus())) {
+                // 允许自审：本人提交的待复核同样计入角标，与工作台待办口径一致
                 vo.setReviewPending(vo.getReviewPending() + 1);
             }
         }
@@ -330,7 +330,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         if (!approved && param.getCorrectionDeadline() == null) {
             throw new ServiceException("退回整改时必须设置整改期限");
         }
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         if (!approved && !param.getCorrectionDeadline().isAfter(now)) {
             throw new ServiceException("整改期限必须晚于当前时间");
         }
@@ -343,11 +343,12 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
                 .set(DutyRecord::getCorrectionDeadline, approved ? null : param.getCorrectionDeadline())
                 .set(DutyRecord::getRecordStatus, approved ? STATUS_COMPLETED : STATUS_PROCESSING)
                 .set(DutyRecord::getCompletedAt, approved ? now : null);
-        // 复核结果同步到来源巡查任务：通过即验收完成，退回回到整改中
+        // 复核结果同步到来源巡查任务：通过即验收完成，退回回到整改中并同步新的整改期限
         patrolTaskMapper.update(null, new LambdaUpdateWrapper<DutyPatrolTask>()
                 .eq(DutyPatrolTask::getRecordId, entity.getRecordId())
                 .set(DutyPatrolTask::getTaskStatus, approved ? "ACCEPTED" : "RECTIFYING")
-                .set(approved, DutyPatrolTask::getAcceptedAt, now));
+                .set(approved, DutyPatrolTask::getAcceptedAt, now)
+                .set(!approved, DutyPatrolTask::getDeadline, param.getCorrectionDeadline()));
         if (!approved && entity.getAssigneeId() == null) {
             update.set(DutyRecord::getAssigneeId, entity.getOwnerId())
                     .set(DutyRecord::getAssigneeName, entity.getOwnerName());
@@ -375,6 +376,24 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         addLog(entity.getRecordId(), "转派事项",
                 "转派给 " + assignee.getNickName()
                         + (StringUtils.hasText(param.getRemark()) ? " · " + param.getRemark() : ""));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void assignInternal(Long recordId, Long assigneeId, String remark) {
+        DutyRecord entity = lockCurrentRecord(recordId);
+        assertOpen(entity, "转派");
+        SysUser assignee = userMapper.selectById(assigneeId);
+        if (assignee == null || !Objects.equals(assignee.getOrgId(), entity.getOrgId())
+                || !Integer.valueOf(1).equals(assignee.getStatus())) {
+            throw new ServiceException("责任人必须是本单位的有效用户");
+        }
+        entity.setAssigneeId(assignee.getUserId());
+        entity.setAssigneeName(assignee.getNickName());
+        this.updateById(entity);
+        addLog(entity.getRecordId(), "转派事项",
+                "转派给 " + assignee.getNickName()
+                        + (StringUtils.hasText(remark) ? " · " + remark : ""));
     }
 
     @Override
@@ -415,12 +434,8 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     public DutyRecordVO createFromSource(DutyRecordSourceCommand command) {
         assertLocalView();
         Long userId = requireUserId();
-        if (userRoleMapper.countActiveAdminRoles(userId) > 0) {
-            throw new ServiceException("系统管理员不参与值班登记，请使用值班账号操作");
-        }
-        if (!canRegister()) {
-            throw new AccessDeniedException("当前账号没有信息记录登记权限");
-        }
+        // 调用方（来电 comm:register、巡查 patrol:execute）已完成鉴权，这里不再二次按记录登记权限拦截，
+        // 也不按角色名硬编码排除系统管理员，否则值班长用管理员账号受理来电会直接失败
         LocalDateTime happenTime = command.getHappenTime() == null ? LocalDateTime.now() : command.getHappenTime();
         DutyRecord entity = new DutyRecord();
         entity.setRecordTitle(command.getRecordTitle());
@@ -807,13 +822,16 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     }
 
     /**
-     * 记录是否已转派给他人（责任人与记录人不一致）。
+     * 记录是否已转派给他人并被接手：责任人与记录人不一致且记录已离开 PENDING 状态。
+     * 记录仍在 PENDING（对方尚未接手处理）期间不算锁定，创建人仍可编辑与重新指派，避免选错人后无法自救。
      *
      * @param entity 记录
      * @return 是否已转派
      */
     private boolean isTransferred(DutyRecord entity) {
-        return entity.getAssigneeId() != null && !Objects.equals(entity.getAssigneeId(), entity.getOwnerId());
+        return entity.getAssigneeId() != null
+                && !Objects.equals(entity.getAssigneeId(), entity.getOwnerId())
+                && !STATUS_PENDING.equals(entity.getRecordStatus());
     }
 
     /**
@@ -960,6 +978,12 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         }
         if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
             throw new ServiceException("含下级监管视图只读，请切换为本级后再操作");
+        }
+        if (STATUS_ARCHIVED.equals(record.getRecordStatus())) {
+            throw new ServiceException("已归档事项不可再关联事件");
+        }
+        if (record.getEventId() != null) {
+            throw new ServiceException("该事项已关联事件，不可重复覆盖");
         }
         if (request == null) {
             throw new ServiceException("请选择事件或填写新事件");

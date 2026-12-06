@@ -141,6 +141,11 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
 
     @Override
     public AttendancePushResultVO ingest(AttendancePushRequest request, String dataSource) {
+        return ingest(request, dataSource, null);
+    }
+
+    @Override
+    public AttendancePushResultVO ingest(AttendancePushRequest request, String dataSource, Long allowedOrgId) {
         String source = "IMPORT".equals(dataSource) ? "IMPORT" : "EXTERNAL";
         AttendancePushResultVO result = new AttendancePushResultVO();
         result.setBatchNo(request.getBatchNo());
@@ -151,7 +156,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         for (AttendancePushRequest.AttendancePushRecord record : request.getRecords()) {
             index++;
             try {
-                ingestRecord(record, source);
+                ingestRecord(record, source, allowedOrgId);
                 success++;
             } catch (Exception e) {
                 errors.add("第 " + index + " 条（" + record.getEmployeeNo() + "）：" + e.getMessage());
@@ -220,8 +225,16 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     public List<DutyAttendanceVO> list(String month, Long userId, String status) {
         YearMonth yearMonth = parseMonth(month);
         return loadPeriod(yearMonth.atDay(1), yearMonth.atEndOfMonth(), userId).stream()
-                .filter(item -> !StringUtils.hasText(status) || status.equals(item.getAttendanceStatus()))
+                .filter(item -> !StringUtils.hasText(status) || status.equals(effectiveStatus(item)))
                 .toList();
+    }
+
+    /** 已补签或申诉通过的行对外视为正常，保证按状态筛选与考核/台账口径一致。 */
+    private String effectiveStatus(DutyAttendanceVO item) {
+        if (Integer.valueOf(1).equals(item.getMakeupFlag()) || Integer.valueOf(1).equals(item.getAppealPassed())) {
+            return "NORMAL";
+        }
+        return item.getAttendanceStatus();
     }
 
     @Override
@@ -303,7 +316,9 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
                     ? BigDecimal.valueOf(100)
                     : BigDecimal.valueOf(normal * 100.0 / expected).setScale(1, RoundingMode.HALF_UP);
             vo.setAttendanceRate(rate);
-            vo.setPass(rate.compareTo(passRate()) >= 0);
+            BigDecimal passRate = passRate();
+            vo.setPass(rate.compareTo(passRate) >= 0);
+            vo.setPassRate(passRate);
             result.add(vo);
         });
         result.sort(Comparator.comparing(AttendanceAssessmentVO::getAttendanceRate)
@@ -402,15 +417,14 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
 
     @Override
     public List<DutyAttendanceSyncLog> syncLogs() {
-        if (!userRoleMapper.selectRoleCodesByUserId(currentUserId()).contains("SYS_ADMIN")) {
-            throw new AccessDeniedException("仅系统管理员可查看全局同步日志");
-        }
+        // 接口已用 emg:duty:attendance:sync-log 鉴权，不再硬编码系统管理员角色名（自定义角色会失效）
         return syncLogMapper.selectList(new LambdaQueryWrapper<DutyAttendanceSyncLog>()
                 .orderByDesc(DutyAttendanceSyncLog::getSyncTime)
                 .last("LIMIT 20"));
     }
 
-    private void ingestRecord(AttendancePushRequest.AttendancePushRecord record, String dataSource) {
+    private void ingestRecord(AttendancePushRequest.AttendancePushRecord record, String dataSource,
+                              Long allowedOrgId) {
         if (!StringUtils.hasText(record.getRecordId())) {
             throw new ServiceException("记录ID为空");
         }
@@ -434,9 +448,15 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         if (user == null) {
             throw new ServiceException("外部工号未匹配到启用用户");
         }
+        if (allowedOrgId != null && !Objects.equals(allowedOrgId, user.getOrgId())) {
+            throw new ServiceException("该员工不属于当前机构，禁止跨机构导入");
+        }
+        // 已批准请假优先于外部推送，避免把请假日记成缺勤污染台账与预警
+        boolean onLeave = hasApprovedLeave(user.getOrgId(), user.getUserId(),
+                record.getAttendanceDate(), record.getScheduledStart(), record.getScheduledEnd());
         // 外部给了状态就信外部；没给就按本机构考勤规则（迟到/早退容忍）自己判。
-        DutyAttendanceRule rule = pushedStatus == null ? configService.getAttendanceRule(user.getOrgId()) : null;
-        DutyAttendanceStatus.Judgement judgement = pushedStatus != null ? null
+        DutyAttendanceRule rule = pushedStatus == null && !onLeave ? configService.getAttendanceRule(user.getOrgId()) : null;
+        DutyAttendanceStatus.Judgement judgement = pushedStatus != null || onLeave ? null
                 : DutyAttendanceStatus.judge(record.getScheduledStart(), record.getScheduledEnd(),
                 record.getCheckInTime(), record.getCheckOutTime(),
                 record.getLateMinutes(), record.getEarlyMinutes(),
@@ -463,9 +483,15 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         entity.setScheduledEnd(record.getScheduledEnd());
         entity.setCheckInTime(record.getCheckInTime());
         entity.setCheckOutTime(record.getCheckOutTime());
-        entity.setAttendanceStatus(pushedStatus != null ? pushedStatus : judgement.status());
-        entity.setLateMinutes(pushedStatus != null ? Math.max(0, safe(record.getLateMinutes())) : judgement.lateMinutes());
-        entity.setEarlyMinutes(pushedStatus != null ? Math.max(0, safe(record.getEarlyMinutes())) : judgement.earlyMinutes());
+        if (onLeave) {
+            entity.setAttendanceStatus(DutyAttendanceStatus.LEAVE);
+            entity.setLateMinutes(0);
+            entity.setEarlyMinutes(0);
+        } else {
+            entity.setAttendanceStatus(pushedStatus != null ? pushedStatus : judgement.status());
+            entity.setLateMinutes(pushedStatus != null ? Math.max(0, safe(record.getLateMinutes())) : judgement.lateMinutes());
+            entity.setEarlyMinutes(pushedStatus != null ? Math.max(0, safe(record.getEarlyMinutes())) : judgement.earlyMinutes());
+        }
         entity.setWorkMinutes(record.getWorkMinutes() != null ? Math.max(0, record.getWorkMinutes())
                 : record.getCheckInTime() != null && record.getCheckOutTime() != null
                 ? (int) Duration.between(record.getCheckInTime(), record.getCheckOutTime()).toMinutes() : 0);
@@ -477,6 +503,25 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         } else {
             attendanceMapper.updateById(entity);
         }
+    }
+
+    /** 该用户该班次时段内是否存在已批准的请假，命中时外部推送不得覆盖为缺勤。 */
+    private boolean hasApprovedLeave(Long orgId, Long userId, LocalDate attendanceDate,
+                                     LocalDateTime scheduledStart, LocalDateTime scheduledEnd) {
+        if (orgId == null || userId == null || attendanceDate == null) {
+            return false;
+        }
+        LocalDateTime start = scheduledStart != null ? scheduledStart : attendanceDate.atStartOfDay();
+        LocalDateTime end = scheduledEnd != null ? scheduledEnd : attendanceDate.plusDays(1).atStartOfDay();
+        List<DutyAttendanceApplication> leaves = applicationMapper.selectList(
+                new LambdaQueryWrapper<DutyAttendanceApplication>()
+                        .eq(DutyAttendanceApplication::getOrgId, orgId)
+                        .eq(DutyAttendanceApplication::getApplicantId, userId)
+                        .eq(DutyAttendanceApplication::getApplicationType, "LEAVE")
+                        .eq(DutyAttendanceApplication::getStatus, "APPROVED")
+                        .lt(DutyAttendanceApplication::getStartTime, end)
+                        .gt(DutyAttendanceApplication::getEndTime, start));
+        return !leaves.isEmpty();
     }
 
     private void saveSyncLog(String batchNo, String source, int total, int success, int failed, String message) {

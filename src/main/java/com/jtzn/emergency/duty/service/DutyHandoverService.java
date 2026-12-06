@@ -67,11 +67,12 @@ public interface DutyHandoverService {
     List<DutyPendingShiftVO> pendingShifts();
 
     /**
-     * 接班指派候选人：当前值班长所带班组的组员。
+     * 接班指派候选人：优先取接班班组全部成员，无法解析时回退机构内有处理权的启用用户。
      *
-     * @return 组员选项
+     * @param handoverId 交接单ID，可为空兼容旧调用
+     * @return 候选人选项
      */
-    List<UserOption> assigneeOptions();
+    List<UserOption> assigneeOptions(Long handoverId);
 
     /**
      * 交班补充手工事项

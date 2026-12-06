@@ -29,6 +29,16 @@ public interface DutyAttendanceService {
     AttendancePushResultVO ingest(AttendancePushRequest request, String dataSource);
 
     /**
+     * 按指定来源接收考勤数据，并限定可写入的机构。
+     *
+     * @param request      推送参数
+     * @param dataSource   来源 EXTERNAL/IMPORT
+     * @param allowedOrgId 限定机构ID，为 null 表示不限制（全局中台推送）
+     * @return 处理结果
+     */
+    AttendancePushResultVO ingest(AttendancePushRequest request, String dataSource, Long allowedOrgId);
+
+    /**
      * 考勤数据来源与最近同步状态。
      *
      * @return 来源状态

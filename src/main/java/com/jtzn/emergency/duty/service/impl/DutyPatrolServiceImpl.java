@@ -114,7 +114,8 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
                             && !SecurityUtils.getCurrentIncludeChildren().orElse(false)
                             && approvedForExecution(task) && canExecute(task, userId));
                     vo.setReviewable("PENDING".equals(task.getPlanReviewStatus())
-                            && !SecurityUtils.getCurrentIncludeChildren().orElse(false));
+                            && !SecurityUtils.getCurrentIncludeChildren().orElse(false)
+                            && SecurityUtils.hasAuthority("emg:duty:patrol:review"));
                     return vo;
                 })
                 .filter(task -> !StringUtils.hasText(safeParam.getTaskStatus())
@@ -182,7 +183,8 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     @Transactional(rollbackFor = Exception.class)
     public DutyPatrolTaskVO review(Long taskId, DutyPatrolReviewRequest request) {
         DutyPatrolTask task = getRequiredTask(taskId);
-        assertManager();
+        // 权限已由 Controller 的 emg:duty:patrol:review 校验，这里只校验本机构可写，避免自定义审批角色被误拦
+        assertLocalView();
         if (!"TODO".equals(task.getTaskStatus())) throw new ServiceException("任务已执行");
         Long actor = requireUserId();
         String action = request.action();
@@ -315,9 +317,15 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         }
         String note = request.executionNote() == null ? "" : request.executionNote().strip();
         captureQuality(task, request.videoQuality());
-        if (task.getCameraCode() != null && ("OFFLINE".equals(task.getVideoQuality())
-                || safePlaybackPath(task.getPlaybackPath()) == null || !cameraAvailableForNormal(task))) {
-            throw new ServiceException("点位离线、失效或无可播放画面，请走异常上报");
+        boolean streamUnavailable = task.getCameraCode() != null && ("OFFLINE".equals(task.getVideoQuality())
+                || safePlaybackPath(task.getPlaybackPath()) == null || !cameraAvailableForNormal(task));
+        if (streamUnavailable) {
+            // 点位离线或无可播放画面时，允许大屏/现场人工核验后按正常办结，避免任务永久卡在待执行
+            if (!Boolean.TRUE.equals(request.manualVerified())) {
+                throw new ServiceException("点位离线、失效或无可播放画面，请勾选人工核验或走异常上报");
+            }
+            note = note.startsWith("[大屏/现场人工核验]") ? note
+                    : "[大屏/现场人工核验] " + (note.isEmpty() ? "点位无可用视频流，已通过监控大屏/现场人工核验确认正常" : note);
         }
         task.setTaskStatus("NORMAL");
         task.setExecutionNote(note);
@@ -604,9 +612,13 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     public DutyPatrolStatsVO stats() {
         LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         YearMonth startMonth = YearMonth.from(now).minusMonths(5);
+        // 未审批（PENDING）与被退回（RETURNED）的计划、以及未来计划都不属于已发生的巡查，统计需排除
         List<DutyPatrolTask> tasks = taskMapper.selectList(new LambdaQueryWrapper<DutyPatrolTask>()
                 .in(DutyPatrolTask::getOrgId, readableOrgIds())
-                .ge(DutyPatrolTask::getPlanTime, startMonth.atDay(1).atStartOfDay()));
+                .ge(DutyPatrolTask::getPlanTime, startMonth.atDay(1).atStartOfDay())
+                .and(w -> w.isNull(DutyPatrolTask::getPlanReviewStatus)
+                        .or().notIn(DutyPatrolTask::getPlanReviewStatus, List.of("PENDING", "RETURNED")))
+                .le(DutyPatrolTask::getPlanTime, now));
         DutyPatrolStatsVO vo = new DutyPatrolStatsVO();
         long total = tasks.size();
         long todo = 0;
@@ -619,6 +631,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         long issue = 0;
         long rectifyMinutes = 0;
         long rectifyCount = 0;
+        Map<Long, DutyRecord> records = loadRecords(tasks);
         Map<String, long[]> monthly = new java.util.LinkedHashMap<>();
         for (int i = 0; i < 6; i++) {
             monthly.put(startMonth.plusMonths(i).toString(), new long[]{0, 0});
@@ -632,6 +645,13 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
                 case "PENDING_REVIEW" -> pendingReview++;
                 default -> {
                     // 其它状态不单独统计
+                }
+            }
+            // 整改中的任务若关联记录已提交待复核，也应计入待复核，否则角标恒为 0
+            if ("RECTIFYING".equals(task.getTaskStatus()) && task.getRecordId() != null) {
+                DutyRecord record = records.get(task.getRecordId());
+                if (record != null && "PENDING_REVIEW".equals(record.getRecordStatus())) {
+                    pendingReview++;
                 }
             }
             if ("TODO".equals(task.getTaskStatus()) && task.getPlanTime() != null && task.getPlanTime().isBefore(now)) {
@@ -652,7 +672,8 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
                 long[] bucket = monthly.get(YearMonth.from(task.getPlanTime()).toString());
                 if (bucket != null) {
                     bucket[0]++;
-                    if ("ACCEPTED".equals(task.getTaskStatus())) {
+                    // 正常办结与验收通过都算「已完成」，否则只算 ACCEPTED 会让趋势完成率恒为 0
+                    if ("NORMAL".equals(task.getTaskStatus()) || "ACCEPTED".equals(task.getTaskStatus())) {
                         bucket[1]++;
                     }
                 }

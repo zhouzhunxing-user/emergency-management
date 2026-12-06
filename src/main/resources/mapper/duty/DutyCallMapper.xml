@@ -13,6 +13,7 @@
         COUNT(*) AS callCount,
         COUNT(CASE WHEN call_status = 'WAITING' THEN 1 END) AS waitingCount,
         COUNT(CASE WHEN call_status = 'REGISTERED' THEN 1 END) AS registeredCount,
+        COUNT(CASE WHEN call_status = 'IGNORED' THEN 1 END) AS ignoredCount,
         COUNT(CASE WHEN intake_mode = 'MANUAL' THEN 1 END) AS manualCount,
         COUNT(CASE WHEN intake_mode = 'DEMO' THEN 1 END) AS demoCount
         FROM emg_duty_call

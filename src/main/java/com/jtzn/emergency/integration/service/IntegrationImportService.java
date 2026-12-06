@@ -196,7 +196,7 @@ public class IntegrationImportService {
         AttendancePushRequest request = new AttendancePushRequest();
         request.setBatchNo(batchNo);
         request.setRecords(records);
-        AttendancePushResultVO vo = attendanceService.ingest(request, "IMPORT");
+        AttendancePushResultVO vo = attendanceService.ingest(request, "IMPORT", bizScope.currentOrgId());
         String status = vo.getFailed() == 0 ? "SUCCESS" : vo.getSuccess() == 0 ? "FAILED" : "PARTIAL";
         syncLogService.record(ExternalCapability.ATTENDANCE, batchNo, vo.getTotal(), vo.getSuccess(), vo.getFailed(),
                 status, "全部成功".equals(vo.getMessage()) ? null : vo.getMessage(), null);

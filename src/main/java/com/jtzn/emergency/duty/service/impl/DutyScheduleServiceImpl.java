@@ -1422,6 +1422,15 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
             if (Integer.valueOf(1).equals(current.getCrossDay()) && time.isBefore(current.getEndTime())) {
                 dutyDate = dutyDate.minusDays(1);
             }
+            if (!YearMonth.from(dutyDate).equals(YearMonth.from(today))) {
+                // 跨月 1 日凌晨：交出班次属于上月已发布排班，绝不能用当月 schedule 计算
+                DutyShiftContextVO overnight = previousMonthOvernight(orgId, today, time);
+                if (overnight != null) {
+                    return overnight;
+                }
+                vo.setHint("上月排班未发布，无法按排班带出交接双方");
+                return vo;
+            }
             return buildShiftContext(schedule, dutyDate, current);
         }
         // 本月尚未生成/仍是草稿/未配班次或当前不在班次内，月初凌晨都要回看上月跨天夜班
@@ -1525,7 +1534,10 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
 
         Long leaderId = groupLeaderId(cellGroupId(schedule, dutyDate, current.getShiftId()));
         vo.setLeaderId(leaderId);
+        DutySchedule nextSchedule = cellSchedule(schedule, nextDutyDate);
         Long nextGroupId = cellGroupId(schedule, nextDutyDate, next.getShiftId());
+        vo.setNextGroupId(nextGroupId);
+        vo.setNextScheduleId(nextGroupId == null || nextSchedule == null ? null : nextSchedule.getScheduleId());
         Long nextLeaderId = groupLeaderId(nextGroupId);
         if (nextLeaderId == null) {
             vo.setNextHint(nextGroupId == null ? "下一班次尚未安排班组" : "下一班次班组未设置组长");
@@ -1542,14 +1554,20 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         return vo;
     }
 
+    /** 排班单元格所属的已发布排班；跨月时要求目标月份排班已发布。 */
+    private DutySchedule cellSchedule(DutySchedule schedule, LocalDate dutyDate) {
+        if (YearMonth.from(dutyDate).toString().equals(schedule.getScheduleMonth())) {
+            return schedule;
+        }
+        DutySchedule target = monthSchedule(schedule.getOrgId(), YearMonth.from(dutyDate));
+        return target != null && STATUS_PUBLISHED.equals(target.getStatus()) ? target : null;
+    }
+
     /** 排班单元格对应的班组ID；跨月时要求目标月份排班已发布。 */
     private Long cellGroupId(DutySchedule schedule, LocalDate dutyDate, Long shiftId) {
-        DutySchedule target = schedule;
-        if (!YearMonth.from(dutyDate).toString().equals(schedule.getScheduleMonth())) {
-            target = monthSchedule(schedule.getOrgId(), YearMonth.from(dutyDate));
-            if (target == null || !STATUS_PUBLISHED.equals(target.getStatus())) {
-                return null;
-            }
+        DutySchedule target = cellSchedule(schedule, dutyDate);
+        if (target == null) {
+            return null;
         }
         DutyScheduleCell cell = scheduleCellMapper.selectOne(new LambdaQueryWrapper<DutyScheduleCell>()
                 .eq(DutyScheduleCell::getScheduleId, target.getScheduleId())
