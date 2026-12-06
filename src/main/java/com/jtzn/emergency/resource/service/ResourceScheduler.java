@@ -28,6 +28,9 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class ResourceScheduler {
 
+    /** 业务时区：周期判定统一按东八区 */
+    private static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Shanghai");
+
     private final ResourceSettingMapper settingMapper;
     private final ResourceWarehouseMapper warehouseMapper;
     private final ResourceMaterialService materialService;
@@ -41,7 +44,7 @@ public class ResourceScheduler {
     @Scheduled(initialDelayString = "${emergency.resource.check.initial-delay-ms:60000}",
             fixedDelayString = "${emergency.resource.check.poll-ms:3600000}")
     public void scanCycleChecks() {
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         List<ResourceSetting> settings = settingMapper.selectList(new LambdaQueryWrapper<ResourceSetting>()
                 .ne(ResourceSetting::getCheckCycle, "NONE"));
         for (ResourceSetting setting : settings) {
@@ -62,13 +65,19 @@ public class ResourceScheduler {
                 .eq(ResourceWarehouse::getStatus, 1));
         boolean generated = false;
         for (ResourceWarehouse warehouse : warehouses) {
-            String checkNo = materialService.generateCycleCheck(setting.getOrgId(), warehouse.getWarehouseId(),
-                    setting.getCheckCycle());
-            if (checkNo == null) {
-                continue;
+            // 单仓库异常隔离：某仓库生成失败不应中断其余仓库，也不影响 lastCheckDate 更新
+            try {
+                String checkNo = materialService.generateCycleCheck(setting.getOrgId(), warehouse.getWarehouseId(),
+                        setting.getCheckCycle());
+                if (checkNo == null) {
+                    continue;
+                }
+                generated = true;
+                notifyCheckTask(setting.getOrgId(), warehouse.getWarehouseName(), checkNo);
+            } catch (RuntimeException ex) {
+                log.warn("资源周期盘点生成失败，orgId={}，warehouseId={}",
+                        setting.getOrgId(), warehouse.getWarehouseId(), ex);
             }
-            generated = true;
-            notifyCheckTask(setting.getOrgId(), warehouse.getWarehouseName(), checkNo);
         }
         if (generated) {
             setting.setLastCheckDate(today);

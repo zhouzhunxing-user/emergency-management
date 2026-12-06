@@ -100,7 +100,8 @@ public class ResourceKnowledgeController {
     // ------------------------------------------------------------------ 共享
 
     @GetMapping("/share/rules")
-    @PreAuthorize("hasAuthority('resource:knowledge:list')")
+    @PreAuthorize("hasAnyAuthority('resource:share:view', 'resource:share:export', 'resource:share:rule', "
+            + "'resource:setting:edit', 'resource:knowledge:list')")
     public ApiResult<List<ResourceShareRule>> shareRules() {
         return ApiResult.ok(knowledgeService.listShareRules());
     }
@@ -125,7 +126,8 @@ public class ResourceKnowledgeController {
     }
 
     @GetMapping("/share/records")
-    @PreAuthorize("hasAuthority('resource:knowledge:list')")
+    @PreAuthorize("hasAnyAuthority('resource:share:view', 'resource:share:export', 'resource:share:rule', "
+            + "'resource:knowledge:list')")
     public ApiResult<List<ResourceShareRecord>> shareRecords() {
         return ApiResult.ok(knowledgeService.listShareRecords());
     }

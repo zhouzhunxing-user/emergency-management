@@ -35,8 +35,9 @@ public class ResourceAttachmentController {
     }
 
     @PostMapping
-    @PreAuthorize("hasAnyAuthority('resource:stock:in', 'resource:stock:out', 'resource:material:edit',"
-            + " 'resource:transfer:create', 'resource:check:create')")
+    @PreAuthorize("hasAnyAuthority('resource:stock:in', 'resource:stock:out', 'resource:stock:approve', "
+            + "'resource:material:create', 'resource:material:edit', 'resource:transfer:create', "
+            + "'resource:transfer:sign', 'resource:check:create')")
     public ApiResult<Long> upload(@RequestParam String bizType, @RequestParam Long bizId,
                                   @RequestParam("file") MultipartFile file) {
         return ApiResult.ok(resourceAttachmentService.upload(bizType, bizId, file));
@@ -49,8 +50,9 @@ public class ResourceAttachmentController {
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('resource:stock:in', 'resource:stock:out', 'resource:material:edit',"
-            + " 'resource:transfer:create', 'resource:check:create')")
+    @PreAuthorize("hasAnyAuthority('resource:stock:in', 'resource:stock:out', 'resource:stock:approve', "
+            + "'resource:material:create', 'resource:material:edit', 'resource:transfer:create', "
+            + "'resource:transfer:sign', 'resource:check:create')")
     public ApiResult<Void> delete(@PathVariable Long id) {
         resourceAttachmentService.delete(id);
         return ApiResult.ok();

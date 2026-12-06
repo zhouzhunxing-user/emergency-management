@@ -76,6 +76,7 @@ public class ResourceAttachmentService {
     public Long upload(String bizType, Long bizId, MultipartFile file) {
         support.assertLocalWrite();
         assertWritableBiz(bizType, bizId);
+        assertBizWritePermission(bizType);
         if (file == null || file.isEmpty()) {
             throw new ServiceException("请选择要上传的文件");
         }
@@ -125,8 +126,9 @@ public class ResourceAttachmentService {
             throw new ServiceException("附件不存在");
         }
         assertWritableBiz(attachment.getBizType(), attachment.getBizId());
-        boolean admin = support.hasPermission("resource:material:edit");
-        if (!admin && !support.userId().equals(attachment.getUploadedBy())) {
+        // 本人上传，或拥有该业务类型的管理/审批权限即可删除，避免跨岗位误删他人凭证
+        boolean manageable = hasAnyPermission(managePermissions(attachment.getBizType()));
+        if (!manageable && !support.userId().equals(attachment.getUploadedBy())) {
             throw new ServiceException("只能删除本人上传的附件");
         }
         attachmentMapper.deleteById(attachmentId);
@@ -175,6 +177,37 @@ public class ResourceAttachmentService {
         assertBizInOrgs(bizType, bizId, Set.of(support.currentOrgId()), "仅本级单据允许上传或删除附件");
     }
 
+    /**
+     * 按业务类型细粒度校验上传权限：物资图片需物资维护权、出入库单需出入库权、盘点需盘点权、调拨需调拨权。
+     */
+    private void assertBizWritePermission(String bizType) {
+        if (!hasAnyPermission(writePermissions(bizType))) {
+            throw new org.springframework.security.access.AccessDeniedException("没有该业务单据的附件维护权限");
+        }
+    }
+
+    private Set<String> writePermissions(String bizType) {
+        return switch (bizType) {
+            case "MATERIAL" -> Set.of("resource:material:create", "resource:material:edit");
+            case "STOCK_MOVE" -> Set.of("resource:stock:in", "resource:stock:out", "resource:stock:approve");
+            case "CHECK" -> Set.of("resource:check:create", "resource:check:approve");
+            default -> Set.of("resource:transfer:create", "resource:transfer:approve", "resource:transfer:sign");
+        };
+    }
+
+    private Set<String> managePermissions(String bizType) {
+        return switch (bizType) {
+            case "MATERIAL" -> Set.of("resource:material:edit");
+            case "STOCK_MOVE" -> Set.of("resource:stock:approve");
+            case "CHECK" -> Set.of("resource:check:approve");
+            default -> Set.of("resource:transfer:approve");
+        };
+    }
+
+    private boolean hasAnyPermission(Set<String> permissions) {
+        return permissions.stream().anyMatch(support::hasPermission);
+    }
+
     private void assertBizInOrgs(String bizType, Long bizId, Set<Long> orgIds, String errorMsg) {
         if (!TYPES.contains(bizType)) {
             throw new ServiceException("附件业务类型不支持");
@@ -219,7 +252,15 @@ public class ResourceAttachmentService {
             SysUser user = userMapper.selectById(attachment.getUploadedBy());
             row.put("uploaderName", user == null ? null : user.getNickName());
         }
+        row.put("canDelete", canDelete(attachment));
         return row;
+    }
+
+    /** 前端删除按钮显隐：本人上传，或拥有该业务类型的管理/审批权限。 */
+    private boolean canDelete(ResourceAttachment attachment) {
+        boolean self = attachment.getUploadedBy() != null
+                && attachment.getUploadedBy().equals(support.userId());
+        return self || hasAnyPermission(managePermissions(attachment.getBizType()));
     }
 
     private Path root() {

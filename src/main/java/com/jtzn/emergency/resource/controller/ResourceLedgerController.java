@@ -151,8 +151,9 @@ public class ResourceLedgerController {
     @PreAuthorize("hasAuthority('resource:ledger:view')")
     public ApiResult<List<Map<String, Object>>> staff(@RequestParam(required = false) Long teamId,
                                                       @RequestParam(required = false) String keyword,
-                                                      @RequestParam(required = false) String certState) {
-        return ApiResult.ok(ledgerService.listStaff(teamId, keyword, certState));
+                                                      @RequestParam(required = false) String certState,
+                                                      @RequestParam(required = false) String auditStatus) {
+        return ApiResult.ok(ledgerService.listStaff(teamId, keyword, certState, auditStatus));
     }
 
     @PostMapping("/staff")
@@ -297,8 +298,9 @@ public class ResourceLedgerController {
 
     @GetMapping("/companies")
     @PreAuthorize("hasAuthority('resource:ledger:view')")
-    public ApiResult<List<TransportCompany>> companies(@RequestParam(required = false) String keyword) {
-        return ApiResult.ok(ledgerService.listCompanies(keyword));
+    public ApiResult<List<TransportCompany>> companies(@RequestParam(required = false) String keyword,
+                                                       @RequestParam(required = false) String auditStatus) {
+        return ApiResult.ok(ledgerService.listCompanies(keyword, auditStatus));
     }
 
     @PostMapping("/companies")

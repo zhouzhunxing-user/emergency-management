@@ -9,6 +9,7 @@ import org.apache.ibatis.annotations.Select;
 @Mapper
 public interface ResourceStockCheckMapper extends BaseMapper<ResourceStockCheck> {
 
-    @Select("SELECT MAX(check_no) FROM emg_resource_stock_check WHERE check_no LIKE CONCAT(#{prefix}, '%')")
+    @Select("SELECT check_no FROM emg_resource_stock_check WHERE check_no LIKE CONCAT(#{prefix}, '%') "
+            + "ORDER BY LENGTH(check_no) DESC, check_no DESC LIMIT 1")
     String selectMaxCheckNo(@Param("prefix") String prefix);
 }

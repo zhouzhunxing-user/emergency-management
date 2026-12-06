@@ -9,6 +9,7 @@ import org.apache.ibatis.annotations.Select;
 @Mapper
 public interface ResourceTransferMapper extends BaseMapper<ResourceTransfer> {
 
-    @Select("SELECT MAX(transfer_no) FROM emg_resource_transfer WHERE transfer_no LIKE CONCAT(#{prefix}, '%')")
+    @Select("SELECT transfer_no FROM emg_resource_transfer WHERE transfer_no LIKE CONCAT(#{prefix}, '%') "
+            + "ORDER BY LENGTH(transfer_no) DESC, transfer_no DESC LIMIT 1")
     String selectMaxTransferNo(@Param("prefix") String prefix);
 }

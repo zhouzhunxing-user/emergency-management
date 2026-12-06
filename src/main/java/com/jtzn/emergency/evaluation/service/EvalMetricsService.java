@@ -302,6 +302,7 @@ public class EvalMetricsService {
         DateRange range = range(context.period());
         List<ResourceTransfer> rows = transferMapper.selectList(new LambdaQueryWrapper<ResourceTransfer>()
                 .eq(ResourceTransfer::getOrgId, context.orgId())
+                .in(ResourceTransfer::getStatus, List.of("OUTBOUND", "SIGNED", "RETURNED"))
                 .isNotNull(ResourceTransfer::getOutTime)
                 .between(range != null, ResourceTransfer::getCreateTime,
                         range == null ? null : range.start().atStartOfDay(),

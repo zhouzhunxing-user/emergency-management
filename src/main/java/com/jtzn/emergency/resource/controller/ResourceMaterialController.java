@@ -57,7 +57,7 @@ public class ResourceMaterialController {
     // ------------------------------------------------------------------ 分类与仓库
 
     @GetMapping("/categories")
-    @PreAuthorize("hasAuthority('resource:material:list')")
+    @PreAuthorize("hasAnyAuthority('resource:material:list', 'resource:category:edit', 'resource:setting:edit')")
     public ApiResult<List<ResourceCategory>> categories() {
         return ApiResult.ok(materialService.listCategories());
     }
@@ -82,7 +82,7 @@ public class ResourceMaterialController {
     }
 
     @GetMapping("/warehouses")
-    @PreAuthorize("hasAuthority('resource:material:list')")
+    @PreAuthorize("hasAnyAuthority('resource:material:list', 'resource:warehouse:edit', 'resource:setting:edit')")
     public ApiResult<List<ResourceWarehouse>> warehouses() {
         return ApiResult.ok(materialService.listWarehouses());
     }
@@ -109,7 +109,7 @@ public class ResourceMaterialController {
     // ------------------------------------------------------------------ 物资台账
 
     @GetMapping("/materials")
-    @PreAuthorize("hasAuthority('resource:material:list')")
+    @PreAuthorize("hasAnyAuthority('resource:material:list', 'resource:share:view', 'resource:share:export')")
     public ApiResult<List<Map<String, Object>>> materials(@RequestParam(required = false) String keyword,
                                                           @RequestParam(required = false) Long categoryId,
                                                           @RequestParam(required = false) Long warehouseId,

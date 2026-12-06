@@ -12,6 +12,7 @@ import org.springframework.util.StringUtils;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -23,6 +24,9 @@ import java.util.regex.Pattern;
 public class TemplateService {
 
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{(\\w+)}");
+
+    /** 合法模板类型：通知 / 导入 / 预案 / 报告，报告类模板已正式启用。 */
+    private static final Set<String> TEMPLATE_TYPES = Set.of("NOTICE", "IMPORT", "PLAN", "REPORT");
 
     private final ResourceTemplateMapper templateMapper;
     private final ResourceSupport support;
@@ -44,19 +48,30 @@ public class TemplateService {
                 || !StringUtils.hasText(request.getTemplateName())) {
             throw new ServiceException("模板类型、编码和名称不能为空");
         }
-        if (request.getTemplateId() == null) {
-            request.setOrgId(support.currentOrgId());
-            request.setEnabled(request.getEnabled() == null ? 1 : request.getEnabled());
-            templateMapper.insert(request);
-            return request.getTemplateId();
+        String type = request.getTemplateType().strip();
+        if (!TEMPLATE_TYPES.contains(type)) {
+            throw new ServiceException("模板类型不合法，仅支持通知/导入/预案/报告四类模板");
         }
-        ResourceTemplate entity = templateMapper.selectById(request.getTemplateId());
-        if (entity == null || !support.currentOrgId().equals(entity.getOrgId())) {
-            throw new ServiceException("全局模板只读，不能修改");
+        request.setTemplateType(type);
+        request.setTemplateCode(request.getTemplateCode().strip());
+        try {
+            if (request.getTemplateId() == null) {
+                request.setOrgId(support.currentOrgId());
+                request.setEnabled(request.getEnabled() == null ? 1 : request.getEnabled());
+                templateMapper.insert(request);
+                return request.getTemplateId();
+            }
+            ResourceTemplate entity = templateMapper.selectById(request.getTemplateId());
+            if (entity == null || !support.currentOrgId().equals(entity.getOrgId())) {
+                throw new ServiceException("全局模板只读，不能修改");
+            }
+            request.setOrgId(entity.getOrgId());
+            templateMapper.updateById(request);
+            return entity.getTemplateId();
+        } catch (org.springframework.dao.DuplicateKeyException ex) {
+            // uk_template_code(org_id, template_type, template_code) 冲突时给出可读提示，避免 500
+            throw new ServiceException("当前机构已存在相同类型的模板编码，请检查");
         }
-        request.setOrgId(entity.getOrgId());
-        templateMapper.updateById(request);
-        return entity.getTemplateId();
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -66,6 +81,10 @@ public class TemplateService {
         if (entity == null || !support.currentOrgId().equals(entity.getOrgId())) {
             throw new ServiceException("全局模板只读，不能删除");
         }
+        // 逻辑删除后唯一键仍然占位，先把编码改写为「原名#D主键」释放编码，支持后续同编码重建
+        templateMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<ResourceTemplate>()
+                .eq(ResourceTemplate::getTemplateId, id)
+                .setSql("template_code = CONCAT(LEFT(template_code, 44), '#D', template_id)"));
         templateMapper.deleteById(id);
     }
 

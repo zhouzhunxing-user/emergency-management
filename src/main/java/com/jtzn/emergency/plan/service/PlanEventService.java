@@ -88,6 +88,8 @@ public class PlanEventService {
     private final ResourceMaterialMapper materialMapper;
     private final ResourceStockMoveMapper moveMapper;
     private final ResourceWarehouseMapper warehouseMapper;
+    private final com.jtzn.emergency.resource.mapper.ResourceTransferMapper resourceTransferMapper;
+    private final com.jtzn.emergency.resource.mapper.ResourceTransferLogMapper resourceTransferLogMapper;
     private final ResourceLedgerService resourceLedgerService;
     private final PlanSupport support;
     private final EventOutcomeMapper outcomeMapper;
@@ -416,7 +418,7 @@ public class PlanEventService {
             row.put("nodes", nodes);
             row.put("tasks", tasks);
             row.put("resources", matchResources(event.getOrgId(), refs));
-            row.put("staff", matchStaff(event.getOrgId(), rules, !plainPhone));
+            row.put("staff", matchStaff(event.getOrgId(), rules, !plainPhone, event.getEventType()));
             row.put("staffGap", staffGap(row.get("staff"), rules));
             candidates.add(row);
         }
@@ -473,7 +475,7 @@ public class PlanEventService {
             row.put("nodes", nodes);
             row.put("tasks", tasks);
             row.put("resources", matchResources(event.getOrgId(), refs));
-            row.put("staff", matchStaff(event.getOrgId(), rules, !plainPhone));
+            row.put("staff", matchStaff(event.getOrgId(), rules, !plainPhone, event.getEventType()));
             row.put("staffGap", staffGap(row.get("staff"), rules));
             candidates.add(row);
         }
@@ -580,7 +582,7 @@ public class PlanEventService {
         disposal.setNodesJson(support.toJson(toNodeMaps(nodes)));
         disposal.setTasksJson(support.toJson(toTaskMaps(tasks)));
         disposal.setResourcesJson(support.toJson(matchResources(event.getOrgId(), refs)));
-        disposal.setStaffJson(support.toJson(matchStaff(event.getOrgId(), rules, false)));
+        disposal.setStaffJson(support.toJson(matchStaff(event.getOrgId(), rules, false, event.getEventType())));
         disposal.setAdjustmentsJson("[]");
         disposalMapper.insert(disposal);
 
@@ -866,9 +868,50 @@ public class PlanEventService {
         }
         event.setStatus("CANCELED");
         eventMapper.updateById(event);
+        cancelResourceDocsForEvent(event);
         resourceLedgerService.releaseStaffForEvent(eventId, "CANCELLED");
         addLog(event, "CANCEL", "误报作废", reason.strip(), support.userName());
         syncDutyRecords(event, false);
+    }
+
+    /**
+     * R-10：事件误报作废时联动止血在途资源单据，避免作废事件继续占用/消耗物资。
+     * <p>① 待审批出入库单直接驳回；② 待审批/已审批未出库的调拨单取消并补一条流转日志。</p>
+     *
+     * @param event 已作废的事件
+     */
+    private void cancelResourceDocsForEvent(PlanEvent event) {
+        Long eventId = event.getEventId();
+        moveMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<
+                        com.jtzn.emergency.resource.entity.ResourceStockMove>()
+                .eq(com.jtzn.emergency.resource.entity.ResourceStockMove::getEventId, eventId)
+                .eq(com.jtzn.emergency.resource.entity.ResourceStockMove::getStatus, "PENDING")
+                .set(com.jtzn.emergency.resource.entity.ResourceStockMove::getStatus, "REJECTED")
+                .setSql("note = CONCAT(COALESCE(note, ''), '；关联应急事件已误报作废，自动驳回')"));
+        List<com.jtzn.emergency.resource.entity.ResourceTransfer> transfers =
+                resourceTransferMapper.selectList(new LambdaQueryWrapper<
+                                com.jtzn.emergency.resource.entity.ResourceTransfer>()
+                        .eq(com.jtzn.emergency.resource.entity.ResourceTransfer::getEventId, eventId)
+                        .in(com.jtzn.emergency.resource.entity.ResourceTransfer::getStatus,
+                                List.of("PENDING", "APPROVED")));
+        for (com.jtzn.emergency.resource.entity.ResourceTransfer transfer : transfers) {
+            resourceTransferMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<
+                            com.jtzn.emergency.resource.entity.ResourceTransfer>()
+                    .eq(com.jtzn.emergency.resource.entity.ResourceTransfer::getTransferId, transfer.getTransferId())
+                    .in(com.jtzn.emergency.resource.entity.ResourceTransfer::getStatus,
+                            List.of("PENDING", "APPROVED"))
+                    .set(com.jtzn.emergency.resource.entity.ResourceTransfer::getStatus, "CANCELLED")
+                    .set(com.jtzn.emergency.resource.entity.ResourceTransfer::getRejectReason,
+                            "关联应急事件已误报作废，自动取消"));
+            com.jtzn.emergency.resource.entity.ResourceTransferLog log =
+                    new com.jtzn.emergency.resource.entity.ResourceTransferLog();
+            log.setOrgId(transfer.getFromOrgId() == null ? transfer.getOrgId() : transfer.getFromOrgId());
+            log.setTransferId(transfer.getTransferId());
+            log.setAction("CANCEL");
+            log.setOperator(support.userName());
+            log.setRemark("关联应急事件已误报作废，自动取消");
+            resourceTransferLogMapper.insert(log);
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -1365,8 +1408,14 @@ public class PlanEventService {
         return rows;
     }
 
-    private List<Map<String, Object>> matchStaff(Long orgId, List<PlanStaffRule> rules, boolean maskPhone) {
+    private List<Map<String, Object>> matchStaff(Long orgId, List<PlanStaffRule> rules, boolean maskPhone,
+                                                 String eventType) {
         List<RescueStaff> pool = resourceLedgerService.availableStaffForOrg(orgId);
+        // 必备资质已全部过期的人员不参与方案匹配，避免把过期持证人员排进处置方案
+        Set<Long> expired = resourceLedgerService.expiredRequiredCertStaffIds(orgId, eventType);
+        if (!expired.isEmpty()) {
+            pool = pool.stream().filter(staff -> !expired.contains(staff.getStaffId())).toList();
+        }
         Map<Long, RescueStaff> availableMap = pool.stream()
                 .collect(java.util.stream.Collectors.toMap(RescueStaff::getStaffId, s -> s, (a, b) -> a));
         List<Map<String, Object>> rows = new ArrayList<>();

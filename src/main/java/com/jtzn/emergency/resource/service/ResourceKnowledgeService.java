@@ -39,6 +39,13 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ResourceKnowledgeService {
 
+    /** 业务时区：所有落库时间统一按北京时间，避免服务器时区漂移。 */
+    private static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Shanghai");
+    /** 共享台账 scope 列长度上限（留出余量，避免超长导致插入 500）。 */
+    private static final int SCOPE_MAX = 950;
+    /** 共享台账 target 列长度上限。 */
+    private static final int TARGET_MAX = 200;
+
     private final KnowledgeDocMapper docMapper;
     private final KnowledgeVersionMapper versionMapper;
     private final ResourceShareRuleMapper shareRuleMapper;
@@ -51,8 +58,11 @@ public class ResourceKnowledgeService {
     // ------------------------------------------------------------------ 文献
 
     public List<KnowledgeDoc> listDocs(String keyword, String category, String status, Boolean sharedOnly) {
+        // 本级/下级机构文献 + 全平台「已发布且对外共享」文献，实现真共享跨机构可读
         List<KnowledgeDoc> list = docMapper.selectList(new LambdaQueryWrapper<KnowledgeDoc>()
-                .in(KnowledgeDoc::getOrgId, support.readableOrgIds())
+                .and(wrapper -> wrapper.in(KnowledgeDoc::getOrgId, support.readableOrgIds())
+                        .or(shared -> shared.eq(KnowledgeDoc::getDocStatus, "PUBLISHED")
+                                .eq(KnowledgeDoc::getShared, 1)))
                 .eq(StringUtils.hasText(category), KnowledgeDoc::getCategory, category)
                 .eq(StringUtils.hasText(status), KnowledgeDoc::getDocStatus, status)
                 .eq(Boolean.TRUE.equals(sharedOnly), KnowledgeDoc::getShared, 1)
@@ -97,13 +107,24 @@ public class ResourceKnowledgeService {
         if ("PENDING".equals(entity.getDocStatus())) {
             throw new ServiceException("待审核文献不能直接编辑，请等待审核完成");
         }
-        request.setOrgId(entity.getOrgId());
-        request.setOwnerName(entity.getOwnerName());
-        request.setVersion(nextVersion(entity.getVersion()));
+        // 白名单更新：只允许改内容字段，客户端不能覆盖 downloads/publishTime/dataSource 等系统字段
+        String version = "PUBLISHED".equals(entity.getDocStatus())
+                ? nextVersion(entity.getVersion()) : entity.getVersion();
+        docMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KnowledgeDoc>()
+                .eq(KnowledgeDoc::getDocId, entity.getDocId())
+                .set(KnowledgeDoc::getTitle, request.getTitle())
+                .set(KnowledgeDoc::getCategory, request.getCategory())
+                .set(KnowledgeDoc::getTags, request.getTags())
+                .set(KnowledgeDoc::getSummary, request.getSummary())
+                .set(KnowledgeDoc::getContent, request.getContent())
+                .set(KnowledgeDoc::getDocStatus, "DRAFT")
+                .set(KnowledgeDoc::getVersion, version)
+                // 退回编辑必须显式清空审核痕迹与共享标记，否则重新提交后仍带旧审核人/旧共享状态
+                .set(KnowledgeDoc::getReviewer, null)
+                .set(KnowledgeDoc::getReviewNote, null)
+                .set(KnowledgeDoc::getShared, 0));
+        request.setVersion(version);
         request.setDocStatus("DRAFT");
-        request.setReviewer(null);
-        request.setReviewNote(null);
-        docMapper.updateById(request);
         appendVersion(request, "内容更新", "DRAFT");
         return entity.getDocId();
     }
@@ -222,10 +243,9 @@ public class ResourceKnowledgeService {
         if (!StringUtils.hasText(target)) {
             throw new ServiceException("请填写接收方");
         }
-        List<Map<String, Object>> rows = materialService.listMaterials(null, null, null, false).stream()
-                .filter(row -> materialIds.contains((Long) row.get("materialId"))).toList();
+        List<Map<String, Object>> rows = shareableMaterials(materialIds);
         if (rows.isEmpty()) {
-            throw new ServiceException("勾选的资源不存在");
+            throw new ServiceException("勾选的资源不存在或已停用");
         }
         boolean isText = "TEXT".equalsIgnoreCase(format);
         String content;
@@ -245,13 +265,12 @@ public class ResourceKnowledgeService {
         }
         ResourceShareRecord record = new ResourceShareRecord();
         record.setOrgId(support.currentOrgId());
-        record.setTarget(target);
+        record.setTarget(truncate(target.strip(), TARGET_MAX));
         record.setChannel(StringUtils.hasText(channel) ? channel : "业务版移动端");
         record.setShareMode(StringUtils.hasText(mode) ? mode : "MANUAL");
-        record.setScope(rows.stream().map(row -> row.get("materialName") + " " + row.get("quantity") + safe(row.get("unit")))
-                .collect(Collectors.joining("、")));
+        record.setScope(shareScope(rows));
         record.setFormat(isText ? "TEXT" : "CSV");
-        record.setShareTime(LocalDateTime.now());
+        record.setShareTime(LocalDateTime.now(BUSINESS_ZONE));
         record.setRecordStatus("PENDING");
         record.setOperator(support.userName());
         shareRecordMapper.insert(record);
@@ -281,21 +300,19 @@ public class ResourceKnowledgeService {
         if (materialIds == null || materialIds.isEmpty()) {
             throw new ServiceException("请勾选需要共享的资源");
         }
-        List<Map<String, Object>> rows = materialService.listMaterials(null, null, null, false).stream()
-                .filter(row -> materialIds.contains((Long) row.get("materialId"))).toList();
+        List<Map<String, Object>> rows = shareableMaterials(materialIds);
         if (rows.isEmpty()) {
-            throw new ServiceException("勾选的资源不存在");
+            throw new ServiceException("勾选的资源不存在或已停用");
         }
         String text = formatShareTextBody(rows);
         ResourceShareRecord record = new ResourceShareRecord();
         record.setOrgId(support.currentOrgId());
-        record.setTarget(StringUtils.hasText(target) ? target.strip() : "群消息共享");
-        record.setChannel(StringUtils.hasText(channel) ? channel.strip() : "微信群");
+        record.setTarget(truncate(StringUtils.hasText(target) ? target.strip() : "群消息共享", TARGET_MAX));
+        record.setChannel(normalizeChannel(channel));
         record.setShareMode("MANUAL");
-        record.setScope(rows.stream().map(row -> row.get("materialName") + " " + row.get("quantity") + safe(row.get("unit")))
-                .collect(Collectors.joining("、")));
+        record.setScope(shareScope(rows));
         record.setFormat("TEXT");
-        record.setShareTime(LocalDateTime.now());
+        record.setShareTime(LocalDateTime.now(BUSINESS_ZONE));
         record.setRecordStatus("SENT");
         record.setOperator(support.userName());
         shareRecordMapper.insert(record);
@@ -304,25 +321,81 @@ public class ResourceKnowledgeService {
 
     private String formatShareTextBody(List<Map<String, Object>> rows) {
         StringBuilder text = new StringBuilder("【应急资源信息共享】")
-                .append(LocalDateTime.now().toLocalDate()).append(' ').append(support.orgName(support.currentOrgId()))
+                .append(LocalDateTime.now(BUSINESS_ZONE).toLocalDate()).append(' ')
+                .append(support.orgName(support.currentOrgId()))
                 .append('\n');
         for (int i = 0; i < rows.size(); i++) {
             Map<String, Object> row = rows.get(i);
-            text.append(i + 1).append(". ").append(row.get("materialName")).append(' ')
-                    .append(safe(row.get("spec"))).append("：").append(row.get("quantity"))
-                    .append(safe(row.get("unit"))).append("，存放于 ").append(safe(row.get("location")))
-                    .append("，负责人 ").append(safe(row.get("ownerName"))).append(' ')
-                    .append(safe(row.get("ownerPhone"))).append('\n');
+            text.append(i + 1).append(". ").append(plain(row.get("materialName"))).append(' ')
+                    .append(plain(row.get("spec"))).append("：").append(plain(row.get("quantity")))
+                    .append(plain(row.get("unit"))).append("，存放于 ").append(plain(row.get("location")))
+                    .append("，负责人 ").append(plain(row.get("ownerName"))).append(' ')
+                    .append(plain(row.get("ownerPhone"))).append('\n');
         }
         text.append("请各单位按需对接，收到请回复。");
         return text.toString();
+    }
+
+    /**
+     * 只保留当前可读机构范围内的「启用」物资，停用/已删除物资不允许再对外共享。
+     */
+    private List<Map<String, Object>> shareableMaterials(List<Long> materialIds) {
+        java.util.Set<Long> readable = support.readableOrgIds();
+        return materialService.listMaterials(null, null, null, false).stream()
+                .filter(row -> materialIds.contains((Long) row.get("materialId")))
+                .filter(row -> Integer.valueOf(1).equals(row.get("status")))
+                .filter(row -> row.get("orgId") == null || readable.contains((Long) row.get("orgId")))
+                .toList();
+    }
+
+    /**
+     * 共享范围摘要：写入台账前按列宽安全截断，超长时改为「…等共 N 项」。
+     */
+    private String shareScope(List<Map<String, Object>> rows) {
+        String text = rows.stream()
+                .map(row -> plain(row.get("materialName")) + " " + plain(row.get("quantity")) + plain(row.get("unit")))
+                .collect(Collectors.joining("、"));
+        if (text.length() <= SCOPE_MAX) {
+            return text;
+        }
+        String suffix = "…等共" + rows.size() + "项";
+        int keep = Math.max(0, SCOPE_MAX - suffix.length());
+        return text.substring(0, keep) + suffix;
+    }
+
+    /** 群消息渠道归一：历史「邻省推送」实为微信群转发，统一落「微信群」。 */
+    private String normalizeChannel(String channel) {
+        if (!StringUtils.hasText(channel)) {
+            return "微信群";
+        }
+        String value = channel.strip();
+        return "邻省推送".equals(value) ? "微信群" : value;
+    }
+
+    private String truncate(String text, int max) {
+        if (text == null) {
+            return null;
+        }
+        return text.length() <= max ? text : text.substring(0, max);
+    }
+
+    /** 纯文本展示用：不做 CSV 公式注入转义，避免正文出现多余的英文单引号。 */
+    private String plain(Object value) {
+        return value == null ? "" : String.valueOf(value);
     }
 
     // ------------------------------------------------------------------ 内部
 
     private KnowledgeDoc requireReadableDoc(Long docId) {
         KnowledgeDoc doc = docMapper.selectById(docId);
-        if (doc == null || !support.readableOrgIds().contains(doc.getOrgId())) {
+        if (doc == null) {
+            throw new ServiceException("文献不存在或不在当前范围");
+        }
+        boolean readable = support.readableOrgIds().contains(doc.getOrgId());
+        // 已发布且对外共享的文献全平台可读
+        boolean sharedPublished = "PUBLISHED".equals(doc.getDocStatus())
+                && Integer.valueOf(1).equals(doc.getShared());
+        if (!readable && !sharedPublished) {
             throw new ServiceException("文献不存在或不在当前范围");
         }
         return doc;

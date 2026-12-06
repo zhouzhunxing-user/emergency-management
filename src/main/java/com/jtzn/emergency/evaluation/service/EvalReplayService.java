@@ -328,6 +328,7 @@ public class EvalReplayService {
 
         transferMapper.selectList(new LambdaQueryWrapper<ResourceTransfer>()
                         .eq(ResourceTransfer::getEventId, eventId)
+                        .in(ResourceTransfer::getStatus, List.of("OUTBOUND", "SIGNED", "RETURNED"))
                         .orderByAsc(ResourceTransfer::getTransferId)).forEach(transfer -> {
                     add(nodes, "DISPOSE", transfer.getOutTime(), "物资调拨：" + safe(transfer.getTransferNo()) + "（出库）",
                             transfer.getReason(), transfer.getApplicant(), 0, null);

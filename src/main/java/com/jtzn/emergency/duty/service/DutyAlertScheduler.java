@@ -153,7 +153,7 @@ public class DutyAlertScheduler {
     }
 
     /**
-     * 应急人员资质有效期不足 60 天时，按机构汇总提醒资源管理员。
+     * 应急人员资质到期提醒：涵盖「已过期」与「warnDays 天内到期」，按机构汇总提醒资源管理员与本人。
      *
      * @param now 当前时间
      */
@@ -164,23 +164,35 @@ public class DutyAlertScheduler {
                         new MapSqlParameterSource())
                 .forEach(row -> warnDays.put(((Number) row.get("orgId")).longValue(),
                         ((Number) row.get("warnDays")).intValue()));
+        // 联表人员表去孤儿：人员已删除或已转机构的资质不再提醒
         List<Long> orgIds = jdbc.queryForList(
-                "SELECT DISTINCT org_id FROM emg_resource_staff_cert WHERE deleted=0",
+                "SELECT DISTINCT c.org_id FROM emg_resource_staff_cert c"
+                        + " INNER JOIN emg_resource_rescue_staff s"
+                        + " ON s.staff_id=c.staff_id AND s.deleted=0"
+                        + " WHERE c.deleted=0 AND c.expire_date IS NOT NULL",
                 new MapSqlParameterSource(), Long.class);
         for (Long orgId : orgIds) {
             int days = warnDays.getOrDefault(orgId, 60);
             List<Map<String, Object>> rows = jdbc.queryForList(
-                    "SELECT COUNT(*) certCount, MIN(expire_date) nearest"
-                            + " FROM emg_resource_staff_cert"
-                            + " WHERE org_id=:orgId AND deleted=0 AND expire_date IS NOT NULL"
-                            + " AND expire_date BETWEEN :today AND :limit",
+                    "SELECT COUNT(DISTINCT c.staff_id) certCount, MIN(c.expire_date) nearest"
+                            + " FROM emg_resource_staff_cert c"
+                            + " INNER JOIN emg_resource_rescue_staff s"
+                            + " ON s.staff_id=c.staff_id AND s.deleted=0"
+                            + " WHERE c.org_id=:orgId AND c.deleted=0 AND c.expire_date IS NOT NULL"
+                            // 已过期（<= 今天）与即将到期统一纳入，避免过期后反而静默
+                            + " AND c.expire_date <= :limit",
                     new MapSqlParameterSource("orgId", orgId)
-                            .addValue("today", today).addValue("limit", today.plusDays(days)));
+                            .addValue("limit", today.plusDays(days)));
             if (rows.isEmpty() || ((Number) rows.get(0).get("certCount")).longValue() == 0) {
                 continue;
             }
             Set<Long> receivers = new LinkedHashSet<>(
-                    dutyNoticeService.receiversByPermission(orgId, "resource:ledger:view"));
+                    dutyNoticeService.receiversByPermission(orgId, "resource:staff:cert"));
+            if (receivers.isEmpty()) {
+                receivers.addAll(dutyNoticeService.receiversByPermission(orgId, "resource:staff:edit"));
+            }
+            // 同步通知资质本人：按人员手机号匹配本机构启用账号
+            receivers.addAll(staffUserIdsByPhone(orgId, today.plusDays(days)));
             receivers.remove(null);
             if (receivers.isEmpty()) {
                 continue;
@@ -191,21 +203,47 @@ public class DutyAlertScheduler {
             vars.put("count", String.valueOf(count));
             vars.put("nearest", String.valueOf(rows.get(0).get("nearest")));
             vars.put("warnDays", String.valueOf(days));
-            String title = templateService.title(orgId, "RESOURCE_CERT_EXPIRING", vars);
-            String content = templateService.content(orgId, "RESOURCE_CERT_EXPIRING", vars);
+            String title = templateService.title(orgId, SCENE_RESOURCE_CERT, vars);
+            String content = templateService.content(orgId, SCENE_RESOURCE_CERT, vars);
             dutyNoticeService.push(DutyNoticeMessage.builder()
                     .sceneCode(SCENE_RESOURCE_CERT)
                     .orgId(orgId)
                     .bizType("RESOURCE_CERT")
                     .bizId(orgId)
-                    .bizPath("/resource/ledger?tab=staff&certState=EXPIRING")
-                    .title(title == null ? "应急人员资质到期提醒：" + count + " 项" : title)
+                    .bizPath("/resource/ledger?tab=staff&subTab=person&certState=WARN")
+                    .title(title == null ? "应急人员资质到期提醒：" + count + " 人" : title)
                     .content(content == null
                             ? "最近到期日期 " + rows.get(0).get("nearest") + "，请及时安排续期或补充人员" : content)
                     .dedupKey("RESOURCE_CERT_EXPIRING:" + orgId + ":" + today)
                     .receiverIds(new ArrayList<>(receivers))
                     .build());
         }
+    }
+
+    /**
+     * 资质即将到期/已过期人员对应的本机构启用账号，用于把提醒同步发给本人。
+     *
+     * @param orgId 机构ID
+     * @param limit 到期上限日期
+     * @return 用户ID集合
+     */
+    private Set<Long> staffUserIdsByPhone(Long orgId, LocalDate limit) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT DISTINCT u.user_id userId FROM emg_resource_staff_cert c"
+                        + " INNER JOIN emg_resource_rescue_staff s"
+                        + " ON s.staff_id=c.staff_id AND s.deleted=0"
+                        + " INNER JOIN sys_user u ON u.org_id=s.org_id AND u.deleted=0 AND u.status=1"
+                        + " AND REPLACE(TRIM(s.phone),' ','')=REPLACE(TRIM(u.phone),' ','')"
+                        + " WHERE c.org_id=:orgId AND c.deleted=0 AND c.expire_date IS NOT NULL"
+                        + " AND s.phone IS NOT NULL AND TRIM(s.phone)<>'' AND c.expire_date <= :limit",
+                new MapSqlParameterSource("orgId", orgId).addValue("limit", limit));
+        Set<Long> ids = new LinkedHashSet<>();
+        for (Map<String, Object> row : rows) {
+            if (row.get("userId") != null) {
+                ids.add(((Number) row.get("userId")).longValue());
+            }
+        }
+        return ids;
     }
 
     private String orgName(Long orgId) {

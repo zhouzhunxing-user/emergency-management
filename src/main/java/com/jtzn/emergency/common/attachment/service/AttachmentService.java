@@ -8,6 +8,9 @@ import com.jtzn.emergency.common.attachment.pojo.AttachmentVO;
 import com.jtzn.emergency.common.file.FileStorageService;
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.resource.entity.KnowledgeDoc;
+import com.jtzn.emergency.resource.mapper.KnowledgeDocMapper;
+import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import lombok.RequiredArgsConstructor;
@@ -43,6 +46,10 @@ public class AttachmentService {
     private final FileStorageService fileStorageService;
     private final BizScope bizScope;
     private final SysUserMapper userMapper;
+    /** 知识文献附件需要回查文献归属与发布共享状态；单向依赖，无循环引用。 */
+    private final KnowledgeDocMapper knowledgeDocMapper;
+
+    private static final String KNOWLEDGE = "KNOWLEDGE";
 
     /**
      * 查询某业务对象的附件。
@@ -55,6 +62,9 @@ public class AttachmentService {
         AttachmentBizType type = AttachmentBizType.of(bizType);
         if (bizId == null) {
             throw new ServiceException("业务对象ID不能为空");
+        }
+        if (KNOWLEDGE.equals(type.name())) {
+            assertKnowledgeReadable(bizId);
         }
         List<Attachment> rows = attachmentMapper.selectList(new LambdaQueryWrapper<Attachment>()
                 .eq(Attachment::getBizType, type.name())
@@ -83,6 +93,9 @@ public class AttachmentService {
             throw new ServiceException("业务对象ID不能为空");
         }
         bizScope.assertLocalWrite();
+        if (KNOWLEDGE.equals(type.name())) {
+            assertKnowledgeWritable(bizId);
+        }
         Long orgId = bizScope.currentOrgId();
         FileStorageService.StoredFile stored = fileStorageService.store(file, type.name());
         Attachment attachment = new Attachment();
@@ -115,7 +128,11 @@ public class AttachmentService {
      */
     public ResponseEntity<Resource> download(Long attachmentId) {
         Attachment attachment = requireAttachment(attachmentId);
-        bizScope.assertReadable(attachment.getOrgId());
+        if (KNOWLEDGE.equals(attachment.getBizType())) {
+            assertKnowledgeReadable(attachment.getBizId());
+        } else if (!bizScope.readableOrgIds().contains(attachment.getOrgId())) {
+            throw new AccessDeniedException("附件不存在或不在当前范围");
+        }
         Path file = fileStorageService.load(attachment.getFilePath());
         try {
             InputStream inputStream = java.nio.file.Files.newInputStream(file);
@@ -142,15 +159,74 @@ public class AttachmentService {
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long attachmentId) {
         Attachment attachment = requireAttachment(attachmentId);
-        bizScope.assertReadable(attachment.getOrgId());
+        if (!bizScope.readableOrgIds().contains(attachment.getOrgId())) {
+            throw new AccessDeniedException("附件不存在或不在当前范围");
+        }
         bizScope.assertLocalWrite();
-        if (!bizScope.isPlatformAdmin()
+        boolean knowledge = KNOWLEDGE.equals(attachment.getBizType());
+        if (knowledge) {
+            // 文献附件严格限定本机构，并需文献仍可维护（待审文献禁止增删附件）
+            assertKnowledgeWritable(attachment.getBizId());
+            if (!Objects.equals(bizScope.currentOrgId(), attachment.getOrgId())) {
+                throw new AccessDeniedException("只能维护本机构文献的附件");
+            }
+            boolean manageable = SecurityUtils.hasAuthority("resource:knowledge:edit")
+                    || SecurityUtils.hasAuthority("resource:knowledge:delete");
+            if (!manageable && !Objects.equals(bizScope.userId(), attachment.getUploadUserId())) {
+                throw new AccessDeniedException("只能删除本人上传的附件");
+            }
+        } else if (!bizScope.isPlatformAdmin()
                 && !Objects.equals(bizScope.userId(), attachment.getUploadUserId())) {
             throw new AccessDeniedException("只能删除本人上传的附件");
         }
         attachmentMapper.deleteById(attachmentId);
         fileStorageService.delete(attachment.getFilePath());
         log.info("附件删除：id={}，bizType={}，bizId={}", attachmentId, attachment.getBizType(), attachment.getBizId());
+    }
+
+    /**
+     * 知识文献附件可读：需文献查看权限，且文献在本级/下级范围内，或为「已发布且对外共享」。
+     *
+     * @param docId 文献ID
+     */
+    private void assertKnowledgeReadable(Long docId) {
+        if (!SecurityUtils.hasAuthority("resource:knowledge:list")) {
+            throw new AccessDeniedException("没有文献查看权限");
+        }
+        KnowledgeDoc doc = docId == null ? null : knowledgeDocMapper.selectById(docId);
+        if (doc == null) {
+            throw new ServiceException("文献不存在或不在当前范围");
+        }
+        boolean readable = bizScope.readableOrgIds().contains(doc.getOrgId());
+        boolean sharedPublished = "PUBLISHED".equals(doc.getDocStatus())
+                && Integer.valueOf(1).equals(doc.getShared());
+        if (!readable && !sharedPublished) {
+            throw new ServiceException("文献不存在或不在当前范围");
+        }
+    }
+
+    /**
+     * 知识文献附件可写：需文献维护权限，文献属本机构且不处于待审核状态。
+     *
+     * @param docId 文献ID
+     */
+    private void assertKnowledgeWritable(Long docId) {
+        boolean writable = SecurityUtils.hasAuthority("resource:knowledge:create")
+                || SecurityUtils.hasAuthority("resource:knowledge:edit")
+                || SecurityUtils.hasAuthority("resource:knowledge:delete");
+        if (!writable) {
+            throw new AccessDeniedException("没有文献维护权限");
+        }
+        KnowledgeDoc doc = docId == null ? null : knowledgeDocMapper.selectById(docId);
+        if (doc == null) {
+            throw new ServiceException("文献不存在或不在当前范围");
+        }
+        if (!Objects.equals(bizScope.currentOrgId(), doc.getOrgId())) {
+            throw new AccessDeniedException("上级只读：请切换为本级机构后操作");
+        }
+        if ("PENDING".equals(doc.getDocStatus())) {
+            throw new ServiceException("待审核文献不能增删附件，请等待审核完成");
+        }
     }
 
     /**

@@ -180,17 +180,26 @@ public class EvalLossService {
                 .eq(EvalCostItem::getSourceType, "AUTO"));
 
         List<EvalCostItem> rows = new ArrayList<>();
+        // 已按出库流水计入 MATERIAL 成本的物资，避免同一台大型设备在 EQUIPMENT 段被二次计费
+        java.util.Set<Long> countedMaterialIds = new java.util.HashSet<>();
+        java.util.Set<String> countedMaterialNames = new java.util.HashSet<>();
         stockMoveMapper.selectList(new LambdaQueryWrapper<ResourceStockMove>()
                         .eq(ResourceStockMove::getEventId, task.getEventId())
                         .eq(ResourceStockMove::getMoveType, "OUT")
                         .eq(ResourceStockMove::getStatus, "ACCEPTED")).forEach(move -> {
                     ResourceMaterial material = materials.get(move.getMaterialId());
-                    EvalCostItem row = costRow(task, "MATERIAL",
-                            material == null ? "应急物资" : material.getMaterialName(),
+                    String materialName = material == null ? "应急物资" : material.getMaterialName();
+                    EvalCostItem row = costRow(task, "MATERIAL", materialName,
                             move.getBatchNo(),
                             nvl(move.getQuantity()), material == null ? null : material.getUnit(),
                             material == null ? BigDecimal.ZERO : nvl(material.getRefPrice()), move.getMoveNo());
                     rows.add(row);
+                    if (move.getMaterialId() != null) {
+                        countedMaterialIds.add(move.getMaterialId());
+                    }
+                    if (StringUtils.hasText(materialName)) {
+                        countedMaterialNames.add(materialName.strip());
+                    }
                 });
 
         PlanDisposal disposal = disposalMapper.selectOne(new LambdaQueryWrapper<PlanDisposal>()
@@ -204,7 +213,14 @@ public class EvalLossService {
                 if (!categoryName.contains("大型")) {
                     continue;
                 }
-                EvalCostItem row = costRow(task, "EQUIPMENT", stringValue(resource.get("name"), "大型救援设备"),
+                // 该大型设备已在出库流水中按 MATERIAL 计费，跳过避免重复计费
+                String equipmentName = stringValue(resource.get("name"), "大型救援设备");
+                if ((materialId != null && countedMaterialIds.contains(materialId))
+                        || (StringUtils.hasText(equipmentName)
+                        && countedMaterialNames.contains(equipmentName.strip()))) {
+                    continue;
+                }
+                EvalCostItem row = costRow(task, "EQUIPMENT", equipmentName,
                         "处置方案快照", decimalValue(resource.get("qty")),
                         stringValue(resource.get("unit"), null), nvl(setting.getEquipmentPrice()), disposal.getDisposalNo());
                 rows.add(row);
