@@ -70,6 +70,12 @@ public class AttachmentService {
                 .eq(Attachment::getBizType, type.name())
                 .eq(Attachment::getBizId, bizId)
                 .orderByAsc(Attachment::getAttachmentId));
+        if (KNOWLEDGE.equals(type.name())) {
+            // F-14：跨机构「已发布 + 对外共享」文献已由 assertKnowledgeReadable 放行，
+            // 其附件归属必然是文献所属机构，不能再按 readableOrgIds 二次过滤，
+            // 否则下级/兄弟机构打开共享文献详情时附件列表恒为空。
+            return rows.stream().map(this::toVO).toList();
+        }
         List<Long> readable = bizScope.readableOrgIds();
         return rows.stream()
                 .filter(row -> readable == null || readable.contains(row.getOrgId()))

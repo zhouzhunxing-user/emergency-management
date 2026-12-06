@@ -123,9 +123,12 @@ public class ResourceKnowledgeService {
                 .set(KnowledgeDoc::getReviewer, null)
                 .set(KnowledgeDoc::getReviewNote, null)
                 .set(KnowledgeDoc::getShared, 0));
-        request.setVersion(version);
-        request.setDocStatus("DRAFT");
-        appendVersion(request, "内容更新", "DRAFT");
+        // F-13：版本记录必须取库内实体（含真实 orgId），不能用客户端请求体。
+        // 否则请求体未传 orgId 时 emg_resource_knowledge_version.org_id（NOT NULL）写入直接 500，
+        // 传伪造 orgId 则把版本记录挂到别的机构名下。
+        entity.setVersion(version);
+        entity.setDocStatus("DRAFT");
+        appendVersion(entity, "内容更新", "DRAFT");
         return entity.getDocId();
     }
 

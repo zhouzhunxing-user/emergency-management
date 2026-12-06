@@ -187,7 +187,7 @@ public class ResourceLedgerService {
         Map<Long, List<StaffCert>> certs = certMapper.selectList(new LambdaQueryWrapper<StaffCert>()
                         .in(StaffCert::getOrgId, orgIds)).stream()
                 .collect(Collectors.groupingBy(StaffCert::getStaffId));
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         int warnDays = settingService.settingOf(support.currentOrgId()).getCertWarnDays();
         List<Map<String, Object>> rows = new ArrayList<>();
         for (RescueStaff item : staff) {
@@ -242,7 +242,7 @@ public class ResourceLedgerService {
         List<StaffCert> rows = certMapper.selectList(new LambdaQueryWrapper<StaffCert>()
                 .eq(StaffCert::getStaffId, staffId)
                 .orderByAsc(StaffCert::getExpireDate));
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         int warnDays = settingService.settingOf(support.currentOrgId()).getCertWarnDays();
         for (StaffCert cert : rows) {
             cert.setState(certStateOf(List.of(cert), today, warnDays));
@@ -618,7 +618,7 @@ public class ResourceLedgerService {
         if (orgIds == null || orgIds.isEmpty()) {
             return List.of();
         }
-        LocalDate baseDate = today == null ? LocalDate.now() : today;
+        LocalDate baseDate = today == null ? LocalDate.now(BUSINESS_ZONE) : today;
         List<RescueStaff> staff = staffMapper.selectList(new LambdaQueryWrapper<RescueStaff>()
                 .in(RescueStaff::getOrgId, orgIds)
                 .eq(RescueStaff::getAuditStatus, "APPROVED")
@@ -662,7 +662,7 @@ public class ResourceLedgerService {
         if (orgId == null) {
             return List.of();
         }
-        return listAvailableStaff(Set.of(orgId), LocalDate.now());
+        return listAvailableStaff(Set.of(orgId), LocalDate.now(BUSINESS_ZONE));
     }
 
     /**
@@ -787,7 +787,7 @@ public class ResourceLedgerService {
         if (required.isEmpty()) {
             return Set.of();
         }
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         List<StaffCert> certs = certMapper.selectList(new LambdaQueryWrapper<StaffCert>()
                 .eq(StaffCert::getOrgId, orgId)
                 .isNotNull(StaffCert::getExpireDate));
@@ -816,7 +816,7 @@ public class ResourceLedgerService {
         }
         Set<String> required = requiredCerts(eventType);
         Set<Long> orgIds = support.readableOrgIds();
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         List<RescueStaff> staff = listAvailableStaff(orgIds, today);
         Map<Long, String> teams = teamMapper.selectList(new LambdaQueryWrapper<RescueTeam>()
                         .in(RescueTeam::getOrgId, orgIds)).stream()
@@ -1344,7 +1344,7 @@ public class ResourceLedgerService {
         long pendingDriver = driverMapper.selectCount(new LambdaQueryWrapper<TransportDriver>()
                 .in(TransportDriver::getOrgId, orgIds).eq(TransportDriver::getAuditStatus, "PENDING"));
         int warnDays = settingService.settingOf(support.currentOrgId()).getCertWarnDays();
-        LocalDate limit = LocalDate.now().plusDays(warnDays);
+        LocalDate limit = LocalDate.now(BUSINESS_ZONE).plusDays(warnDays);
         // 与人员列表「已过期/即将到期」筛选口径对齐，按人员去重统计
         long certExpiring = certMapper.selectList(new LambdaQueryWrapper<StaffCert>()
                         .select(StaffCert::getStaffId)

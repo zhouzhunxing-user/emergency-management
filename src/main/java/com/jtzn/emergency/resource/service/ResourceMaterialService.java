@@ -209,7 +209,7 @@ public class ResourceMaterialService {
             throw new ServiceException("仓库未匹配，请先在仓库台账中维护");
         }
         warehouse.setIotStatus("ONLINE");
-        warehouse.setLastSync(LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
+        warehouse.setLastSync(LocalDateTime.now(BUSINESS_ZONE).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
         warehouseMapper.updateById(warehouse);
         boolean hasMaterial = record.getMaterialId() != null || StringUtils.hasText(record.getMaterialName());
         if (!hasMaterial) {
@@ -242,7 +242,7 @@ public class ResourceMaterialService {
         move.setBatchNo(record.getBatchNo());
         move.setWarehouseId(warehouse.getWarehouseId());
         move.setOperator("物联中台");
-        move.setMoveTime(record.getOccurredAt() == null ? LocalDateTime.now() : record.getOccurredAt());
+        move.setMoveTime(record.getOccurredAt() == null ? LocalDateTime.now(BUSINESS_ZONE) : record.getOccurredAt());
         move.setStatus("ACCEPTED");
         move.setDataSource("IOT");
         move.setNote("物联库存同步：原库存 " + before.stripTrailingZeros().toPlainString() + material.getUnit());
@@ -410,7 +410,7 @@ public class ResourceMaterialService {
      * 本月使用量：已通过的出库单 + 已出库调拨，按物资汇总。
      */
     private Map<Long, BigDecimal> monthUsage(Set<Long> orgIds) {
-        LocalDateTime monthStart = LocalDate.now().withDayOfMonth(1).atStartOfDay();
+        LocalDateTime monthStart = LocalDate.now(BUSINESS_ZONE).withDayOfMonth(1).atStartOfDay();
         Map<Long, BigDecimal> usage = new HashMap<>();
         moveMapper.selectList(new LambdaQueryWrapper<ResourceStockMove>()
                         .in(ResourceStockMove::getOrgId, orgIds)
@@ -466,7 +466,7 @@ public class ResourceMaterialService {
         if (targetOrgId != null) {
             orgIds.add(targetOrgId);
         }
-        LocalDateTime recentSince = LocalDateTime.now().minusDays(90);
+        LocalDateTime recentSince = LocalDateTime.now(BUSINESS_ZONE).minusDays(90);
         return planEventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
                         .in(PlanEvent::getOrgId, orgIds)
                         .ne(PlanEvent::getStatus, "CANCELED")
@@ -1207,7 +1207,7 @@ public class ResourceMaterialService {
         ResourceStockCheck check = new ResourceStockCheck();
         check.setOrgId(warehouse.getOrgId());
         check.setWarehouseId(warehouse.getWarehouseId());
-        check.setCheckDate(request.checkDate() == null ? LocalDate.now() : request.checkDate());
+        check.setCheckDate(request.checkDate() == null ? LocalDate.now(BUSINESS_ZONE) : request.checkDate());
         check.setCheckMethod(method);
         check.setChecker(support.userName());
         check.setAssignee(request.assignee());
@@ -1391,8 +1391,9 @@ public class ResourceMaterialService {
             return;
         }
         ResourceMaterial material = materialMapper.selectById(transfer.getMaterialId());
-        boolean rejectedAfterOutbound = !approved && "REJECTED".equals(transfer.getStatus())
-                && StringUtils.hasText(transfer.getExceptionNote());
+        // F-16：拒收退回只发生在「已出库」之后，用 outTime 判定；
+        // 原先判 exceptionNote 恒为空（拒收只写 rejectReason），导致永远发「被驳回」文案。
+        boolean rejectedAfterOutbound = !approved && transfer.getOutTime() != null;
         Map<String, String> vars = new LinkedHashMap<>();
         vars.put("orgName", support.orgName(transfer.getOrgId()));
         vars.put("transferNo", transfer.getTransferNo());
@@ -1502,6 +1503,8 @@ public class ResourceMaterialService {
                 .content(content)
                 .dedupKey(dedupKey)
                 .receiverIds(new ArrayList<>(receivers))
+                // F-16：显式声明排除操作人，避免「自己审自己」时收到自己刚触发的通知
+                .excludeUserId(support.userId())
                 .build());
     }
 
