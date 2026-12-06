@@ -396,9 +396,8 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         List<DutyScheduleCell> previousCells = loadCells(previous);
         Set<Long> usedGroupIds = previousCells.stream().map(DutyScheduleCell::getGroupId)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
-        List<DutyGroup> orderedGroups = activeGroups.stream()
-                .filter(group -> usedGroupIds.contains(group.getGroupId()))
-                .collect(Collectors.toList());
+        DutyGenerateConfig config = DutyGenerateConfig.fromJson(previous.getGenerateConfig());
+        List<DutyGroup> orderedGroups = orderedPreviousGroups(activeGroups, config, usedGroupIds);
         if (previousShifts.isEmpty() || orderedGroups.size() < previousShifts.size()) {
             applyRecommendedTemplate(vo, active, activeGroups);
             return vo;
@@ -418,10 +417,9 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
             return vo;
         }
         int tailRun = tailRun(pattern, previousMonth);
-        DutyGenerateConfig config = DutyGenerateConfig.fromJson(previous.getGenerateConfig());
         int daysPerTurn = config != null && config.getDaysPerTurn() != null
                 ? config.getDaysPerTurn() : inferDaysPerTurn(pattern, previousMonth);
-        String direction = config != null && config.getDirection() != null ? config.getDirection() : "FORWARD";
+        String direction = resolveInheritedDirection(config, orderedGroups.size(), previousShifts.size());
         int offset = 0;
         Long startGroupId = anchorGroupId;
         if (daysPerTurn > 0 && tailRun >= daysPerTurn) {
@@ -789,29 +787,19 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
                 .collect(Collectors.toMap(DutyGroup::getGroupId, Function.identity(), (a, b) -> a, LinkedHashMap::new));
         int totalChanges = 0;
         int totalSlots = 0;
+        // F-04：只保留通过筛选的已发布月份，供班组公平性与特殊日期统计复用，避免 N×M 次查库
+        List<LedgerMonth> counted = new ArrayList<>();
         for (DutySchedule schedule : schedules) {
             List<DutyScheduleCell> cells = loadCells(schedule);
             List<DutyShift> shifts = monthShifts(schedule);
             Map<Long, String> shiftNames = shifts.stream()
                     .collect(Collectors.toMap(DutyShift::getShiftId, DutyShift::getShiftName, (a, b) -> a));
             Map<Long, List<DutyScheduleMemberSnapshot>> snapshots = snapshots(schedule);
-            Map<Long, DutyGroup> groupMap = groups(orgId, false).stream()
-                    .collect(Collectors.toMap(DutyGroup::getGroupId, Function.identity()));
             int assigned = cells.size();
             int required = YearMonth.parse(schedule.getScheduleMonth()).lengthOfMonth() * shifts.size();
-            int filteredSlots = (int) cells.stream().filter(cell -> {
-                if (groupId != null && !Objects.equals(cell.getGroupId(), groupId)) return false;
-                if (userId != null) {
-                    List<DutyScheduleMemberSnapshot> members = snapshots.get(cell.getGroupId());
-                    if (members == null || members.isEmpty()) {
-                        DutyGroup group = groupMap.get(cell.getGroupId());
-                        return group != null && (Objects.equals(group.getLeaderId(), userId)
-                                || (group.getMemberIds() != null && group.getMemberIds().contains(userId)));
-                    }
-                    return members.stream().anyMatch(member -> Objects.equals(member.getUserId(), userId));
-                }
-                return true;
-            }).count();
+            int filteredSlots = (int) cells.stream()
+                    .filter(cell -> matchesLedgerFilter(cell.getGroupId(), groupId, userId, snapshots, allGroups))
+                    .count();
             if ((groupId != null || userId != null) && filteredSlots == 0) {
                 continue;
             }
@@ -834,23 +822,8 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
             months.add(row);
             totalChanges += row.getChangeCount();
             totalSlots += assigned;
-
             if (STATUS_PUBLISHED.equals(schedule.getStatus())) {
-                for (DutyScheduleCell cell : cells) {
-                    DutyGroup group = groupMap.get(cell.getGroupId());
-                    if (group == null) continue;
-                    DutyScheduleLedgerVO.GroupStatRow stat = groupStats.computeIfAbsent(group.getGroupId(), id -> {
-                        DutyScheduleLedgerVO.GroupStatRow item = new DutyScheduleLedgerVO.GroupStatRow();
-                        item.setGroupId(id);
-                        item.setGroupName(group.getGroupName());
-                        item.setLeaderName(group.getLeaderName());
-                        item.setShiftCounts(new LinkedHashMap<>());
-                        return item;
-                    });
-                    stat.setTotalDays(stat.getTotalDays() + 1);
-                    String shiftName = shiftNames.getOrDefault(cell.getShiftId(), "未知班次");
-                    stat.getShiftCounts().merge(shiftName, 1, Integer::sum);
-                }
+                counted.add(new LedgerMonth(schedule, cells, shiftNames, snapshots));
             }
         }
         summary.setTotalMonths(months.size());
@@ -860,32 +833,63 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         summary.setTotalDutySlots(totalSlots);
         result.setSummary(summary);
         result.setMonths(months);
-        // 特殊日期值班天数与轮休天数按已发布月份计算。
+        // 特殊日期值班天数与轮休天数仅按通过筛选的已发布月份计算。
         Set<LocalDate> specialDates = new HashSet<>();
-        for (DutySchedule schedule : schedules) {
-            if (!STATUS_PUBLISHED.equals(schedule.getStatus())) continue;
-            specialDates.addAll(specialDateList(orgId, YearMonth.parse(schedule.getScheduleMonth())).stream()
+        for (LedgerMonth month : counted) {
+            specialDates.addAll(specialDateList(orgId, YearMonth.parse(month.schedule().getScheduleMonth())).stream()
                     .map(DutySpecialDate::getSpecialDate).toList());
         }
-        for (DutyScheduleLedgerVO.GroupStatRow stat : groupStats.values()) {
-            int specialDays = 0;
-            for (DutySchedule schedule : schedules) {
-                if (!STATUS_PUBLISHED.equals(schedule.getStatus())) continue;
-                for (DutyScheduleCell cell : loadCells(schedule)) {
-                    if (Objects.equals(cell.getGroupId(), stat.getGroupId())
-                            && specialDates.contains(cell.getDutyDate())) {
-                        specialDays++;
-                    }
+        int publishedDays = counted.stream()
+                .mapToInt(month -> YearMonth.parse(month.schedule().getScheduleMonth()).lengthOfMonth()).sum();
+        for (LedgerMonth month : counted) {
+            for (DutyScheduleCell cell : month.cells()) {
+                if (!matchesLedgerFilter(cell.getGroupId(), groupId, userId, month.snapshots(), allGroups)) continue;
+                DutyGroup group = allGroups.get(cell.getGroupId());
+                if (group == null) continue;
+                DutyScheduleLedgerVO.GroupStatRow stat = groupStats.computeIfAbsent(group.getGroupId(), id -> {
+                    DutyScheduleLedgerVO.GroupStatRow item = new DutyScheduleLedgerVO.GroupStatRow();
+                    item.setGroupId(id);
+                    item.setGroupName(group.getGroupName());
+                    item.setLeaderName(group.getLeaderName());
+                    item.setShiftCounts(new LinkedHashMap<>());
+                    return item;
+                });
+                stat.setTotalDays(stat.getTotalDays() + 1);
+                String shiftName = month.shiftNames().getOrDefault(cell.getShiftId(), "未知班次");
+                stat.getShiftCounts().merge(shiftName, 1, Integer::sum);
+                if (specialDates.contains(cell.getDutyDate())) {
+                    stat.setSpecialDateDays(stat.getSpecialDateDays() + 1);
                 }
             }
-            stat.setSpecialDateDays(specialDays);
-            int publishedDays = months.stream().filter(row -> STATUS_PUBLISHED.equals(row.getStatus()))
-                    .mapToInt(row -> YearMonth.parse(row.getScheduleMonth()).lengthOfMonth()).sum();
+        }
+        for (DutyScheduleLedgerVO.GroupStatRow stat : groupStats.values()) {
             stat.setRestDays(Math.max(0, publishedDays - stat.getTotalDays()));
         }
         result.setGroupStats(new ArrayList<>(groupStats.values()));
         return result;
     }
+
+    /**
+     * F-04：台账筛选判定——传 {@code groupId} 时只命中该班组，
+     * 传 {@code userId} 时优先按发布快照中的历史名单匹配，快照缺失再回退当前班组配置。
+     */
+    private boolean matchesLedgerFilter(Long cellGroupId, Long groupId, Long userId,
+            Map<Long, List<DutyScheduleMemberSnapshot>> snapshots, Map<Long, DutyGroup> groupMap) {
+        if (groupId != null && !Objects.equals(cellGroupId, groupId)) return false;
+        if (userId == null) return true;
+        List<DutyScheduleMemberSnapshot> members = snapshots.get(cellGroupId);
+        if (members != null && !members.isEmpty()) {
+            return members.stream().anyMatch(member -> Objects.equals(member.getUserId(), userId));
+        }
+        DutyGroup group = groupMap.get(cellGroupId);
+        return group != null && (Objects.equals(group.getLeaderId(), userId)
+                || (group.getMemberIds() != null && group.getMemberIds().contains(userId)));
+    }
+
+    /** 台账统计上下文：已发布且通过筛选的月份，复用单元格与快照避免重复查库。 */
+    private record LedgerMonth(DutySchedule schedule, List<DutyScheduleCell> cells,
+                               Map<Long, String> shiftNames,
+                               Map<Long, List<DutyScheduleMemberSnapshot>> snapshots) { }
 
     @Override
     public DutyMyScheduleVO my(String month) {
@@ -997,7 +1001,9 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
             throw new ServiceException("排班仍有 " + blockers + " 个阻塞问题，不能发布");
         }
         schedule.setStatus(STATUS_PUBLISHED);
-        schedule.setVersion((schedule.getVersion() == null ? 0 : schedule.getVersion()) + 1);
+        // F-03：首次发布固定为 v1，撤回后重发才在既有版本上递增
+        boolean firstPublish = schedule.getPublishTime() == null;
+        schedule.setVersion(firstPublish ? 1 : (schedule.getVersion() == null ? 1 : schedule.getVersion()) + 1);
         schedule.setPublishBy(currentUserId());
         schedule.setPublishTime(LocalDateTime.now(BUSINESS_ZONE));
         scheduleMapper.updateById(schedule);
@@ -1355,10 +1361,17 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         return count == null ? 0 : count;
     }
 
+    /**
+     * F-04：与 {@code DutyAttendanceServiceImpl.assessment()} 100% 同口径——
+     * 分母排除请假（LEAVE），已补签或申诉通过均视为正常。
+     */
     private BigDecimal attendanceNormalRate(Long orgId, String month) {
         Map<String, Object> row = jdbc.queryForMap(
-                "SELECT COUNT(*) total, SUM(CASE WHEN attendance_status='NORMAL' THEN 1 ELSE 0 END) normal"
+                "SELECT COUNT(*) total,"
+                        + " SUM(CASE WHEN attendance_status='NORMAL' OR makeup_flag=1 OR appeal_passed=1"
+                        + " THEN 1 ELSE 0 END) normal"
                         + " FROM emg_duty_attendance WHERE org_id=:orgId AND deleted=0"
+                        + " AND attendance_status IN ('NORMAL','LATE','EARLY','ABSENT')"
                         + " AND DATE_FORMAT(attendance_date,'%Y-%m')=:month",
                 new MapSqlParameterSource("orgId", orgId).addValue("month", month));
         long total = row.get("total") == null ? 0 : ((Number) row.get("total")).longValue();
@@ -1596,6 +1609,51 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         vo.setPreviousSummary("未找到上月排班，已按本机构班次与班组数量推荐模板");
     }
 
+    /**
+     * F-02：承接上月轮转时优先还原上月生成参数中保存的班组顺序，
+     * 缺失时才退回「上月实际使用顺序」，避免自定义班组顺序被打乱导致换班错位。
+     *
+     * @param activeGroups 当前启用的班组（已按配置顺序）
+     * @param config       上月排班的生成参数快照，可为 {@code null}
+     * @param usedGroupIds 上月实际排到过的班组
+     * @return 本轮轮转使用的班组顺序
+     */
+    private List<DutyGroup> orderedPreviousGroups(List<DutyGroup> activeGroups, DutyGenerateConfig config,
+            Set<Long> usedGroupIds) {
+        Map<Long, DutyGroup> activeById = activeGroups.stream()
+                .collect(Collectors.toMap(DutyGroup::getGroupId, Function.identity(), (a, b) -> a, LinkedHashMap::new));
+        List<DutyGroup> ordered = new ArrayList<>();
+        if (config != null && config.getGroupIds() != null) {
+            for (Long groupId : config.getGroupIds()) {
+                DutyGroup group = activeById.get(groupId);
+                if (group != null && ordered.stream()
+                        .noneMatch(item -> Objects.equals(item.getGroupId(), groupId))) {
+                    ordered.add(group);
+                }
+            }
+        }
+        // 上月用过但不在参数快照中的启用班组追加在后，避免漏排
+        for (Long groupId : usedGroupIds) {
+            DutyGroup group = activeById.get(groupId);
+            if (group != null && ordered.stream()
+                    .noneMatch(item -> Objects.equals(item.getGroupId(), groupId))) {
+                ordered.add(group);
+            }
+        }
+        return ordered;
+    }
+
+    /**
+     * F-02：无生成参数时按「班组数 <= 班次数」判定轮转方向，
+     * 避免 3 班 3 组仍按正轮推进造成 0h 连轴转。
+     */
+    private String resolveInheritedDirection(DutyGenerateConfig config, int groupCount, int shiftCount) {
+        if (config != null && config.getDirection() != null) {
+            return config.getDirection();
+        }
+        return groupCount <= shiftCount ? "BACKWARD" : "FORWARD";
+    }
+
     /** 上月无参数快照时，按整月连续同图案天数的众数反推每班连值天数。 */
     private int inferDaysPerTurn(Map<LocalDate, Map<Long, Long>> pattern, YearMonth month) {
         List<Integer> runs = new ArrayList<>();
@@ -1787,6 +1845,10 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
                 result.add(shift);
             }
         }
+        // F-06：按机构配置的展示顺序排序，不依赖前端传参顺序
+        result.sort(Comparator.comparing(DutyShift::getSortOrder, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(DutyShift::getStartTime, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(DutyShift::getShiftId));
         return result;
     }
 

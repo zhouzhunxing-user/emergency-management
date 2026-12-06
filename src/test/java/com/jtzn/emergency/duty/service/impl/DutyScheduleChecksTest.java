@@ -69,29 +69,103 @@ class DutyScheduleChecksTest {
     }
 
     @Test
-    void checksLeaveAgainstNextDayPartAndDisclosesNoReason() {
-        var leave = new DutyAttendanceApplication();
-        leave.setApplicantId(7L);
-        leave.setStartTime(LocalDateTime.parse("2028-03-01T02:00"));
-        leave.setEndTime(LocalDateTime.parse("2028-03-01T03:00"));
-        leave.setReason("sensitive text");
-        var shifts = Map.of(2L, shift(2, "22:00", "08:00", true));
-        var cells = List.of(cell("2028-02-29", 2, 1));
+    void normalMemberLeaveOnlyAddsCellBadge() {
+        var leave = leave(8L, "2028-02-01T09:00", "2028-02-01T12:00");
+        var shifts = Map.of(1L, shift(1, "08:00", "16:00", false));
+        var cells = List.of(cell("2028-02-01", 1, 1));
+        var group = group(1, 7, List.of(7L, 8L, 9L, 10L));
+        var users = Map.of(7L, user(7, 4, 1), 8L, user(8, 4, 1),
+                9L, user(9, 4, 1), 10L, user(10, 4, 1));
+        var result = DutyScheduleChecks.analyze(MONTH, List.of(1L), shifts, cells, List.of(),
+                Map.of(1L, group), users, List.of(leave), null);
+        assertThat(result.issues().stream()
+                .filter(issue -> LocalDate.of(2028, 2, 1).equals(issue.getDutyDate()))).isEmpty();
+        var cellLeave = result.cellLeaves().get("2028-02-01:1");
+        assertThat(cellLeave).isNotNull();
+        assertThat(cellLeave.leaveCount()).isEqualTo(1);
+        assertThat(cellLeave.leaveNotes()).anyMatch(note -> note.contains("人员 8") && note.contains("09:00~12:00"));
+        assertThat(cellLeave.leaveNotes()).noneMatch(note -> note.contains("sensitive text"));
+    }
+
+    @Test
+    void leaderLeaveIsWarningAndWholeGroupLeaveIsBlocker() {
+        var shifts = Map.of(1L, shift(1, "08:00", "16:00", false));
+        var cells = List.of(cell("2028-02-01", 1, 1));
+        var group = group(1, 7, List.of(7L, 8L, 9L, 10L));
+        var users = Map.of(7L, user(7, 4, 1), 8L, user(8, 4, 1),
+                9L, user(9, 4, 1), 10L, user(10, 4, 1));
+
+        var leaderLeave = DutyScheduleChecks.analyze(MONTH, List.of(1L), shifts, cells, List.of(),
+                Map.of(1L, group), users,
+                List.of(leave(7L, "2028-02-01T09:00", "2028-02-01T12:00")), null);
+        assertThat(leaderLeave.issues().stream()
+                .filter(issue -> "LEADER_ON_LEAVE".equals(issue.getCode()))).singleElement().satisfies(issue -> {
+            assertThat(issue.getCode()).isEqualTo("LEADER_ON_LEAVE");
+            assertThat(issue.getLevel()).isEqualTo("WARNING");
+            assertThat(issue.getDetail()).contains("组长 人员 7").contains("剩余 3 人");
+            assertThat(issue.getDetail()).doesNotContain("sensitive text");
+        });
+
+        var allLeave = DutyScheduleChecks.analyze(MONTH, List.of(1L), shifts, cells, List.of(),
+                Map.of(1L, group), users, List.of(
+                        leave(7L, "2028-02-01T09:00", "2028-02-01T12:00"),
+                        leave(8L, "2028-02-01T09:00", "2028-02-01T12:00"),
+                        leave(9L, "2028-02-01T09:00", "2028-02-01T12:00"),
+                        leave(10L, "2028-02-01T09:00", "2028-02-01T12:00")), null);
+        assertThat(allLeave.issues().stream()
+                .filter(issue -> "LEAVE_EMPTY_GROUP".equals(issue.getCode()))).singleElement().satisfies(issue -> {
+            assertThat(issue.getCode()).isEqualTo("LEAVE_EMPTY_GROUP");
+            assertThat(issue.getLevel()).isEqualTo("BLOCKER");
+        });
+    }
+
+    @Test
+    void pastDatesAreSkippedButCrossMonthBoundaryStillChecked() {
+        var shift = shift(1, "08:00", "16:00", false);
         var groups = Map.of(1L, group(1, 7, List.of(7L)));
         var users = Map.of(7L, user(7, 4, 1));
-        assertThat(DutyScheduleChecks.check(MONTH, List.of(2L), shifts, cells, List.of(), groups, users, List.of(leave))
-                .stream().filter(issue -> "APPROVED_LEAVE".equals(issue.getCode())))
+        var today = LocalDate.of(2028, 2, 3);
+        var result = DutyScheduleChecks.analyze(MONTH, List.of(1L), Map.of(1L, shift),
+                List.of(), List.of(), groups, users, List.of(), today);
+        assertThat(result.issues().stream().filter(issue -> "MISSING_GROUP".equals(issue.getCode())))
+                .hasSize(27);
+        assertThat(result.issues()).allSatisfy(issue ->
+                assertThat(issue.getDutyDate()).isAfterOrEqualTo(today));
+
+        var morning = shift(1, "08:00", "16:00", false);
+        var night = shift(2, "22:00", "08:00", true);
+        var draft = List.of(cell("2028-02-01", 1, 1));
+        var published = List.of(cell("2028-01-31", 2, 2));
+        var sharedGroups = Map.of(1L, group(1, 7, List.of(7L)), 2L, group(2, 8, List.of(7L, 8L)));
+        var sharedUsers = Map.of(7L, user(7, 4, 1), 8L, user(8, 4, 1));
+        var checks = DutyScheduleChecks.analyze(MONTH, List.of(1L), Map.of(1L, morning, 2L, night),
+                draft, published, sharedGroups, sharedUsers, List.of(), today);
+        assertThat(checks.issues().stream().map(DutyScheduleIssueVO::getCode)).doesNotContain("TIME_OVERLAP");
+    }
+
+    @Test
+    void touchingShiftsWithSharedPeopleRaiseConsecutiveWarning() {
+        var night = shift(2, "00:00", "08:00", false);
+        var day = shift(1, "08:00", "16:00", false);
+        var cells = List.of(cell("2028-02-01", 2, 2), cell("2028-02-01", 1, 1));
+        var groups = Map.of(1L, group(1, 7, List.of(7L)), 2L, group(2, 8, List.of(7L, 8L)));
+        var users = Map.of(7L, user(7, 4, 1), 8L, user(8, 4, 1));
+        var issues = DutyScheduleChecks.check(MONTH, List.of(1L, 2L), Map.of(1L, day, 2L, night),
+                cells, List.of(), groups, users, List.of());
+        assertThat(issues.stream().filter(issue -> "CONSECUTIVE_SHIFT".equals(issue.getCode())))
                 .singleElement().satisfies(issue -> {
-                    // 单人请假不再阻塞整月排班，只做预警
                     assertThat(issue.getLevel()).isEqualTo("WARNING");
-                    assertThat(issue.getDutyDate()).isEqualTo(LocalDate.of(2028, 2, 29));
-                    assertThat(issue.getDetail()).contains("2028-03-01 02:00").contains("2028-03-01 03:00");
-                    assertThat(issue.getDetail()).doesNotContain("sensitive text");
+                    assertThat(issue.getDetail()).contains("连续值守").contains("无休整间隔");
                 });
-        leave.setStartTime(LocalDateTime.parse("2028-03-01T08:00"));
-        leave.setEndTime(LocalDateTime.parse("2028-03-01T09:00"));
-        assertThat(DutyScheduleChecks.check(MONTH, List.of(2L), shifts, cells, List.of(), groups, users, List.of(leave))
-                .stream().map(DutyScheduleIssueVO::getCode)).doesNotContain("APPROVED_LEAVE");
+    }
+
+    private static DutyAttendanceApplication leave(Long userId, String start, String end) {
+        var leave = new DutyAttendanceApplication();
+        leave.setApplicantId(userId);
+        leave.setStartTime(LocalDateTime.parse(start));
+        leave.setEndTime(LocalDateTime.parse(end));
+        leave.setReason("sensitive text");
+        return leave;
     }
 
     private static DutyShift shift(long id, String start, String end, boolean crossDay) {
