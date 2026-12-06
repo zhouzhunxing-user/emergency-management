@@ -49,6 +49,9 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
 
     /**
      * 查询当前值班长已结束但尚未交班的班次。
+     * <p>过滤与回显拆分：{@code h} 取本机构该班次最新一条未删交接单（不限状态、不限组长），
+     * 用于回显「草稿 / 待审核 / 待签字」等进行中状态；是否已交班由 {@code NOT EXISTS ... CONFIRMED}
+     * 判定，既防换组长复活已交班班次，也不会把进行中的交接单显示成「未交班」。</p>
      *
      * @param orgId  机构ID
      * @param userId 值班长ID
@@ -70,12 +73,16 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                 SELECT MAX(h2.handover_id) FROM emg_duty_handover h2
                 WHERE h2.org_id = #{orgId} AND h2.deleted = 0
                   AND h2.handover_date = c.duty_date AND h2.shift_id = c.shift_id
-                  AND h2.handover_status = 'CONFIRMED'
             )
             WHERE g.leader_id = #{userId}
               AND c.duty_date >= DATE_SUB(DATE(#{now}), INTERVAL 30 DAY)
               AND TIMESTAMPADD(DAY, s.cross_day, TIMESTAMP(c.duty_date, s.end_time)) <= #{now}
-              AND h.handover_id IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM emg_duty_handover hc
+                  WHERE hc.org_id = #{orgId} AND hc.deleted = 0
+                    AND hc.handover_date = c.duty_date AND hc.shift_id = c.shift_id
+                    AND hc.handover_status = 'CONFIRMED'
+              )
             ORDER BY c.duty_date DESC, s.start_time DESC
             LIMIT 100
             """)

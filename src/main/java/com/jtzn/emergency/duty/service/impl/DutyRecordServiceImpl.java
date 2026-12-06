@@ -436,7 +436,8 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         Long userId = requireUserId();
         // 调用方（来电 comm:register、巡查 patrol:execute）已完成鉴权，这里不再二次按记录登记权限拦截，
         // 也不按角色名硬编码排除系统管理员，否则值班长用管理员账号受理来电会直接失败
-        LocalDateTime happenTime = command.getHappenTime() == null ? LocalDateTime.now() : command.getHappenTime();
+        LocalDateTime happenTime = command.getHappenTime() == null
+                ? LocalDateTime.now(BUSINESS_ZONE) : command.getHappenTime();
         DutyRecord entity = new DutyRecord();
         entity.setRecordTitle(command.getRecordTitle());
         entity.setRecordType(command.getRecordType());

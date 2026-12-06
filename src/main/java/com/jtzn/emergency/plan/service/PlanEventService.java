@@ -71,6 +71,8 @@ public class PlanEventService {
 
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");
     private static final String PUSH_TARGET = "协同指挥调度";
+    /** 业务时区：全平台统一按东八区记录业务时间 */
+    private static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Shanghai");
 
     private final PlanEventMapper eventMapper;
     private final PlanEventLogMapper logMapper;
@@ -933,7 +935,7 @@ public class PlanEventService {
         if (records.isEmpty()) {
             return;
         }
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         String remark = "关联应急事件已" + (closed ? "闭环" : "作废") + "，自动同步办结";
         for (DutyRecord record : records) {
             dutyRecordMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<DutyRecord>()

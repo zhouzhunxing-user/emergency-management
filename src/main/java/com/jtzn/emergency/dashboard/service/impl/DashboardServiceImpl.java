@@ -679,6 +679,7 @@ public class DashboardServiceImpl implements DashboardService {
 
     /**
      * 查询当前用户需要办理且最接近截止的交接单。
+     * <p>不排除本人发起/本人接班的单子，与顶部待办口径一致（已放开自审）。</p>
      *
      * @param orgId       当前机构
      * @param userId      当前用户
@@ -691,8 +692,6 @@ public class DashboardServiceImpl implements DashboardService {
             DutyHandover review = handoverMapper.selectOne(new LambdaQueryWrapper<DutyHandover>()
                     .eq(DutyHandover::getOrgId, orgId)
                     .eq(DutyHandover::getHandoverStatus, STATUS_REVIEW)
-                    .ne(DutyHandover::getOutgoingLeaderId, userId)
-                    .ne(DutyHandover::getIncomingLeaderId, userId)
                     .isNotNull(DutyHandover::getDueAt)
                     .orderByAsc(DutyHandover::getDueAt)
                     .last("LIMIT 1"));
@@ -705,7 +704,6 @@ public class DashboardServiceImpl implements DashboardService {
                     .eq(DutyHandover::getOrgId, orgId)
                     .eq(DutyHandover::getHandoverStatus, STATUS_PENDING)
                     .eq(DutyHandover::getIncomingLeaderId, userId)
-                    .ne(DutyHandover::getOutgoingLeaderId, userId)
                     .isNotNull(DutyHandover::getDueAt)
                     .orderByAsc(DutyHandover::getDueAt)
                     .last("LIMIT 1"));

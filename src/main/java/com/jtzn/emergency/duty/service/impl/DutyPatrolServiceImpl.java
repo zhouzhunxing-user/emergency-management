@@ -637,21 +637,26 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
             monthly.put(startMonth.plusMonths(i).toString(), new long[]{0, 0});
         }
         for (DutyPatrolTask task : tasks) {
+            // 整改中的任务若关联记录已提交待复核，归入「待复核」而非「整改中」，两者互斥，
+            // 保证各状态相加等于 total（此前双计会让合计大于总数）
+            boolean rectifyPendingReview = "RECTIFYING".equals(task.getTaskStatus())
+                    && task.getRecordId() != null
+                    && records.get(task.getRecordId()) != null
+                    && "PENDING_REVIEW".equals(records.get(task.getRecordId()).getRecordStatus());
             switch (String.valueOf(task.getTaskStatus())) {
                 case "TODO" -> todo++;
                 case "NORMAL" -> normal++;
-                case "RECTIFYING" -> rectifying++;
+                case "RECTIFYING" -> {
+                    if (rectifyPendingReview) {
+                        pendingReview++;
+                    } else {
+                        rectifying++;
+                    }
+                }
                 case "ACCEPTED" -> accepted++;
                 case "PENDING_REVIEW" -> pendingReview++;
                 default -> {
                     // 其它状态不单独统计
-                }
-            }
-            // 整改中的任务若关联记录已提交待复核，也应计入待复核，否则角标恒为 0
-            if ("RECTIFYING".equals(task.getTaskStatus()) && task.getRecordId() != null) {
-                DutyRecord record = records.get(task.getRecordId());
-                if (record != null && "PENDING_REVIEW".equals(record.getRecordStatus())) {
-                    pendingReview++;
                 }
             }
             if ("TODO".equals(task.getTaskStatus()) && task.getPlanTime() != null && task.getPlanTime().isBefore(now)) {

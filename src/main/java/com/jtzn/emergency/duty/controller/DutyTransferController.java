@@ -20,7 +20,8 @@ public class DutyTransferController {
     private final DutyTransferService service;
 
     @GetMapping("/list")
-    @PreAuthorize("hasAuthority('emg:duty:comm:list')")
+    @PreAuthorize("hasAnyAuthority('emg:duty:comm:list', 'emg:duty:transfer:dispatch', "
+            + "'emg:duty:transfer:approve', 'emg:duty:transfer:work')")
     public ApiResult<PageResult<DutyTransferTask>> list(@RequestParam(required=false) String status,
             @RequestParam(required=false) String keyword, @RequestParam(defaultValue="false") boolean mine,
             @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="20") int size) {
@@ -28,7 +29,8 @@ public class DutyTransferController {
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAuthority('emg:duty:comm:list')")
+    @PreAuthorize("hasAnyAuthority('emg:duty:comm:list', 'emg:duty:transfer:dispatch', "
+            + "'emg:duty:transfer:approve', 'emg:duty:transfer:work')")
     public ApiResult<DutyTransferVO> detail(@PathVariable Long id) { return ApiResult.ok(service.detail(id)); }
 
     @GetMapping("/candidates")
