@@ -38,7 +38,7 @@ public class PlanTemplateController {
     }
 
     @GetMapping("/list")
-    @PreAuthorize("hasAuthority('plan:template:list')")
+    @PreAuthorize("hasAnyAuthority('plan:template:list', 'plan:doc:create', 'plan:doc:edit', 'plan:doc:batch', 'plan:doc:compose', 'plan:trace:view')")
     public ApiResult<List<PlanTemplate>> list(@RequestParam(required = false) String keyword,
                                               @RequestParam(required = false) String eventType,
                                               @RequestParam(required = false) String status) {
@@ -57,7 +57,7 @@ public class PlanTemplateController {
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAuthority('plan:template:list')")
+    @PreAuthorize("hasAnyAuthority('plan:template:list', 'plan:doc:create', 'plan:doc:edit', 'plan:doc:batch', 'plan:doc:compose', 'plan:trace:view')")
     public ApiResult<PlanTemplate> detail(@PathVariable Long id) {
         return ApiResult.ok(planTemplateService.detail(id));
     }

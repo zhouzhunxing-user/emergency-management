@@ -100,9 +100,32 @@ public class EventOutcomeService {
                 throw new ServiceException("处置结果已确认或事件已闭环，修改时间、伤亡损失或预判指标须填写修改说明");
             }
         }
-        BeanUtil.copyProperties(request, existing,
-                CopyOptions.create().setIgnoreProperties(COPY_IGNORES));
-        outcomeMapper.updateById(existing);
+        // P-12：显式 set 全部可编辑列，保证清空可选字段（置 null）能真正落库
+        outcomeMapper.update(null, new LambdaUpdateWrapper<EventOutcome>()
+                .eq(EventOutcome::getOutcomeId, existing.getOutcomeId())
+                .set(EventOutcome::getReportedAt, request.getReportedAt())
+                .set(EventOutcome::getArrivedAt, request.getArrivedAt())
+                .set(EventOutcome::getRecoveredAt, request.getRecoveredAt())
+                .set(EventOutcome::getClosedAt, request.getClosedAt())
+                .set(EventOutcome::getTargetArriveMinutes, request.getTargetArriveMinutes())
+                .set(EventOutcome::getDeathCount, request.getDeathCount())
+                .set(EventOutcome::getInjuryCount, request.getInjuryCount())
+                .set(EventOutcome::getVehicleCount, request.getVehicleCount())
+                .set(EventOutcome::getDirectLoss, request.getDirectLoss())
+                .set(EventOutcome::getIndirectLoss, request.getIndirectLoss())
+                .set(EventOutcome::getTollLoss, request.getTollLoss())
+                .set(EventOutcome::getAffectedLanes, request.getAffectedLanes())
+                .set(EventOutcome::getCongestionKm, request.getCongestionKm())
+                .set(EventOutcome::getCauseJudged, request.getCauseJudged())
+                .set(EventOutcome::getCauseInvestigated, request.getCauseInvestigated())
+                .set(EventOutcome::getTrendForecast, request.getTrendForecast())
+                .set(EventOutcome::getTrendActual, request.getTrendActual())
+                .set(EventOutcome::getSecondaryForecast, request.getSecondaryForecast())
+                .set(EventOutcome::getSecondaryActual, request.getSecondaryActual())
+                .set(EventOutcome::getMonitoredBefore, request.getMonitoredBefore())
+                .set(EventOutcome::getMonitoredDuring, request.getMonitoredDuring())
+                .set(EventOutcome::getSatisfaction, request.getSatisfaction())
+                .set(EventOutcome::getDisposalSummary, request.getDisposalSummary()));
         if (wasConfirmed && coreChanged) {
             outcomeMapper.update(null, new LambdaUpdateWrapper<EventOutcome>()
                     .eq(EventOutcome::getOutcomeId, existing.getOutcomeId())
@@ -134,14 +157,23 @@ public class EventOutcomeService {
             throw new ServiceException("处置结果不存在");
         }
         PlanEvent event = eventQueryService.requireLocal(outcome.getEventId());
+        if ("CANCELED".equals(event.getStatus())) {
+            throw new ServiceException("已作废事件不能确认处置结果");
+        }
         if (Integer.valueOf(1).equals(outcome.getConfirmed())) {
             return;
         }
         outcome.setConfirmed(1);
         outcome.setConfirmedBy(bizScope.userId());
-        outcome.setConfirmedAt(LocalDateTime.now());
+        outcome.setConfirmedAt(LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")));
         outcomeMapper.updateById(outcome);
         markOutcomeStatus(event, "CONFIRMED");
+        // 已闭环事件同步以处置结果的实际结束时间为准，避免列表/统计/评估截止日口径分裂
+        if ("CLOSED".equals(event.getStatus()) && outcome.getClosedAt() != null) {
+            eventMapper.update(null, new LambdaUpdateWrapper<PlanEvent>()
+                    .eq(PlanEvent::getEventId, event.getEventId())
+                    .set(PlanEvent::getClosedAt, outcome.getClosedAt()));
+        }
         eventQueryService.log(event, "OUTCOME_CONFIRM", "确认处置结果", "处置结果已确认，可用于评估");
     }
 

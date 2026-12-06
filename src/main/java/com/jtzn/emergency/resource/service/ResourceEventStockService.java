@@ -45,6 +45,7 @@ public class ResourceEventStockService {
     private final ResourceMaterialService materialService;
     private final ResourceSupport support;
     private final ObjectMapper objectMapper;
+    private final com.jtzn.emergency.system.mapper.SysOrgMapper orgMapper;
 
     /**
      * 从方案快照的物资需求生成待审批出库单：
@@ -68,6 +69,10 @@ public class ResourceEventStockService {
         }
         if (!ALLOW_EVENT_STATUS.contains(event.getStatus())) {
             throw new ServiceException("仅已生成方案、已推送或处置中的事件可发起出库申请");
+        }
+        // P-11：机构行锁防双击并发重复建单
+        if (orgMapper.lockDutyConfiguration(orgId) == null) {
+            throw new ServiceException("当前机构不存在");
         }
         PlanDisposal disposal = disposalMapper.selectOne(new LambdaQueryWrapper<PlanDisposal>()
                 .eq(PlanDisposal::getEventId, eventId)
@@ -98,6 +103,8 @@ public class ResourceEventStockService {
         List<Map<String, Object>> created = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
         List<Map<String, Object>> shortfalls = new ArrayList<>();
+        // 1) 同一物资在方案里出现多行时先合并求和，未匹配行记入说明
+        Map<Long, BigDecimal> mergedNeed = new LinkedHashMap<>();
         for (Map<String, Object> row : resources) {
             Long snapshotMaterialId = parseLong(row.get("materialId"));
             String name = text(row.get("name"));
@@ -110,6 +117,29 @@ public class ResourceEventStockService {
                 skipped.add((StringUtils.hasText(name) ? name : "物资#" + snapshotMaterialId) + "：物资台账中没有匹配启用物资");
                 continue;
             }
+            mergedNeed.merge(material.getMaterialId(), need, BigDecimal::add);
+        }
+        // 2) 本机构在途待审出库占用，按物资汇总
+        Map<Long, BigDecimal> pendingOut = new HashMap<>();
+        moveMapper.selectList(new LambdaQueryWrapper<ResourceStockMove>()
+                        .eq(ResourceStockMove::getOrgId, orgId)
+                        .eq(ResourceStockMove::getMoveType, "OUT")
+                        .eq(ResourceStockMove::getStatus, "PENDING")
+                        .isNotNull(ResourceStockMove::getMaterialId))
+                .forEach(item -> {
+                    if (item.getQuantity() != null) {
+                        pendingOut.merge(item.getMaterialId(), item.getQuantity(), BigDecimal::add);
+                    }
+                });
+        // 3) 逐物资生成出库申请，可用量扣除在途占用
+        for (Map.Entry<Long, BigDecimal> entry : mergedNeed.entrySet()) {
+            ResourceMaterial material = materials.stream()
+                    .filter(item -> entry.getKey().equals(item.getMaterialId()))
+                    .findFirst().orElse(null);
+            if (material == null) {
+                continue;
+            }
+            BigDecimal need = entry.getValue();
             String unit = StringUtils.hasText(material.getUnit()) ? material.getUnit() : "";
             BigDecimal already = alreadyRequested.getOrDefault(material.getMaterialId(), ZERO);
             BigDecimal remaining = need.subtract(already);
@@ -118,9 +148,11 @@ public class ResourceEventStockService {
                 continue;
             }
             BigDecimal stock = material.getQuantity() == null ? ZERO : material.getQuantity();
-            BigDecimal qty = remaining.min(stock);
-            if (qty.compareTo(ZERO) <= 0) {
-                skipped.add(material.getMaterialName() + "：库存为 0，仍缺 " + fmt(remaining) + unit);
+            BigDecimal occupied = pendingOut.getOrDefault(material.getMaterialId(), ZERO);
+            BigDecimal available = stock.subtract(occupied).max(ZERO);
+            BigDecimal qty = remaining.min(available);
+            if (available.compareTo(ZERO) <= 0) {
+                skipped.add(material.getMaterialName() + "：现有库存已被在途待审批出库单占用，仍缺 " + fmt(remaining) + unit);
                 shortfalls.add(shortfallRow(material, need, already, ZERO, remaining));
                 continue;
             }
@@ -131,7 +163,8 @@ public class ResourceEventStockService {
             move.setWarehouseId(material.getWarehouseId());
             move.setEventId(eventId);
             move.setNote("方案物资需求生成：总需求 " + fmt(need) + unit
-                    + (already.compareTo(ZERO) > 0 ? "（此前已申 " + fmt(already) + unit + "）" : ""));
+                    + (already.compareTo(ZERO) > 0 ? "（此前已申 " + fmt(already) + unit + "）" : "")
+                    + (occupied.compareTo(ZERO) > 0 ? "（库存已被在途申请占用 " + fmt(occupied) + unit + "）" : ""));
             Long moveId = materialService.createMoveFromEvent(move);
             alreadyRequested.merge(material.getMaterialId(), qty, BigDecimal::add);
             Map<String, Object> item = new LinkedHashMap<>();
@@ -141,9 +174,9 @@ public class ResourceEventStockService {
             item.put("quantity", qty);
             item.put("unit", unit);
             created.add(item);
-            if (stock.compareTo(remaining) < 0) {
-                BigDecimal gap = remaining.subtract(stock);
-                skipped.add(material.getMaterialName() + "：按现有库存仅申请 " + fmt(qty) + unit + "，仍有缺口 " + fmt(gap) + unit);
+            if (available.compareTo(remaining) < 0) {
+                BigDecimal gap = remaining.subtract(available);
+                skipped.add(material.getMaterialName() + "：按现有可用库存仅申请 " + fmt(qty) + unit + "，仍有缺口 " + fmt(gap) + unit);
                 shortfalls.add(shortfallRow(material, need, already, qty, gap));
             }
         }

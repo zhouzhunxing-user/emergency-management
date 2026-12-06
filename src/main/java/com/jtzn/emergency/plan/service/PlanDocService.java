@@ -32,8 +32,10 @@ import org.springframework.util.StringUtils;
 import java.io.StringWriter;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -48,6 +50,9 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class PlanDocService {
 
+    /** 业务时区：统一按北京时间记录与判断 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
+
     private final PlanDocMapper planMapper;
     private final PlanVersionMapper versionMapper;
     private final PlanTemplateMapper templateMapper;
@@ -59,6 +64,7 @@ public class PlanDocService {
     private final PlanTemplateService templateService;
     private final PlanSettingService settingService;
     private final PlanSupport support;
+    private final com.jtzn.emergency.system.mapper.SysOrgMapper orgMapper;
 
     /**
      * 批量生成请求。
@@ -122,8 +128,14 @@ public class PlanDocService {
         validateDraft(request);
         fillJson(request);
         if (request.getPlanId() == null) {
+            // P-12：新建预案一律不允许携带 revisionOf，杜绝伪造修订关系跨机构废止
+            request.setRevisionOf(null);
             request.setOrgId(support.currentOrgId());
-            request.setPlanCode(support.nextNoByMaxId("YA", maxPlanId()));
+            // P-14：先锁机构行再取含已删记录的最大号，防并发/删除后撞号
+            if (orgMapper.lockDutyConfiguration(support.currentOrgId()) == null) {
+                throw new ServiceException("当前机构不存在");
+            }
+            request.setPlanCode(support.nextNoByMaxId("YA", planMapper.selectMaxId()));
             request.setVersion(StringUtils.hasText(request.getVersion()) ? request.getVersion() : "V1.0");
             request.setStatus("DRAFT");
             request.setOwnerName(support.userName());
@@ -175,6 +187,8 @@ public class PlanDocService {
             writeVersion(request, "CREATE", "基于已发布版本 " + entity.getVersion() + " 创建修订稿");
             return request.getPlanId();
         }
+        // P-12：草稿只允许改内容，修订关系沿用服务端值；显式 set 保证清空字段能落库
+        request.setRevisionOf(entity.getRevisionOf());
         request.setOrgId(entity.getOrgId());
         request.setPlanCode(entity.getPlanCode());
         request.setTemplateId(entity.getTemplateId());
@@ -184,7 +198,26 @@ public class PlanDocService {
         request.setOwnerName(entity.getOwnerName());
         request.setVersion(entity.getVersion());
         request.setStatus("DRAFT");
-        planMapper.updateById(request);
+        LambdaUpdateWrapper<PlanDoc> update = new LambdaUpdateWrapper<PlanDoc>()
+                .eq(PlanDoc::getPlanId, entity.getPlanId())
+                .set(PlanDoc::getPlanName, request.getPlanName())
+                .set(PlanDoc::getCategory, request.getCategory())
+                .set(PlanDoc::getEventType, request.getEventType())
+                .set(PlanDoc::getLevels, request.getLevels())
+                .set(PlanDoc::getImpacts, request.getImpacts())
+                .set(PlanDoc::getImpactScope, request.getImpactScope())
+                .set(PlanDoc::getRoads, request.getRoads())
+                .set(PlanDoc::getDirection, request.getDirection())
+                .set(PlanDoc::getRegion, request.getRegion())
+                .set(PlanDoc::getEnvFactors, request.getEnvFactors())
+                .set(PlanDoc::getKeywords, request.getKeywords())
+                .set(PlanDoc::getDescription, request.getDescription())
+                .set(PlanDoc::getBasisDocIds, request.getBasisDocIds())
+                .set(PlanDoc::getNodesJson, request.getNodesJson())
+                .set(PlanDoc::getTasksJson, request.getTasksJson())
+                .set(PlanDoc::getResourcesJson, request.getResourcesJson())
+                .set(PlanDoc::getStaffJson, request.getStaffJson());
+        planMapper.update(null, update);
         writeVersion(request, "UPDATE", "修改预案");
         return entity.getPlanId();
     }
@@ -197,11 +230,17 @@ public class PlanDocService {
             throw new ServiceException("只有草稿可以提交审核");
         }
         validateForSubmit(doc);
+        int updated = planMapper.update(null, new LambdaUpdateWrapper<PlanDoc>()
+                .eq(PlanDoc::getPlanId, id)
+                .eq(PlanDoc::getStatus, "DRAFT")
+                .set(PlanDoc::getStatus, "PENDING"));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
         doc.setStatus("PENDING");
-        planMapper.updateById(doc);
         writeVersion(doc, "SUBMIT", "提交审核");
         support.notifyByPermission(doc.getOrgId(), "PLAN_SUBMIT", "plan:doc:approve", "PLAN_DOC", doc.getPlanId(),
-                "/plan/library", "PLAN_SUBMIT:%d:%s".formatted(doc.getPlanId(), doc.getVersion()),
+                "/plan/library", "PLAN_SUBMIT:%d:%s:%d".formatted(doc.getPlanId(), doc.getVersion(), System.currentTimeMillis()),
                 support.vars("orgName", support.orgName(doc.getOrgId()), "planName", doc.getPlanName(),
                         "planNo", doc.getPlanCode(), "owner", doc.getOwnerName(), "version", doc.getVersion()));
     }
@@ -216,12 +255,16 @@ public class PlanDocService {
         if (!"PENDING".equals(doc.getStatus()) && !"TO_PUBLISH".equals(doc.getStatus())) {
             throw new ServiceException("仅待审核或待发布预案可撤回提交");
         }
-        planMapper.update(null, new LambdaUpdateWrapper<PlanDoc>()
+        int updated = planMapper.update(null, new LambdaUpdateWrapper<PlanDoc>()
                 .eq(PlanDoc::getPlanId, id)
+                .in(PlanDoc::getStatus, List.of("PENDING", "TO_PUBLISH"))
                 .set(PlanDoc::getStatus, "DRAFT")
                 .set(PlanDoc::getApprover, null)
                 .set(PlanDoc::getApproveTime, null)
                 .set(PlanDoc::getApproveRemark, null));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
         doc.setStatus("DRAFT");
         doc.setApprover(null);
         doc.setApproveTime(null);
@@ -237,17 +280,23 @@ public class PlanDocService {
             throw new ServiceException("该预案不在待审核状态");
         }
         doc.setApprover(support.userName());
-        doc.setApproveTime(LocalDateTime.now());
+        doc.setApproveTime(LocalDateTime.now(BUSINESS_ZONE));
         doc.setApproveRemark(remark);
-        if (approved) {
-            doc.setStatus("TO_PUBLISH");
-        } else {
-            doc.setStatus("DRAFT");
+        String targetStatus = approved ? "TO_PUBLISH" : "DRAFT";
+        int updated = planMapper.update(null, new LambdaUpdateWrapper<PlanDoc>()
+                .eq(PlanDoc::getPlanId, id)
+                .eq(PlanDoc::getStatus, "PENDING")
+                .set(PlanDoc::getStatus, targetStatus)
+                .set(PlanDoc::getApprover, doc.getApprover())
+                .set(PlanDoc::getApproveTime, doc.getApproveTime())
+                .set(PlanDoc::getApproveRemark, doc.getApproveRemark()));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
         }
-        planMapper.updateById(doc);
+        doc.setStatus(targetStatus);
         writeVersion(doc, approved ? "APPROVE" : "REJECT", approved ? "审核通过，待发布" : "审核退回：" + safe(remark));
         support.notifyToUser(doc.getOrgId(), doc.getOwnerId(), "PLAN_APPROVE_RESULT", "PLAN_DOC", doc.getPlanId(),
-                "/plan/library", "PLAN_APPROVE:%d:%s".formatted(doc.getPlanId(), doc.getVersion()),
+                "/plan/library", "PLAN_APPROVE:%d:%s:%d".formatted(doc.getPlanId(), doc.getVersion(), System.currentTimeMillis()),
                 support.vars("orgName", support.orgName(doc.getOrgId()), "planName", doc.getPlanName(),
                         "planNo", doc.getPlanCode(), "version", doc.getVersion(),
                         "result", approved ? "审核通过，待发布" : "审核退回"));
@@ -260,24 +309,43 @@ public class PlanDocService {
         if (!"TO_PUBLISH".equals(doc.getStatus())) {
             throw new ServiceException("只有审核通过的预案可以发布");
         }
-        LocalDate effective = effectiveDate == null ? LocalDate.now() : effectiveDate;
+        LocalDate effective = effectiveDate == null ? LocalDate.now(BUSINESS_ZONE) : effectiveDate;
         int cycle = settingService.of(doc.getOrgId()).getReviewCycleMonths();
-        if (doc.getRevisionOf() != null) {
-            PlanDoc origin = planMapper.selectById(doc.getRevisionOf());
-            if (origin != null && "PUBLISHED".equals(origin.getStatus())) {
-                origin.setStatus("ABOLISHED");
-                origin.setAbolishReason("修订版本 " + doc.getVersion() + " 已发布");
-                origin.setExpireDate(effective);
-                planMapper.updateById(origin);
-                writeVersion(origin, "ABOLISH", "被修订版本 " + doc.getVersion() + " 替代");
-            }
-        }
         doc.setStatus("PUBLISHED");
         doc.setEffectiveDate(effective);
         doc.setReviewDueDate(effective.plusMonths(cycle));
         doc.setPublishBy(support.userName());
-        doc.setPublishTime(LocalDateTime.now());
-        planMapper.updateById(doc);
+        doc.setPublishTime(LocalDateTime.now(BUSINESS_ZONE));
+        // 先条件更新自身，成功后再废止原版本，避免并发下两边都成功/都不成功
+        int updated = planMapper.update(null, new LambdaUpdateWrapper<PlanDoc>()
+                .eq(PlanDoc::getPlanId, id)
+                .eq(PlanDoc::getStatus, "TO_PUBLISH")
+                .set(PlanDoc::getStatus, doc.getStatus())
+                .set(PlanDoc::getEffectiveDate, doc.getEffectiveDate())
+                .set(PlanDoc::getReviewDueDate, doc.getReviewDueDate())
+                .set(PlanDoc::getPublishBy, doc.getPublishBy())
+                .set(PlanDoc::getPublishTime, doc.getPublishTime()));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
+        if (doc.getRevisionOf() != null) {
+            PlanDoc origin = planMapper.selectById(doc.getRevisionOf());
+            if (origin == null || !Objects.equals(doc.getOrgId(), origin.getOrgId())) {
+                throw new ServiceException("修订来源预案不属于本机构");
+            }
+            int abolished = planMapper.update(null, new LambdaUpdateWrapper<PlanDoc>()
+                    .eq(PlanDoc::getPlanId, origin.getPlanId())
+                    .eq(PlanDoc::getStatus, "PUBLISHED")
+                    .set(PlanDoc::getStatus, "ABOLISHED")
+                    .set(PlanDoc::getAbolishReason, "修订版本 " + doc.getVersion() + " 已发布")
+                    .set(PlanDoc::getExpireDate, effective));
+            if (abolished > 0) {
+                origin.setStatus("ABOLISHED");
+                origin.setAbolishReason("修订版本 " + doc.getVersion() + " 已发布");
+                origin.setExpireDate(effective);
+                writeVersion(origin, "ABOLISH", "被修订版本 " + doc.getVersion() + " 替代");
+            }
+        }
         writeVersion(doc, "PUBLISH", "发布生效，复审日期 " + doc.getReviewDueDate());
         support.notifyByPermission(doc.getOrgId(), "PLAN_PUBLISHED", "plan:doc:list", "PLAN_DOC", doc.getPlanId(),
                 "/plan/library", "PLAN_PUBLISHED:%d:%s".formatted(doc.getPlanId(), doc.getVersion()),
@@ -298,7 +366,14 @@ public class PlanDocService {
         }
         doc.setStatus("ABOLISHED");
         doc.setAbolishReason(reason);
-        planMapper.updateById(doc);
+        int updated = planMapper.update(null, new LambdaUpdateWrapper<PlanDoc>()
+                .eq(PlanDoc::getPlanId, id)
+                .eq(PlanDoc::getStatus, "PUBLISHED")
+                .set(PlanDoc::getStatus, "ABOLISHED")
+                .set(PlanDoc::getAbolishReason, reason));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
         writeVersion(doc, "ABOLISH", "废止：" + reason);
     }
 
@@ -313,7 +388,7 @@ public class PlanDocService {
             throw new ServiceException("只有已发布预案可以登记复审");
         }
         int cycle = settingService.of(doc.getOrgId()).getReviewCycleMonths();
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         doc.setLastReviewDate(today);
         doc.setReviewDueDate(today.plusMonths(cycle));
         planMapper.updateById(doc);
@@ -389,8 +464,13 @@ public class PlanDocService {
         doc.setBasisDocIds(request.getBasisDocIds());
         doc.setNodes(applyVarsToNodes(support.parseList(template.getNodesJson(), PlanNode.class), vars));
         doc.setTasks(applyVarsToTasks(support.parseList(template.getTasksJson(), PlanTask.class), vars));
-        doc.setResources(applyVarsToResources(support.parseList(template.getResourcesJson(), PlanResourceRef.class), vars));
-        doc.setStaff(applyVarsToStaff(support.parseList(template.getStaffJson(), PlanStaffRule.class), vars));
+        List<PlanResourceRef> refs = applyVarsToResources(
+                support.parseList(template.getResourcesJson(), PlanResourceRef.class), vars);
+        List<PlanStaffRule> rules = applyVarsToStaff(
+                support.parseList(template.getStaffJson(), PlanStaffRule.class), vars);
+        clearForeignLinkIds(template, refs, rules);
+        doc.setResources(refs);
+        doc.setStaff(rules);
         return save(doc);
     }
 
@@ -416,8 +496,10 @@ public class PlanDocService {
             throw new ServiceException("只能基于已发布模板批量生成");
         }
         Set<String> exists = new LinkedHashSet<>();
+        // 已废止预案不参与查重，否则废止后无法重新生成同名预案
         planMapper.selectList(new LambdaQueryWrapper<PlanDoc>()
-                        .eq(PlanDoc::getOrgId, support.currentOrgId()))
+                        .eq(PlanDoc::getOrgId, support.currentOrgId())
+                        .ne(PlanDoc::getStatus, "ABOLISHED"))
                 .forEach(item -> exists.add(item.getPlanName() + "|" + item.getRoads() + "|" + item.getDirection()));
         List<Long> ids = new ArrayList<>();
         for (String road : request.roads()) {
@@ -428,13 +510,15 @@ public class PlanDocService {
             for (String direction : directions) {
                 String name = template.getTemplateName().replace("模板", "预案")
                         + "（" + cleanRoad + "·" + direction + "）";
-                if (exists.contains(name + "|" + cleanRoad + "|" + direction)) {
-                    continue;
-                }
                 String region = StringUtils.hasText(request.region()) ? request.region().strip() : template.getRegion();
                 Map<String, String> vars = buildTemplateVars(template, name, cleanRoad, direction, region);
+                // 按变量替换后的最终名称查重，避免占位符导致同名漏判
+                String finalName = applyVars(name, vars);
+                if (exists.contains(finalName + "|" + cleanRoad + "|" + direction)) {
+                    continue;
+                }
                 PlanDoc doc = new PlanDoc();
-                doc.setPlanName(applyVars(name, vars));
+                doc.setPlanName(finalName);
                 doc.setCategory(template.getCategory());
                 doc.setEventType(template.getEventType());
                 doc.setLevels(template.getLevels());
@@ -449,11 +533,16 @@ public class PlanDocService {
                 doc.setTemplateId(template.getTemplateId());
                 doc.setNodes(applyVarsToNodes(support.parseList(template.getNodesJson(), PlanNode.class), vars));
                 doc.setTasks(applyVarsToTasks(support.parseList(template.getTasksJson(), PlanTask.class), vars));
-                doc.setResources(applyVarsToResources(support.parseList(template.getResourcesJson(), PlanResourceRef.class), vars));
-                doc.setStaff(applyVarsToStaff(support.parseList(template.getStaffJson(), PlanStaffRule.class), vars));
+                List<PlanResourceRef> refs = applyVarsToResources(
+                        support.parseList(template.getResourcesJson(), PlanResourceRef.class), vars);
+                List<PlanStaffRule> rules = applyVarsToStaff(
+                        support.parseList(template.getStaffJson(), PlanStaffRule.class), vars);
+                clearForeignLinkIds(template, refs, rules);
+                doc.setResources(refs);
+                doc.setStaff(rules);
                 doc.setSource("BATCH");
                 ids.add(save(doc));
-                exists.add(name + "|" + cleanRoad + "|" + direction);
+                exists.add(finalName + "|" + cleanRoad + "|" + direction);
             }
         }
         if (ids.isEmpty()) {
@@ -475,15 +564,30 @@ public class PlanDocService {
         probe.setRoad(road);
         probe.setRegion(region);
         probe.setTitle(keyword);
-        return matchForEvent(probe);
+        boolean filtered = StringUtils.hasText(category) || StringUtils.hasText(level)
+                || StringUtils.hasText(impact) || StringUtils.hasText(road)
+                || StringUtils.hasText(region) || StringUtils.hasText(keyword);
+        return matchForEvent(probe, support.readableOrgIds(), filtered);
     }
 
     /**
      * 按事件属性匹配已发布预案，返回按分值倒序的候选。
      */
     public List<Map<String, Object>> matchForEvent(PlanEvent event) {
+        return matchForEvent(event, Set.of(event.getOrgId()), false);
+    }
+
+    /**
+     * 按事件属性在指定机构范围内匹配已发布预案。
+     *
+     * @param event    事件探针
+     * @param orgIds   可匹配机构范围
+     * @param dropZero 是否过滤 0 分无关预案
+     * @return 候选列表
+     */
+    private List<Map<String, Object>> matchForEvent(PlanEvent event, Set<Long> orgIds, boolean dropZero) {
         List<PlanDoc> published = planMapper.selectList(new LambdaQueryWrapper<PlanDoc>()
-                .eq(PlanDoc::getOrgId, event.getOrgId())
+                .in(PlanDoc::getOrgId, orgIds)
                 .eq(PlanDoc::getStatus, "PUBLISHED"));
         List<PlanDoc> sameType = published.stream()
                 .filter(item -> Objects.equals(item.getEventType(), event.getCategory()))
@@ -503,7 +607,9 @@ public class PlanDocService {
                     && support.split(plan.getImpacts()).contains(event.getImpactDegree())) {
                 score += 10;
             }
-            if (StringUtils.hasText(event.getRoad()) && contains(plan.getRoads(), event.getRoad())) {
+            // 路段双向包含：预案路段串里含事件路段，或事件路段串里含预案路段
+            if (StringUtils.hasText(event.getRoad())
+                    && (contains(plan.getRoads(), event.getRoad()) || contains(event.getRoad(), plan.getRoads()))) {
                 score += 10;
             }
             if (StringUtils.hasText(event.getRegion()) && contains(plan.getRegion(), event.getRegion())) {
@@ -517,10 +623,31 @@ public class PlanDocService {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("plan", plan);
             row.put("score", score);
+            if (dropZero && score == 0) {
+                continue;
+            }
             rows.add(row);
         }
         rows.sort((a, b) -> Integer.compare((int) b.get("score"), (int) a.get("score")));
         return rows;
+    }
+
+    /**
+     * 跨机构使用共享模板时清空非本机构的物资/人员/队伍 ID，交由本机构按名称与岗位重新匹配。
+     *
+     * @param template 模板
+     * @param refs     物资需求
+     * @param rules    人员规则
+     */
+    private void clearForeignLinkIds(PlanTemplate template, List<PlanResourceRef> refs, List<PlanStaffRule> rules) {
+        if (Objects.equals(template.getOrgId(), support.currentOrgId())) {
+            return;
+        }
+        refs.forEach(ref -> ref.setMaterialId(null));
+        rules.forEach(rule -> {
+            rule.setStaffId(null);
+            rule.setTeamId(null);
+        });
     }
 
     /**
@@ -540,7 +667,8 @@ public class PlanDocService {
         Set<Long> orgIds = support.readableOrgIds();
         List<PlanDoc> list = planMapper.selectList(new LambdaQueryWrapper<PlanDoc>()
                 .in(PlanDoc::getOrgId, orgIds));
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
+        Map<Long, Integer> warnDaysCache = new HashMap<>();
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("total", list.size());
         stats.put("published", list.stream().filter(item -> "PUBLISHED".equals(item.getStatus())).count());
@@ -549,7 +677,10 @@ public class PlanDocService {
         stats.put("drafts", list.stream().filter(item -> "DRAFT".equals(item.getStatus())).count());
         stats.put("abolished", list.stream().filter(item -> "ABOLISHED".equals(item.getStatus())).count());
         stats.put("reviewDue", list.stream().filter(item -> "PUBLISHED".equals(item.getStatus())
-                && item.getReviewDueDate() != null && !item.getReviewDueDate().isAfter(today.plusDays(30))).count());
+                && item.getReviewDueDate() != null
+                && !item.getReviewDueDate().isAfter(today.plusDays(
+                        warnDaysCache.computeIfAbsent(item.getOrgId(),
+                                org -> settingService.of(org).getReviewWarnDays())))).count());
         return stats;
     }
 
@@ -784,7 +915,8 @@ public class PlanDocService {
         version.setVersion(doc.getVersion());
         version.setStatus(action);
         version.setOperator(support.userName());
-        version.setChangeNote(note);
+        version.setChangeNote(note == null ? null
+                : (note.length() <= 500 ? note : note.substring(0, 499) + "…"));
         version.setContentJson(support.toJson(snapshot(doc)));
         versionMapper.insert(version);
     }
@@ -828,12 +960,6 @@ public class PlanDocService {
         }
     }
 
-    private Long maxPlanId() {
-        List<PlanDoc> last = planMapper.selectList(new LambdaQueryWrapper<PlanDoc>()
-                .orderByDesc(PlanDoc::getPlanId)
-                .last("LIMIT 1"));
-        return last.isEmpty() ? null : last.get(0).getPlanId();
-    }
 
     private String statusText(String status) {
         return switch (status == null ? "" : status) {

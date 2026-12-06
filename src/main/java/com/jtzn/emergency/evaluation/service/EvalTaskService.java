@@ -36,15 +36,18 @@ import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.utils.PageUtils;
 import com.jtzn.emergency.visualization.service.ReportService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.io.StringWriter;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -60,9 +63,13 @@ import java.util.stream.Collectors;
 /**
  * 评估任务：创建、评分、计分、确认、撤回、取消与查询。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class EvalTaskService {
+
+    /** 业务时区：统一按北京时间组装单号与截止日期 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
 
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("yyyyMM");
     private static final Map<String, String> TYPE_LABELS = Map.of(
@@ -73,6 +80,7 @@ public class EvalTaskService {
     private static final Set<String> EVENT_TYPES = Set.of("EFFECT", "LOSS");
 
     private final EvalTaskMapper taskMapper;
+    private final org.springframework.transaction.PlatformTransactionManager transactionManager;
     private final EvalScoreMapper scoreMapper;
     private final EvalIndicatorMapper indicatorMapper;
     private final EvalIndicatorSystemMapper systemMapper;
@@ -120,7 +128,7 @@ public class EvalTaskService {
                         .or().like(EvalTask::getObjectName, request.keyword()))
                 .orderByDesc(EvalTask::getCreateTime);
         if (Boolean.TRUE.equals(request.overdue())) {
-            wrapper.lt(EvalTask::getDeadline, LocalDateTime.now())
+            wrapper.lt(EvalTask::getDeadline, LocalDateTime.now(BUSINESS_ZONE))
                     .in(EvalTask::getStatus, List.of("DRAFT", "CONFIRMED"));
         }
         IPage<EvalTask> page = taskMapper.selectPage(
@@ -400,7 +408,6 @@ public class EvalTaskService {
      *
      * @param eventId 事件ID
      */
-    @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
     public void createEventTasks(Long eventId) {
         PlanEvent event = eventMapper.selectById(eventId);
         if (event == null) {
@@ -414,11 +421,29 @@ public class EvalTaskService {
         EvalSetting setting = settingOf(event.getOrgId());
         LocalDateTime deadline = event.getClosedAt() == null ? null
                 : event.getClosedAt().plusDays(setting.getEvalDeadlineDays());
+        // 两类任务各自独立子事务，任一方异常只记日志，不连带回滚另一方
         if (levelAllowed(event.getLevel(), setting.getEffectRequiredLevels())) {
-            createEventTask("EFFECT", event, deadline, setting);
+            runIndependent("EFFECT", event.getEventId(), () -> createEventTask("EFFECT", event, deadline, setting));
         }
         if (levelAllowed(event.getLevel(), setting.getLossRequiredLevels())) {
-            createEventTask("LOSS", event, deadline, setting);
+            runIndependent("LOSS", event.getEventId(), () -> createEventTask("LOSS", event, deadline, setting));
+        }
+    }
+
+    /**
+     * 在独立 REQUIRES_NEW 事务中执行，失败只记录日志。
+     *
+     * @param type    评估类型
+     * @param eventId 事件ID
+     * @param action  业务动作
+     */
+    private void runIndependent(String type, Long eventId, Runnable action) {
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        try {
+            template.executeWithoutResult(status -> action.run());
+        } catch (RuntimeException ex) {
+            log.error("事件闭环评估任务创建失败：type={}，eventId={}", type, eventId, ex);
         }
     }
 
@@ -432,7 +457,7 @@ public class EvalTaskService {
         }
         EvalTask task = newTask(type, event.getOrgId(), "EVENT", event.getEventId(), event.getTitle(), null,
                 null, event.getEventId(), deadline, setting);
-        task.setTitle(TYPE_LABELS.get(type) + " · " + event.getTitle());
+        task.setTitle(truncate(TYPE_LABELS.get(type) + " · " + event.getTitle(), 200));
         taskMapper.insert(task);
         initializeScores(task);
         notifyCreated(task);
@@ -446,11 +471,12 @@ public class EvalTaskService {
         task.setOrgId(orgId);
         task.setObjectType(objectType);
         task.setObjectId(objectId);
-        task.setObjectName(objectName);
+        task.setObjectName(truncate(objectName, 200));
         task.setPeriod(period);
         task.setPlanId(planId);
         task.setEventId(eventId);
-        task.setTitle(TYPE_LABELS.get(type) + " · " + objectName + (StringUtils.hasText(period) ? "（" + period + "）" : ""));
+        task.setTitle(truncate(TYPE_LABELS.get(type) + " · " + objectName
+                + (StringUtils.hasText(period) ? "（" + period + "）" : ""), 200));
         task.setStatus("DRAFT");
         task.setReplayStatus(EVENT_TYPES.contains(type) ? "NONE" : "NOT_REQUIRED");
         EvalIndicatorSystem system = resolveSystem(type, orgId);
@@ -584,7 +610,7 @@ public class EvalTaskService {
         }
         task.setEvaluatorId(bizScope.userId());
         task.setEvaluatorName(userName());
-        task.setEvaluatedAt(LocalDateTime.now());
+        task.setEvaluatedAt(LocalDateTime.now(BUSINESS_ZONE));
         recalculate(task, dimensions, null);
         return detail(taskId);
     }
@@ -673,7 +699,7 @@ public class EvalTaskService {
                 EvalScore::getIndicatorId, Function.identity(), (a, b) -> a))) : null);
         task.setStatus("CONFIRMED");
         task.setConfirmedBy(bizScope.userId());
-        task.setConfirmedAt(LocalDateTime.now());
+        task.setConfirmedAt(LocalDateTime.now(BUSINESS_ZONE));
         taskMapper.updateById(task);
         if ("PLAN".equals(task.getEvalType()) && latest.getTotalScore() != null) {
             notifyPlanLowScore(task);
@@ -795,7 +821,7 @@ public class EvalTaskService {
      */
     @Transactional(rollbackFor = Exception.class)
     public int scanDeadlines() {
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         List<EvalTask> tasks = taskMapper.selectList(new LambdaQueryWrapper<EvalTask>()
                 .eq(EvalTask::getStatus, "DRAFT")
                 .isNotNull(EvalTask::getDeadline));
@@ -958,7 +984,7 @@ public class EvalTaskService {
     }
 
     private String currentPeriod(String cycle) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         if ("QUARTER".equals(cycle)) {
             int quarter = (today.getMonthValue() - 1) / 3 + 1;
             return today.getYear() + "年第" + "一二三四".charAt(quarter - 1) + "季度";
@@ -970,10 +996,33 @@ public class EvalTaskService {
     }
 
     private String nextTaskNo(String type) {
-        String prefix = TYPE_PREFIX.get(type) + "-" + LocalDate.now().format(MONTH) + "-";
-        long count = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
-                .likeRight(EvalTask::getTaskNo, prefix));
-        return prefix + String.format("%03d", count + 1);
+        String prefix = TYPE_PREFIX.get(type) + "-" + LocalDate.now(BUSINESS_ZONE).format(MONTH) + "-";
+        // 取含已删记录的最大号并递增，避免删任务或并发闭环时撞 uk_eval_task_no
+        String max = taskMapper.selectMaxTaskNo(prefix);
+        int next = 1;
+        if (StringUtils.hasText(max) && max.length() > prefix.length()) {
+            try {
+                next = Integer.parseInt(max.substring(prefix.length()).trim()) + 1;
+            } catch (NumberFormatException ignored) {
+                next = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                        .likeRight(EvalTask::getTaskNo, prefix)).intValue() + 1;
+            }
+        }
+        return prefix + String.format("%03d", next);
+    }
+
+    /**
+     * 安全截断文本，超长末尾补省略号。
+     *
+     * @param text 原文
+     * @param max  最大长度
+     * @return 截断后的文本
+     */
+    private String truncate(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() <= max ? text : text.substring(0, max - 1) + "…";
     }
 
     private void decorate(EvalTask task) {
@@ -1000,7 +1049,7 @@ public class EvalTaskService {
     }
 
     private boolean isOverdue(EvalTask task) {
-        return task.getDeadline() != null && task.getDeadline().isBefore(LocalDateTime.now())
+        return task.getDeadline() != null && task.getDeadline().isBefore(LocalDateTime.now(BUSINESS_ZONE))
                 && Set.of("DRAFT", "CONFIRMED").contains(task.getStatus());
     }
 

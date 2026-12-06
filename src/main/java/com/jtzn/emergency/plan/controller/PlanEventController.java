@@ -57,7 +57,7 @@ public class PlanEventController {
     }
 
     @GetMapping("/list")
-    @PreAuthorize("hasAuthority('plan:event:list')")
+    @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:trace:view')")
     public ApiResult<List<PlanEvent>> list(@RequestParam(required = false) String status,
                                            @RequestParam(required = false) String category,
                                            @RequestParam(required = false) String keyword) {
@@ -70,13 +70,13 @@ public class PlanEventController {
      * @return 本级与下级事件数量
      */
     @GetMapping("/scope-summary")
-    @PreAuthorize("hasAuthority('plan:event:list')")
+    @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:trace:view')")
     public ApiResult<Map<String, Object>> scopeSummary() {
         return ApiResult.ok(eventService.scopeSummary());
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAuthority('plan:event:list')")
+    @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:trace:view')")
     public ApiResult<Map<String, Object>> detail(@PathVariable Long id) {
         return ApiResult.ok(eventService.detail(id));
     }
@@ -102,7 +102,7 @@ public class PlanEventController {
     }
 
     @GetMapping("/{id}/matches")
-    @PreAuthorize("hasAuthority('plan:event:match')")
+    @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:event:match', 'plan:event:generate')")
     public ApiResult<Map<String, Object>> matches(@PathVariable Long id) {
         return ApiResult.ok(eventService.matches(id));
     }
@@ -149,13 +149,13 @@ public class PlanEventController {
     }
 
     @GetMapping("/{id}/timeline")
-    @PreAuthorize("hasAuthority('plan:event:list')")
+    @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:trace:view')")
     public ApiResult<List<PlanEventLog>> timeline(@PathVariable Long id) {
         return ApiResult.ok(eventService.timeline(id));
     }
 
     @GetMapping("/{id}/reviews")
-    @PreAuthorize("hasAuthority('plan:event:list')")
+    @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:trace:view')")
     public ApiResult<List<PlanReview>> reviews(@PathVariable Long id) {
         return ApiResult.ok(eventService.reviews(id));
     }

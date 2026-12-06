@@ -1,6 +1,7 @@
 package com.jtzn.emergency.plan.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanSetting;
 import com.jtzn.emergency.plan.mapper.PlanSettingMapper;
@@ -52,11 +53,12 @@ public class PlanSettingService {
             settingMapper.insert(request);
             return;
         }
-        entity.setReviewCycleMonths(request.getReviewCycleMonths());
-        entity.setReviewWarnDays(request.getReviewWarnDays());
-        entity.setDrillWarnDays(request.getDrillWarnDays());
-        entity.setRemark(request.getRemark());
-        settingMapper.updateById(entity);
+        settingMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PlanSetting>()
+                .eq(PlanSetting::getSettingId, entity.getSettingId())
+                .set(PlanSetting::getReviewCycleMonths, request.getReviewCycleMonths())
+                .set(PlanSetting::getReviewWarnDays, request.getReviewWarnDays())
+                .set(PlanSetting::getDrillWarnDays, request.getDrillWarnDays())
+                .set(PlanSetting::getRemark, request.getRemark()));
     }
 
     /**

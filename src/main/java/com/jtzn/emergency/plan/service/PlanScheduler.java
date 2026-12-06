@@ -24,6 +24,9 @@ import java.util.List;
 @RequiredArgsConstructor
 public class PlanScheduler {
 
+    /** 业务时区：统一北京时间 */
+    private static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Shanghai");
+
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("yyyyMM");
 
     private final SysOrgMapper orgMapper;
@@ -35,9 +38,9 @@ public class PlanScheduler {
     /**
      * 每天 08:30 扫描全量启用机构的待复审预案与临近演练计划（不漏扫尚未单独保存配置的新机构）。
      */
-    @Scheduled(cron = "${emergency.plan.remind-cron:0 30 8 * * ?}")
+    @Scheduled(cron = "${emergency.plan.remind-cron:0 30 8 * * ?}", zone = "Asia/Shanghai")
     public void scanReminders() {
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         List<SysOrg> orgs = orgMapper.selectList(new LambdaQueryWrapper<SysOrg>()
                 .eq(SysOrg::getStatus, 1));
         for (SysOrg org : orgs) {
@@ -59,13 +62,19 @@ public class PlanScheduler {
                 .isNotNull(PlanDoc::getReviewDueDate)
                 .le(PlanDoc::getReviewDueDate, today.plusDays(warnDays)));
         for (PlanDoc plan : plans) {
-            support.notifyByPermission(plan.getOrgId(), "PLAN_REVIEW_REMIND", "plan:doc:approve", "PLAN_DOC",
-                    plan.getPlanId(), "/plan/library",
-                    "PLAN_REVIEW_REMIND:%d:%s".formatted(plan.getPlanId(), today.format(MONTH)),
-                    support.vars("orgName", support.orgName(plan.getOrgId()), "planName", plan.getPlanName(),
-                            "planNo", plan.getPlanCode(),
-                            "cycle", String.valueOf(setting.getReviewCycleMonths()),
-                            "dueDate", String.valueOf(plan.getReviewDueDate())));
+            java.util.LinkedHashSet<Long> receivers = new java.util.LinkedHashSet<>();
+            receivers.addAll(support.receiversByPermission(plan.getOrgId(), "plan:doc:approve"));
+            receivers.addAll(support.receiversByPermission(plan.getOrgId(), "plan:doc:publish"));
+            java.util.Map<String, String> vars = support.vars("orgName", support.orgName(plan.getOrgId()),
+                    "planName", plan.getPlanName(), "planNo", plan.getPlanCode(),
+                    "cycle", String.valueOf(setting.getReviewCycleMonths()),
+                    "dueDate", String.valueOf(plan.getReviewDueDate()));
+            // 复审提醒同时发给审核人与发布人，合并去重后逐人投递
+            for (Long userId : receivers) {
+                support.notifyToUser(plan.getOrgId(), userId, "PLAN_REVIEW_REMIND", "PLAN_DOC", plan.getPlanId(),
+                        "/plan/library", "PLAN_REVIEW_REMIND:%d:%s:%d".formatted(plan.getPlanId(),
+                                today.format(MONTH), userId), vars);
+            }
         }
     }
 
@@ -73,9 +82,9 @@ public class PlanScheduler {
         int warnDays = setting.getDrillWarnDays() == null ? 7 : setting.getDrillWarnDays();
         List<PlanDrill> drills = drillService.upcoming(setting.getOrgId(), today, today.plusDays(warnDays));
         for (PlanDrill drill : drills) {
-            support.notifyByPermission(drill.getOrgId(), "PLAN_DRILL_REMIND", "plan:doc:edit", "PLAN_DRILL",
+            support.notifyByPermission(drill.getOrgId(), "PLAN_DRILL_REMIND", "plan:drill:edit", "PLAN_DRILL",
                     drill.getDrillId(), "/plan/library?tab=drill",
-                    "PLAN_DRILL_REMIND:%d".formatted(drill.getDrillId()),
+                    "PLAN_DRILL_REMIND:%d:%s".formatted(drill.getDrillId(), drill.getPlannedDate()),
                     support.vars("orgName", support.orgName(drill.getOrgId()), "drillName", drill.getDrillName(),
                             "plannedDate", String.valueOf(drill.getPlannedDate()),
                             "organizer", drill.getOrganizer()));

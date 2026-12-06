@@ -262,7 +262,7 @@ public class PlanSupport {
      * 生成业务编号，如 YA-20261201-003。
      */
     public String nextNo(String prefix, long count) {
-        String date = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+        String date = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).format(DateTimeFormatter.ofPattern("yyyyMMdd"));
         return "%s-%s-%03d".formatted(prefix, date, count + 1);
     }
 
@@ -270,7 +270,7 @@ public class PlanSupport {
      * 按已有最大主键生成业务编号，避免删除后按数量生成造成重号。
      */
     public String nextNoByMaxId(String prefix, Long maxId) {
-        String date = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+        String date = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).format(DateTimeFormatter.ofPattern("yyyyMMdd"));
         long next = maxId == null ? 1 : maxId + 1;
         return "%s-%s-%03d".formatted(prefix, date, next);
     }

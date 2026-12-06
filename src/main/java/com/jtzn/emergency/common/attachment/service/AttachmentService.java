@@ -11,6 +11,8 @@ import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.resource.entity.KnowledgeDoc;
 import com.jtzn.emergency.resource.mapper.KnowledgeDocMapper;
 import com.jtzn.emergency.security.SecurityUtils;
+import com.jtzn.emergency.event.entity.EventOutcome;
+import com.jtzn.emergency.event.mapper.EventOutcomeMapper;
 import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import lombok.RequiredArgsConstructor;
@@ -48,8 +50,11 @@ public class AttachmentService {
     private final SysUserMapper userMapper;
     /** 知识文献附件需要回查文献归属与发布共享状态；单向依赖，无循环引用。 */
     private final KnowledgeDocMapper knowledgeDocMapper;
+    /** 处置结果附件需要回查结果归属；单向依赖，无循环引用。 */
+    private final EventOutcomeMapper eventOutcomeMapper;
 
     private static final String KNOWLEDGE = "KNOWLEDGE";
+    private static final String EVENT_OUTCOME = "EVENT_OUTCOME";
 
     /**
      * 查询某业务对象的附件。
@@ -65,6 +70,9 @@ public class AttachmentService {
         }
         if (KNOWLEDGE.equals(type.name())) {
             assertKnowledgeReadable(bizId);
+        }
+        if (EVENT_OUTCOME.equals(type.name())) {
+            assertEventOutcomeReadable(bizId);
         }
         List<Attachment> rows = attachmentMapper.selectList(new LambdaQueryWrapper<Attachment>()
                 .eq(Attachment::getBizType, type.name())
@@ -102,6 +110,9 @@ public class AttachmentService {
         if (KNOWLEDGE.equals(type.name())) {
             assertKnowledgeWritable(bizId);
         }
+        if (EVENT_OUTCOME.equals(type.name())) {
+            assertEventOutcomeWritable(bizId);
+        }
         Long orgId = bizScope.currentOrgId();
         FileStorageService.StoredFile stored = fileStorageService.store(file, type.name());
         Attachment attachment = new Attachment();
@@ -136,6 +147,8 @@ public class AttachmentService {
         Attachment attachment = requireAttachment(attachmentId);
         if (KNOWLEDGE.equals(attachment.getBizType())) {
             assertKnowledgeReadable(attachment.getBizId());
+        } else if (EVENT_OUTCOME.equals(attachment.getBizType())) {
+            assertEventOutcomeReadable(attachment.getBizId());
         } else if (!bizScope.readableOrgIds().contains(attachment.getOrgId())) {
             throw new AccessDeniedException("附件不存在或不在当前范围");
         }
@@ -181,6 +194,12 @@ public class AttachmentService {
             if (!manageable && !Objects.equals(bizScope.userId(), attachment.getUploadUserId())) {
                 throw new AccessDeniedException("只能删除本人上传的附件");
             }
+        } else if (EVENT_OUTCOME.equals(attachment.getBizType())) {
+            // 处置结果附件：按事件权限 + 本机构归属判定，不再依赖平台管理员身份
+            assertEventOutcomeWritable(attachment.getBizId());
+            if (!Objects.equals(bizScope.currentOrgId(), attachment.getOrgId())) {
+                throw new AccessDeniedException("只能删除本机构处置结果的附件");
+            }
         } else if (!bizScope.isPlatformAdmin()
                 && !Objects.equals(bizScope.userId(), attachment.getUploadUserId())) {
             throw new AccessDeniedException("只能删除本人上传的附件");
@@ -195,6 +214,45 @@ public class AttachmentService {
      *
      * @param docId 文献ID
      */
+    /**
+     * 处置结果附件读权限：具备事件查看类权限，且结果在当前会话可读机构内。
+     *
+     * @param outcomeId 处置结果ID
+     */
+    private void assertEventOutcomeReadable(Long outcomeId) {
+        boolean allowed = SecurityUtils.hasAuthority("plan:event:list")
+                || SecurityUtils.hasAuthority("plan:trace:view")
+                || SecurityUtils.hasAuthority("event:outcome:edit");
+        if (!allowed) {
+            throw new AccessDeniedException("没有查看处置结果附件的权限");
+        }
+        EventOutcome outcome = eventOutcomeMapper.selectById(outcomeId);
+        if (outcome == null) {
+            throw new ServiceException("处置结果不存在");
+        }
+        if (!bizScope.readableOrgIds().contains(outcome.getOrgId())) {
+            throw new AccessDeniedException("处置结果不存在或不在当前范围");
+        }
+    }
+
+    /**
+     * 处置结果附件写权限：具备处置结果编辑权限，且结果归属当前会话机构。
+     *
+     * @param outcomeId 处置结果ID
+     */
+    private void assertEventOutcomeWritable(Long outcomeId) {
+        if (!SecurityUtils.hasAuthority("event:outcome:edit")) {
+            throw new AccessDeniedException("没有维护处置结果附件的权限");
+        }
+        EventOutcome outcome = eventOutcomeMapper.selectById(outcomeId);
+        if (outcome == null) {
+            throw new ServiceException("处置结果不存在");
+        }
+        if (!Objects.equals(bizScope.currentOrgId(), outcome.getOrgId())) {
+            throw new AccessDeniedException("只能维护本机构处置结果的附件");
+        }
+    }
+
     private void assertKnowledgeReadable(Long docId) {
         if (!SecurityUtils.hasAuthority("resource:knowledge:list")) {
             throw new AccessDeniedException("没有文献查看权限");

@@ -56,6 +56,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -93,6 +94,7 @@ public class PlanEventService {
     private final ResourceLedgerService resourceLedgerService;
     private final PlanSupport support;
     private final EventOutcomeMapper outcomeMapper;
+    private final com.jtzn.emergency.system.mapper.SysOrgMapper orgMapper;
     private final DutyRecordMapper dutyRecordMapper;
     private final com.jtzn.emergency.duty.mapper.DutyRecordLogMapper dutyRecordLogMapper;
     private final ApplicationEventPublisher eventPublisher;
@@ -159,6 +161,13 @@ public class PlanEventService {
                 .findFirst().orElse(null));
         result.put("stockMoves", stockMovesForEvent(event));
         result.put("phonePlain", canViewPlainPhone());
+        // 已沉淀的案例/模板ID，供前端置灰按钮而不是重复点击报错
+        PlanCase depositedCase = caseMapper.selectOne(new LambdaQueryWrapper<PlanCase>()
+                .eq(PlanCase::getSourceEventId, id).last("LIMIT 1"));
+        PlanTemplate depositedTemplate = templateMapper.selectOne(new LambdaQueryWrapper<PlanTemplate>()
+                .eq(PlanTemplate::getSourceEventId, id).last("LIMIT 1"));
+        result.put("caseId", depositedCase == null ? null : depositedCase.getCaseId());
+        result.put("templateId", depositedTemplate == null ? null : depositedTemplate.getTemplateId());
         return result;
     }
 
@@ -173,6 +182,10 @@ public class PlanEventService {
         }
         request.setEventId(null);
         request.setOrgId(support.currentOrgId());
+        // P-14：生号前锁机构行，防并发重复事件号
+        if (orgMapper.lockDutyConfiguration(support.currentOrgId()) == null) {
+            throw new ServiceException("当前机构不存在");
+        }
         request.setEventNo(nextEventNo());
         request.setStatus("PENDING");
         String sourceType = StringUtils.hasText(request.getSourceType()) ? request.getSourceType() : "MANUAL";
@@ -181,8 +194,8 @@ public class PlanEventService {
                 : ("HISTORY_IMPORT".equals(sourceType) ? "HISTORY_IMPORT" : "MANUAL"));
         request.setIsHistory("HISTORY_IMPORT".equals(sourceType) ? 1 : 0);
         request.setOutcomeStatus("NONE");
-        request.setOccurredAt(request.getOccurredAt() == null ? LocalDateTime.now() : request.getOccurredAt());
-        request.setReportedAt(request.getReportedAt() == null ? LocalDateTime.now() : request.getReportedAt());
+        request.setOccurredAt(request.getOccurredAt() == null ? LocalDateTime.now(BUSINESS_ZONE) : request.getOccurredAt());
+        request.setReportedAt(request.getReportedAt() == null ? LocalDateTime.now(BUSINESS_ZONE) : request.getReportedAt());
         String sourceTag = switch (sourceType) {
             case "DUTY_RECORD" -> "值班转报";
             case "MANUAL" -> "人工录入";
@@ -240,6 +253,16 @@ public class PlanEventService {
         entity.setRegion(request.getRegion());
         entity.setLocation(request.getLocation());
         if (request.getOccurredAt() != null) {
+            EventOutcome outcome = outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
+                    .eq(EventOutcome::getEventId, id).last("LIMIT 1"));
+            if (outcome != null) {
+                LocalDateTime occurred = request.getOccurredAt();
+                if ((outcome.getArrivedAt() != null && occurred.isAfter(outcome.getArrivedAt()))
+                        || (outcome.getRecoveredAt() != null && occurred.isAfter(outcome.getRecoveredAt()))
+                        || (outcome.getClosedAt() != null && occurred.isAfter(outcome.getClosedAt()))) {
+                    throw new ServiceException("事件发生时间不能晚于已登记的到场、恢复或闭环时间");
+                }
+            }
             entity.setOccurredAt(request.getOccurredAt());
         }
         entity.setSourceSystem(request.getSourceSystem());
@@ -249,7 +272,28 @@ public class PlanEventService {
         entity.setCasualties(request.getCasualties());
         entity.setWeather(request.getWeather());
         entity.setVehicles(request.getVehicles());
-        eventMapper.updateById(entity);
+        eventMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PlanEvent>()
+                .eq(PlanEvent::getEventId, id)
+                .set(PlanEvent::getTitle, entity.getTitle())
+                .set(PlanEvent::getCategory, entity.getCategory())
+                .set(PlanEvent::getEventType, entity.getEventType())
+                .set(PlanEvent::getLevel, entity.getLevel())
+                .set(PlanEvent::getLevelSource, entity.getLevelSource())
+                .set(PlanEvent::getImpactDegree, entity.getImpactDegree())
+                .set(PlanEvent::getImpactSource, entity.getImpactSource())
+                .set(PlanEvent::getImpactScope, entity.getImpactScope())
+                .set(PlanEvent::getRoad, entity.getRoad())
+                .set(PlanEvent::getDirection, entity.getDirection())
+                .set(PlanEvent::getRegion, entity.getRegion())
+                .set(PlanEvent::getLocation, entity.getLocation())
+                .set(PlanEvent::getOccurredAt, entity.getOccurredAt())
+                .set(PlanEvent::getSourceSystem, entity.getSourceSystem())
+                .set(PlanEvent::getReporter, entity.getReporter())
+                .set(PlanEvent::getDescription, entity.getDescription())
+                .set(PlanEvent::getKeywords, entity.getKeywords())
+                .set(PlanEvent::getCasualties, entity.getCasualties())
+                .set(PlanEvent::getWeather, entity.getWeather())
+                .set(PlanEvent::getVehicles, entity.getVehicles()));
         addLog(entity, "EDIT", "编辑事件信息",
                 "更新事件信息：" + entity.getTitle() + "（" + entity.getCategory()
                         + (StringUtils.hasText(entity.getLevel()) ? " / " + entity.getLevel() : "") + "）",
@@ -276,11 +320,19 @@ public class PlanEventService {
         if (!StringUtils.hasText(request.getCategory())) {
             throw new ServiceException("事件类别不能为空");
         }
+        // P-11：先锁机构行，防同一外部事件并发重复插入
+        if (orgMapper.lockDutyConfiguration(request.getOrgId()) == null) {
+            throw new ServiceException("事件归属机构不存在");
+        }
         PlanEvent existing = eventMapper.selectOne(new LambdaQueryWrapper<PlanEvent>()
                 .eq(PlanEvent::getOrgId, request.getOrgId())
                 .eq(PlanEvent::getExternalEventNo, request.getExternalEventNo())
                 .last("LIMIT 1"));
         if (existing != null) {
+            // 已闭环/已作废事件不再被外部重放覆盖，直接幂等返回
+            if ("CLOSED".equals(existing.getStatus()) || "CANCELED".equals(existing.getStatus())) {
+                return existing.getEventId();
+            }
             mergeExternal(existing, request);
             existing.setDataSource("EXTERNAL");
             eventMapper.updateById(existing);
@@ -295,8 +347,8 @@ public class PlanEventService {
         request.setDataSource("EXTERNAL");
         request.setIsHistory(0);
         request.setOutcomeStatus("NONE");
-        request.setOccurredAt(request.getOccurredAt() == null ? LocalDateTime.now() : request.getOccurredAt());
-        request.setReportedAt(request.getReportedAt() == null ? LocalDateTime.now() : request.getReportedAt());
+        request.setOccurredAt(request.getOccurredAt() == null ? LocalDateTime.now(BUSINESS_ZONE) : request.getOccurredAt());
+        request.setReportedAt(request.getReportedAt() == null ? LocalDateTime.now(BUSINESS_ZONE) : request.getReportedAt());
         request.setLevelSource(StringUtils.hasText(request.getLevel()) ? "上游推送" : "待人工确认");
         request.setImpactSource(StringUtils.hasText(request.getImpactDegree()) ? "上游推送" : "待人工确认");
         eventMapper.insert(request);
@@ -315,11 +367,11 @@ public class PlanEventService {
         if (StringUtils.hasText(source.getEventType())) {
             target.setEventType(source.getEventType());
         }
-        if (StringUtils.hasText(source.getLevel())) {
+        if (StringUtils.hasText(source.getLevel()) && !"人工确认".equals(target.getLevelSource())) {
             target.setLevel(source.getLevel());
             target.setLevelSource("上游推送");
         }
-        if (StringUtils.hasText(source.getImpactDegree())) {
+        if (StringUtils.hasText(source.getImpactDegree()) && !"人工确认".equals(target.getImpactSource())) {
             target.setImpactDegree(source.getImpactDegree());
             target.setImpactSource("上游推送");
         }
@@ -356,7 +408,7 @@ public class PlanEventService {
         event.setLevelSource("人工确认");
         event.setImpactSource("人工确认");
         if (event.getConfirmedAt() == null) {
-            event.setConfirmedAt(LocalDateTime.now());
+            event.setConfirmedAt(LocalDateTime.now(BUSINESS_ZONE));
         }
         eventMapper.updateById(event);
         if (inProgress) {
@@ -418,7 +470,7 @@ public class PlanEventService {
             row.put("nodes", nodes);
             row.put("tasks", tasks);
             row.put("resources", matchResources(event.getOrgId(), refs));
-            row.put("staff", matchStaff(event.getOrgId(), rules, !plainPhone, event.getEventType()));
+            row.put("staff", matchStaff(event.getOrgId(), rules, !plainPhone, event.getEventType(), event.getCategory()));
             row.put("staffGap", staffGap(row.get("staff"), rules));
             candidates.add(row);
         }
@@ -475,7 +527,7 @@ public class PlanEventService {
             row.put("nodes", nodes);
             row.put("tasks", tasks);
             row.put("resources", matchResources(event.getOrgId(), refs));
-            row.put("staff", matchStaff(event.getOrgId(), rules, !plainPhone, event.getEventType()));
+            row.put("staff", matchStaff(event.getOrgId(), rules, !plainPhone, event.getEventType(), event.getCategory()));
             row.put("staffGap", staffGap(row.get("staff"), rules));
             candidates.add(row);
         }
@@ -520,6 +572,10 @@ public class PlanEventService {
         }
         if (planId == null && templateId == null) {
             throw new ServiceException("请选择匹配的已发布预案或模板");
+        }
+        // P-14：生成方案号前锁机构行，彻底避免重生成撞 disposalNo
+        if (orgMapper.lockDutyConfiguration(event.getOrgId()) == null) {
+            throw new ServiceException("事件归属机构不存在");
         }
 
         List<PlanNode> nodes;
@@ -572,7 +628,7 @@ public class PlanEventService {
         }
         PlanDisposal disposal = new PlanDisposal();
         disposal.setOrgId(event.getOrgId());
-        disposal.setDisposalNo(support.nextNoByMaxId("DZ", maxDisposalId()));
+        disposal.setDisposalNo(support.nextNoByMaxId("DZ", disposalMapper.selectMaxId()));
         disposal.setEventId(eventId);
         disposal.setTemplateId(resolvedTemplateId);
         disposal.setPlanId(resolvedPlanId);
@@ -582,15 +638,21 @@ public class PlanEventService {
         disposal.setNodesJson(support.toJson(toNodeMaps(nodes)));
         disposal.setTasksJson(support.toJson(toTaskMaps(tasks)));
         disposal.setResourcesJson(support.toJson(matchResources(event.getOrgId(), refs)));
-        disposal.setStaffJson(support.toJson(matchStaff(event.getOrgId(), rules, false, event.getEventType())));
+        disposal.setStaffJson(support.toJson(matchStaff(event.getOrgId(), rules, false, event.getEventType(), event.getCategory())));
         disposal.setAdjustmentsJson("[]");
         disposalMapper.insert(disposal);
 
         event.setStatus("GENERATED");
         event.setLinkedPlanId(resolvedPlanId);
         event.setLinkedTemplateId(resolvedTemplateId);
-        event.setGeneratedAt(LocalDateTime.now());
-        eventMapper.updateById(event);
+        event.setGeneratedAt(LocalDateTime.now(BUSINESS_ZONE));
+        // 切源时显式置空另一侧绑定，避免残留旧预案/旧模板
+        eventMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PlanEvent>()
+                .eq(PlanEvent::getEventId, eventId)
+                .set(PlanEvent::getStatus, "GENERATED")
+                .set(PlanEvent::getLinkedPlanId, resolvedPlanId)
+                .set(PlanEvent::getLinkedTemplateId, resolvedTemplateId)
+                .set(PlanEvent::getGeneratedAt, event.getGeneratedAt()));
         addLog(event, "GENERATE", "生成处置方案",
                 "匹配" + sourceDesc + "，带入 " + nodes.size() + " 个节点、"
                         + tasks.size() + " 项任务，关联人员 " + support.parseMapList(disposal.getStaffJson()).size()
@@ -616,6 +678,9 @@ public class PlanEventService {
                               List<Map<String, Object>> staff) {
         support.assertLocalWrite();
         PlanEvent event = requireLocal(eventId);
+        if (!"GENERATED".equals(event.getStatus())) {
+            throw new ServiceException("当前事件状态不允许执行该操作");
+        }
         PlanDisposal disposal = disposalByEvent(eventId);
         if (disposal == null) {
             throw new ServiceException("请先生成处置方案");
@@ -688,7 +753,9 @@ public class PlanEventService {
         }
         if (staff != null) {
             List<Map<String, Object>> normalized = new ArrayList<>();
-            for (Map<String, Object> row : staff) {
+            List<Map<String, Object>> originalStaff = support.parseMapList(disposal.getStaffJson());
+            for (int staffIndex = 0; staffIndex < staff.size(); staffIndex++) {
+                Map<String, Object> row = staff.get(staffIndex);
                 Long staffId = parseLong(row.get("staffId"));
                 RescueStaff entity = staffId == null ? null : staffMapper.selectById(staffId);
                 if (entity != null && !Objects.equals(event.getOrgId(), entity.getOrgId())) {
@@ -702,7 +769,12 @@ public class PlanEventService {
                     continue;
                 }
                 String rawPhone = safe(row.get("phone")).strip();
-                if ((rawPhone.isEmpty() || rawPhone.contains("****")) && entity != null) {
+                Long previousStaffId = staffIndex < originalStaff.size()
+                        ? parseLong(originalStaff.get(staffIndex).get("staffId")) : null;
+                Long currentStaffId = entity == null ? staffId : entity.getStaffId();
+                boolean staffChanged = entity != null && !Objects.equals(previousStaffId, currentStaffId);
+                // 换人或前端未填（含脱敏）手机号时，一律以新台账人员号码为准，避免残留前一个人的电话
+                if (entity != null && (staffChanged || rawPhone.isEmpty() || rawPhone.contains("****"))) {
                     rawPhone = safe(entity.getPhone());
                 }
                 Map<String, Object> item = new LinkedHashMap<>();
@@ -727,7 +799,7 @@ public class PlanEventService {
                 : (changes.isEmpty() ? cleanNote : cleanNote + "（同步更新：" + String.join("、", changes) + "）");
         List<Map<String, Object>> adjustments = support.parseMapList(disposal.getAdjustmentsJson());
         Map<String, Object> logRow = new LinkedHashMap<>();
-        logRow.put("time", LocalDateTime.now().format(TIME));
+        logRow.put("time", LocalDateTime.now(BUSINESS_ZONE).format(TIME));
         logRow.put("user", support.userName());
         logRow.put("content", content);
         adjustments.add(logRow);
@@ -740,6 +812,9 @@ public class PlanEventService {
     public String push(Long eventId, String note) {
         support.assertLocalWrite();
         PlanEvent event = requireLocal(eventId);
+        if (!"GENERATED".equals(event.getStatus())) {
+            throw new ServiceException("当前事件状态不允许执行该操作");
+        }
         PlanDisposal disposal = disposalByEvent(eventId);
         if (disposal == null) {
             throw new ServiceException("请先生成处置方案");
@@ -759,12 +834,14 @@ public class PlanEventService {
         payload.put("level", event.getLevel());
         payload.put("taskCount", tasks.size());
         payload.put("nodeCount", nodes.size());
+        // P-11：先占用人员并校验可用性，再调外部派单；外推失败随事务回滚占用，杜绝「外部已派单、本系统未推送」
+        occupyDisposalStaff(event, disposal);
         PortResult portResult = dispatchPushPort.push(disposal.getDisposalId(), payload);
         if (portResult.isFailed()) {
             throw new ServiceException("推送失败：" + portResult.message());
         }
         String receipt = portResult.message();
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         disposal.setStatus("PUSHED");
         disposal.setPushedAt(now);
         disposal.setPushTarget(PUSH_TARGET);
@@ -790,7 +867,6 @@ public class PlanEventService {
         event.setPushedAt(now);
         event.setReceipt(receipt);
         eventMapper.updateById(event);
-        occupyDisposalStaff(event, disposal);
         addLog(event, "PUSH", "推送协同调度", receipt, "系统");
         return receipt;
     }
@@ -814,7 +890,7 @@ public class PlanEventService {
         if (!Set.of("PENDING", "GENERATED", "PUSHED").contains(status)) {
             throw new ServiceException("仅待生成方案、已生成初稿或已推送的事件可以进入处置");
         }
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         String cleanNote = note == null ? "" : note.strip();
         PlanDisposal disposal = disposalByEvent(eventId);
         if ("GENERATED".equals(status) && disposal != null && "DRAFT".equals(disposal.getStatus())) {
@@ -868,6 +944,11 @@ public class PlanEventService {
         }
         event.setStatus("CANCELED");
         eventMapper.updateById(event);
+        // P-11：作废同时终结关联方案，避免方案侧继续可推/可闭环
+        disposalMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PlanDisposal>()
+                .eq(PlanDisposal::getEventId, eventId)
+                .ne(PlanDisposal::getStatus, "CANCELED")
+                .set(PlanDisposal::getStatus, "CANCELED"));
         cancelResourceDocsForEvent(event);
         resourceLedgerService.releaseStaffForEvent(eventId, "CANCELLED");
         addLog(event, "CANCEL", "误报作废", reason.strip(), support.userName());
@@ -945,11 +1026,11 @@ public class PlanEventService {
             }
             outcome.setConfirmed(1);
             outcome.setConfirmedBy(support.userId());
-            outcome.setConfirmedAt(LocalDateTime.now());
+            outcome.setConfirmedAt(LocalDateTime.now(BUSINESS_ZONE));
             outcomeMapper.updateById(outcome);
             addLog(event, "OUTCOME_CONFIRM", "确认处置结果", "闭环时同步确认处置结果，可用于评估与统计", support.userName());
         }
-        LocalDateTime closedAt = outcome.getClosedAt() != null ? outcome.getClosedAt() : LocalDateTime.now();
+        LocalDateTime closedAt = outcome.getClosedAt() != null ? outcome.getClosedAt() : LocalDateTime.now(BUSINESS_ZONE);
         event.setStatus("CLOSED");
         event.setClosedAt(closedAt);
         event.setOutcomeStatus("CONFIRMED");
@@ -1021,6 +1102,13 @@ public class PlanEventService {
             throw new ServiceException("请填写专家姓名与评价意见");
         }
         PlanEvent event = requireLocal(request.getEventId());
+        if ("CANCELED".equals(event.getStatus())) {
+            throw new ServiceException("已作废事件不能提交专家评价");
+        }
+        if (request.getScore() != null && (request.getScore().compareTo(java.math.BigDecimal.ZERO) < 0
+                || request.getScore().compareTo(new java.math.BigDecimal("100")) > 0)) {
+            throw new ServiceException("评分需在 0—100 之间");
+        }
         PlanReview review = new PlanReview();
         review.setOrgId(event.getOrgId());
         review.setEventId(event.getEventId());
@@ -1030,7 +1118,7 @@ public class PlanEventService {
         review.setExpertField(request.getExpertField());
         review.setScore(request.getScore());
         review.setOpinion(request.getOpinion());
-        review.setReviewDate(request.getReviewDate() == null ? LocalDate.now() : request.getReviewDate());
+        review.setReviewDate(request.getReviewDate() == null ? LocalDate.now(BUSINESS_ZONE) : request.getReviewDate());
         reviewMapper.insert(review);
         addLog(event, "REVIEW", "专家评价",
                 request.getExpertName() + " 评价 " + (request.getScore() == null ? "" : request.getScore() + " 分：")
@@ -1067,22 +1155,23 @@ public class PlanEventService {
         planCase.setTitle(event.getTitle());
         planCase.setEventType(event.getCategory());
         planCase.setLevel(event.getLevel());
-        planCase.setCaseDate(event.getOccurredAt() == null ? LocalDate.now() : event.getOccurredAt().toLocalDate());
+        planCase.setCaseDate(event.getOccurredAt() == null ? LocalDate.now(BUSINESS_ZONE) : event.getOccurredAt().toLocalDate());
         planCase.setLocation(event.getLocation());
         planCase.setPlanId(event.getLinkedPlanId());
         LocalDateTime endTime = outcome != null && outcome.getClosedAt() != null
                 ? outcome.getClosedAt() : event.getClosedAt();
         planCase.setDuration(endTime == null || event.getOccurredAt() == null ? "—"
                 : duration(event.getOccurredAt(), endTime));
-        planCase.setSummary(buildCaseSummary(event, outcome));
-        planCase.setResources(resources.stream().map(item -> safe(item.get("name")) + " " + safe(item.get("qty"))
-                + safe(item.get("unit"))).reduce((a, b) -> a + "、" + b).orElse("—"));
+        planCase.setSummary(truncate(buildCaseSummary(event, outcome), 2000));
+        planCase.setResources(truncate(resources.stream().map(item -> safe(item.get("name")) + " "
+                + safe(item.get("qty")) + safe(item.get("unit")))
+                .reduce((a, b) -> a + "、" + b).orElse("—"), 500));
         String evaluationText = !reviews.isEmpty() ? reviews.get(0).getOpinion()
                 : (outcome != null && StringUtils.hasText(outcome.getCauseInvestigated())
                 ? "认定原因：" + outcome.getCauseInvestigated()
                 : (outcome != null && StringUtils.hasText(outcome.getCauseJudged())
                 ? "初判原因：" + outcome.getCauseJudged() : "待补充复盘结论"));
-        planCase.setEvaluation(evaluationText);
+        planCase.setEvaluation(truncate(evaluationText, 2000));
         planCase.setKeywords(event.getKeywords());
         List<PlanCaseStep> steps = new ArrayList<>();
         int index = 1;
@@ -1123,22 +1212,26 @@ public class PlanEventService {
         if (disposal == null) {
             throw new ServiceException("事件尚无处置方案，不能生成模板");
         }
+        List<PlanNode> templateNodes = toNodes(support.parseMapList(disposal.getNodesJson()));
+        if (templateNodes.isEmpty()) {
+            throw new ServiceException("当前处置方案缺少流程节点，无法沉淀为预案模板");
+        }
         List<Map<String, Object>> resources = support.parseMapList(disposal.getResourcesJson());
         List<Map<String, Object>> staff = support.parseMapList(disposal.getStaffJson());
         PlanTemplate template = new PlanTemplate();
         template.setSourceEventId(eventId);
-        template.setTemplateName(event.getTitle() + "处置模板");
+        template.setTemplateName(truncate(event.getTitle(), 192) + "处置模板");
         template.setCategory("现场处置方案");
         template.setEventType(event.getCategory());
         template.setLevels(event.getLevel());
         template.setImpacts(event.getImpactDegree());
-        template.setImpactScope("点位级");
+        template.setImpactScope(StringUtils.hasText(event.getImpactScope()) ? event.getImpactScope() : "点位级");
         template.setRoads(event.getRoad());
         template.setDirection(event.getDirection());
         template.setRegion(event.getRegion());
         template.setKeywords(event.getKeywords());
         template.setDescription("由事件 " + event.getEventNo() + " 处置过程沉淀生成");
-        template.setNodes(toNodes(support.parseMapList(disposal.getNodesJson())));
+        template.setNodes(templateNodes);
         template.setTasks(toTasks(support.parseMapList(disposal.getTasksJson())));
         List<PlanResourceRef> refs = new ArrayList<>();
         for (Map<String, Object> row : resources) {
@@ -1154,11 +1247,15 @@ public class PlanEventService {
         Map<String, PlanStaffRule> rules = new LinkedHashMap<>();
         for (Map<String, Object> row : staff) {
             String role = safe(row.get("role"));
-            PlanStaffRule rule = rules.computeIfAbsent(role, key -> {
+            String post = safe(row.get("post"));
+            // 角色为空时按岗位区分，避免不同岗位的空角色人员被合并成一条
+            String key = (StringUtils.hasText(role) ? role
+                    : (StringUtils.hasText(post) ? post : "处置人员")) + "|" + post;
+            PlanStaffRule rule = rules.computeIfAbsent(key, ignored -> {
                 PlanStaffRule created = new PlanStaffRule();
-                created.setRole(key);
+                created.setRole(StringUtils.hasText(role) ? role : (StringUtils.hasText(post) ? post : "处置人员"));
                 created.setCount(0);
-                created.setPost(safe(row.get("post")));
+                created.setPost(post);
                 created.setNote("事件处置沉淀");
                 return created;
             });
@@ -1344,7 +1441,8 @@ public class PlanEventService {
                         safe(review.getOpinion()));
             }
         }
-        return output.toString();
+        // 前置 BOM，Windows Excel 直接打开中文不乱码
+        return "\uFEFF" + output;
     }
 
     public Map<String, Object> stats() {
@@ -1370,38 +1468,52 @@ public class PlanEventService {
         if (refs == null) {
             return rows;
         }
-        Set<Long> used = new LinkedHashSet<>();
+        // P-11：可用量 = 库存 - 本机构在途待审出库占用，同物资多行共享并递减
+        Map<Long, BigDecimal> pendingOut = new HashMap<>();
+        moveMapper.selectList(new LambdaQueryWrapper<ResourceStockMove>()
+                        .eq(ResourceStockMove::getOrgId, orgId)
+                        .eq(ResourceStockMove::getMoveType, "OUT")
+                        .eq(ResourceStockMove::getStatus, "PENDING")
+                        .isNotNull(ResourceStockMove::getMaterialId))
+                .forEach(move -> pendingOut.merge(move.getMaterialId(),
+                        move.getQuantity() == null ? BigDecimal.ZERO : move.getQuantity(), BigDecimal::add));
+        Map<Long, BigDecimal> remainingStock = new LinkedHashMap<>();
+        for (ResourceMaterial item : materials) {
+            BigDecimal stock = item.getQuantity() == null ? BigDecimal.ZERO : item.getQuantity();
+            BigDecimal occupied = pendingOut.getOrDefault(item.getMaterialId(), BigDecimal.ZERO);
+            remainingStock.put(item.getMaterialId(), stock.subtract(occupied).max(BigDecimal.ZERO));
+        }
         for (PlanResourceRef ref : refs) {
             ResourceMaterial matched = ref.getMaterialId() == null ? null
                     : materials.stream()
-                    .filter(item -> !used.contains(item.getMaterialId())
-                            && ref.getMaterialId().equals(item.getMaterialId()))
+                    .filter(item -> ref.getMaterialId().equals(item.getMaterialId()))
                     .findFirst().orElse(null);
-            if (matched == null) {
+            if (matched == null && StringUtils.hasText(ref.getName())) {
                 matched = materials.stream()
-                        .filter(item -> !used.contains(item.getMaterialId())
-                                && contains(item.getMaterialName(), ref.getName()))
+                        .filter(item -> contains(item.getMaterialName(), ref.getName()))
                         .findFirst().orElse(null);
             }
-            if (matched == null) {
+            if (matched == null && StringUtils.hasText(ref.getName())) {
                 matched = materials.stream()
-                        .filter(item -> !used.contains(item.getMaterialId())
-                                && contains(ref.getName(), item.getMaterialName()))
+                        .filter(item -> contains(ref.getName(), item.getMaterialName()))
                         .findFirst().orElse(null);
             }
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("materialId", matched == null ? ref.getMaterialId() : matched.getMaterialId());
-            row.put("name", ref.getName());
+            // 需求行未写名称时用匹配到的台账物资名兜底，避免方案页出现空白物资
+            row.put("name", StringUtils.hasText(ref.getName()) ? ref.getName()
+                    : (matched == null ? "" : matched.getMaterialName()));
             row.put("qty", ref.getQty());
             row.put("unit", StringUtils.hasText(ref.getUnit()) ? ref.getUnit() : (matched == null ? "" : matched.getUnit()));
             row.put("note", ref.getNote());
-            row.put("stock", matched == null ? BigDecimal.ZERO : matched.getQuantity());
             BigDecimal need = ref.getQty() == null ? BigDecimal.ZERO : ref.getQty();
-            BigDecimal stock = matched == null ? BigDecimal.ZERO : matched.getQuantity();
-            row.put("gap", stock.compareTo(need) >= 0 ? BigDecimal.ZERO : need.subtract(stock));
-            row.put("status", stock.compareTo(need) >= 0 ? "可满足" : "缺口");
+            BigDecimal available = matched == null ? BigDecimal.ZERO
+                    : remainingStock.getOrDefault(matched.getMaterialId(), BigDecimal.ZERO);
+            row.put("stock", available);
+            row.put("gap", available.compareTo(need) >= 0 ? BigDecimal.ZERO : need.subtract(available));
+            row.put("status", available.compareTo(need) >= 0 ? "可满足" : "缺口");
             if (matched != null) {
-                used.add(matched.getMaterialId());
+                remainingStock.put(matched.getMaterialId(), available.subtract(need).max(BigDecimal.ZERO));
             }
             rows.add(row);
         }
@@ -1409,10 +1521,13 @@ public class PlanEventService {
     }
 
     private List<Map<String, Object>> matchStaff(Long orgId, List<PlanStaffRule> rules, boolean maskPhone,
-                                                 String eventType) {
+                                                 String eventType, String category) {
         List<RescueStaff> pool = resourceLedgerService.availableStaffForOrg(orgId);
-        // 必备资质已全部过期的人员不参与方案匹配，避免把过期持证人员排进处置方案
-        Set<Long> expired = resourceLedgerService.expiredRequiredCertStaffIds(orgId, eventType);
+        // 必备资质按细类与标准大类取并集，避免只按 eventType 过滤时漏掉按大类配置的资质
+        Set<Long> expired = new java.util.HashSet<>(resourceLedgerService.expiredRequiredCertStaffIds(orgId, eventType));
+        if (StringUtils.hasText(category)) {
+            expired.addAll(resourceLedgerService.expiredRequiredCertStaffIds(orgId, category));
+        }
         if (!expired.isEmpty()) {
             pool = pool.stream().filter(staff -> !expired.contains(staff.getStaffId())).toList();
         }
@@ -1675,12 +1790,6 @@ public class PlanEventService {
         return disposal;
     }
 
-    private Long maxDisposalId() {
-        List<PlanDisposal> last = disposalMapper.selectList(new LambdaQueryWrapper<PlanDisposal>()
-                .orderByDesc(PlanDisposal::getDisposalId)
-                .last("LIMIT 1"));
-        return last.isEmpty() ? null : last.get(0).getDisposalId();
-    }
 
     private PlanEvent require(Long id) {
         PlanEvent event = eventMapper.selectById(id);
@@ -1706,12 +1815,11 @@ public class PlanEventService {
     }
 
     private String nextEventNo() {
-        List<PlanEvent> last = eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
-                .orderByDesc(PlanEvent::getEventId)
-                .last("LIMIT 1"));
-        long next = (last.isEmpty() ? 0L : last.get(0).getEventId()) + 1;
-        return "EV-" + LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE) + "-"
-                + String.format("%03d", next);
+        // P-14：取含已删记录的最大主键递增，避免删除事件后重号
+        Long maxId = eventMapper.selectMaxId();
+        long next = (maxId == null ? 0L : maxId) + 1;
+        return "EV-" + LocalDate.now(BUSINESS_ZONE).format(DateTimeFormatter.BASIC_ISO_DATE)
+                + "-" + String.format("%03d", next);
     }
 
     private void publishClosed(PlanEvent event) {
@@ -1729,15 +1837,29 @@ public class PlanEventService {
         events.forEach(item -> item.setRecordNo(numbers.get(item.getRecordId())));
     }
 
+    /**
+     * 安全截断文本，超长末尾补省略号，避免 varchar 溢出导致 SQL 500。
+     *
+     * @param text 原文
+     * @param max  最大长度
+     * @return 截断后的文本
+     */
+    private String truncate(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() <= max ? text : text.substring(0, max - 1) + "…";
+    }
+
     private void addLog(PlanEvent event, String action, String title, String content, String operator) {
         PlanEventLog log = new PlanEventLog();
         log.setOrgId(event.getOrgId());
         log.setEventId(event.getEventId());
         log.setAction(action);
-        log.setTitle(title);
-        log.setContent(content);
+        log.setTitle(truncate(title, 200));
+        log.setContent(truncate(content, 500));
         log.setOperator(operator);
-        log.setLogTime(LocalDateTime.now());
+        log.setLogTime(LocalDateTime.now(BUSINESS_ZONE));
         logMapper.insert(log);
     }
 

@@ -1,6 +1,7 @@
 package com.jtzn.emergency.plan.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanBasisDoc;
 import com.jtzn.emergency.plan.entity.PlanDoc;
@@ -24,6 +25,7 @@ public class PlanBasisDocService {
     private final PlanBasisDocMapper docMapper;
     private final PlanDocMapper planDocMapper;
     private final PlanSupport support;
+    private final PlanAttachmentService attachmentService;
 
     public List<PlanBasisDoc> list(String keyword, String status) {
         String key = keyword == null ? "" : keyword.strip();
@@ -62,7 +64,18 @@ public class PlanBasisDocService {
             throw new ServiceException("只能维护本机构的参考文件");
         }
         request.setOrgId(entity.getOrgId());
-        docMapper.updateById(request);
+        // 显式 set 保证清空可选字段能落库
+        docMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PlanBasisDoc>()
+                .eq(PlanBasisDoc::getDocId, entity.getDocId())
+                .set(PlanBasisDoc::getTitle, request.getTitle())
+                .set(PlanBasisDoc::getDocNo, request.getDocNo())
+                .set(PlanBasisDoc::getCategory, request.getCategory())
+                .set(PlanBasisDoc::getIssuer, request.getIssuer())
+                .set(PlanBasisDoc::getDocVersion, request.getDocVersion())
+                .set(PlanBasisDoc::getIssuedAt, request.getIssuedAt())
+                .set(PlanBasisDoc::getStatus, request.getStatus())
+                .set(PlanBasisDoc::getSummary, request.getSummary())
+                .set(PlanBasisDoc::getFileName, request.getFileName()));
         return entity.getDocId();
     }
 
@@ -83,6 +96,8 @@ public class PlanBasisDocService {
             throw new ServiceException("该参考文件已被应急预案引用为编制依据，不能删除");
         }
         docMapper.deleteById(id);
+        // 级联清理参考文件附件，避免磁盘与附件表留孤儿
+        attachmentService.deleteByBiz("BASIS_DOC", id);
     }
 
     /**

@@ -2,6 +2,7 @@ package com.jtzn.emergency.plan.service;
 
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanCase;
 import com.jtzn.emergency.plan.mapper.PlanCaseMapper;
@@ -68,7 +69,22 @@ public class PlanCaseService {
             throw new ServiceException("只能维护本机构的案例");
         }
         request.setOrgId(entity.getOrgId());
-        caseMapper.updateById(request);
+        // sourceEventId 由沉淀流程写入，编辑时不允许改写
+        request.setSourceEventId(entity.getSourceEventId());
+        caseMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PlanCase>()
+                .eq(PlanCase::getCaseId, entity.getCaseId())
+                .set(PlanCase::getTitle, request.getTitle())
+                .set(PlanCase::getEventType, request.getEventType())
+                .set(PlanCase::getLevel, request.getLevel())
+                .set(PlanCase::getPlanId, request.getPlanId())
+                .set(PlanCase::getCaseDate, request.getCaseDate())
+                .set(PlanCase::getLocation, request.getLocation())
+                .set(PlanCase::getDuration, request.getDuration())
+                .set(PlanCase::getSummary, request.getSummary())
+                .set(PlanCase::getResources, request.getResources())
+                .set(PlanCase::getEvaluation, request.getEvaluation())
+                .set(PlanCase::getKeywords, request.getKeywords())
+                .set(PlanCase::getStepsJson, request.getStepsJson()));
         return entity.getCaseId();
     }
 

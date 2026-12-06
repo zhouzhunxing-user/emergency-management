@@ -2,6 +2,7 @@ package com.jtzn.emergency.plan.service;
 
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanDisposal;
 import com.jtzn.emergency.plan.entity.PlanDoc;
@@ -20,6 +21,7 @@ import com.jtzn.emergency.plan.pojo.PlanResourceRef;
 import com.jtzn.emergency.plan.pojo.PlanStaffRule;
 import com.jtzn.emergency.plan.pojo.PlanTask;
 import com.jtzn.emergency.resource.entity.RescueStaff;
+import com.jtzn.emergency.resource.entity.RescueTask;
 import com.jtzn.emergency.resource.entity.RescueTeam;
 import com.jtzn.emergency.resource.entity.ResourceMaterial;
 import com.jtzn.emergency.resource.mapper.RescueStaffMapper;
@@ -34,6 +36,7 @@ import java.io.StringWriter;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.Objects;
 
@@ -53,7 +56,9 @@ public class PlanTemplateService {
     private final ResourceMaterialMapper materialMapper;
     private final RescueStaffMapper staffMapper;
     private final RescueTeamMapper teamMapper;
+    private final com.jtzn.emergency.resource.mapper.RescueTaskMapper taskMapper;
     private final PlanSupport support;
+    private final com.jtzn.emergency.system.mapper.SysOrgMapper orgMapper;
 
     public List<PlanTemplate> list(String keyword, String eventType, String status) {
         String key = keyword == null ? "" : keyword.strip();
@@ -117,6 +122,13 @@ public class PlanTemplateService {
                 .eq(RescueTeam::getOrgId, orgId));
         Map<Long, String> teamNames = teams.stream()
                 .collect(java.util.stream.Collectors.toMap(RescueTeam::getTeamId, RescueTeam::getTeamName, (a, b) -> a));
+        // P-11：选人下拉带可用状态，避免保存通过、点推送才报冲突
+        Set<Long> busyStaff = taskMapper.selectList(new LambdaQueryWrapper<RescueTask>()
+                        .eq(RescueTask::getOrgId, orgId)
+                        .in(RescueTask::getTaskStatus, List.of("PENDING", "ACCEPTED"))).stream()
+                .map(RescueTask::getStaffId).filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet());
+        LocalDate baseDate = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
         List<Map<String, Object>> staff = staffMapper.selectList(new LambdaQueryWrapper<RescueStaff>()
                         .eq(RescueStaff::getOrgId, orgId)
                         .eq(RescueStaff::getAuditStatus, "APPROVED")).stream()
@@ -127,6 +139,9 @@ public class PlanTemplateService {
                     row.put("post", item.getPost());
                     row.put("teamId", item.getTeamId());
                     row.put("teamName", teamNames.getOrDefault(item.getTeamId(), "—"));
+                    String reason = unavailableReason(item, busyStaff, baseDate);
+                    row.put("available", reason == null);
+                    row.put("unavailableReason", reason);
                     return row;
                 }).toList();
         List<Map<String, Object>> teamRows = teams.stream().map(item -> {
@@ -140,6 +155,31 @@ public class PlanTemplateService {
         result.put("staff", staff);
         result.put("teams", teamRows);
         return result;
+    }
+
+    /**
+     * 人员不可用原因：休假/培训/离岗期或已有在途任务；可用时返回 null。
+     *
+     * @param staff     救援人员
+     * @param busyStaff 有在途任务的人员集合
+     * @param today     业务日期
+     * @return 不可用原因
+     */
+    private String unavailableReason(RescueStaff staff, Set<Long> busyStaff, LocalDate today) {
+        if ("LEAVE".equals(staff.getStaffStatus())) {
+            return "休假中";
+        }
+        if ("TRAINING".equals(staff.getStaffStatus())) {
+            return "培训中";
+        }
+        if (staff.getLeaveEndDate() != null && !staff.getLeaveEndDate().isBefore(today)) {
+            return "休假中";
+        }
+        if (busyStaff.contains(staff.getStaffId())
+                || Integer.valueOf(1).equals(staff.getTaskBusy())) {
+            return "已有在途任务";
+        }
+        return null;
     }
 
     public PlanTemplate detail(Long id) {
@@ -178,8 +218,12 @@ public class PlanTemplateService {
         fillJson(request);
         if (request.getTemplateId() == null) {
             request.setOrgId(support.currentOrgId());
+            // P-14：加锁后取含已删记录的最大号
+            if (orgMapper.lockDutyConfiguration(support.currentOrgId()) == null) {
+                throw new ServiceException("当前机构不存在");
+            }
             request.setTemplateCode(StringUtils.hasText(request.getTemplateCode()) ? request.getTemplateCode()
-                    : support.nextNoByMaxId("MB", maxTemplateId()));
+                    : support.nextNoByMaxId("MB", templateMapper.selectMaxId()));
             request.setVersion(StringUtils.hasText(request.getVersion()) ? request.getVersion() : "V1.0");
             request.setStatus("DRAFT");
             request.setShareScope(normalizeShareScope(request.getShareScope()));
@@ -211,9 +255,31 @@ public class PlanTemplateService {
         request.setDataSource(entity.getDataSource());
         request.setVersion(wasPublished ? nextVersion(entity.getVersion()) : entity.getVersion());
         if (publishNow) {
-            request.setEffectiveDate(entity.getEffectiveDate() == null ? LocalDate.now() : entity.getEffectiveDate());
+            request.setEffectiveDate(entity.getEffectiveDate() == null ? LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")) : entity.getEffectiveDate());
         }
-        templateMapper.updateById(request);
+        templateMapper.update(null, new LambdaUpdateWrapper<PlanTemplate>()
+                .eq(PlanTemplate::getTemplateId, entity.getTemplateId())
+                .set(PlanTemplate::getTemplateName, request.getTemplateName())
+                .set(PlanTemplate::getCategory, request.getCategory())
+                .set(PlanTemplate::getEventType, request.getEventType())
+                .set(PlanTemplate::getLevels, request.getLevels())
+                .set(PlanTemplate::getImpacts, request.getImpacts())
+                .set(PlanTemplate::getImpactScope, request.getImpactScope())
+                .set(PlanTemplate::getRoads, request.getRoads())
+                .set(PlanTemplate::getDirection, request.getDirection())
+                .set(PlanTemplate::getRegion, request.getRegion())
+                .set(PlanTemplate::getEnvFactors, request.getEnvFactors())
+                .set(PlanTemplate::getKeywords, request.getKeywords())
+                .set(PlanTemplate::getDescription, request.getDescription())
+                .set(PlanTemplate::getShareScope, request.getShareScope())
+                .set(PlanTemplate::getStatus, request.getStatus())
+                .set(PlanTemplate::getVersion, request.getVersion())
+                .set(PlanTemplate::getEffectiveDate, request.getEffectiveDate())
+                .set(PlanTemplate::getNodesJson, request.getNodesJson())
+                .set(PlanTemplate::getTasksJson, request.getTasksJson())
+                .set(PlanTemplate::getResourcesJson, request.getResourcesJson())
+                .set(PlanTemplate::getStaffJson, request.getStaffJson())
+                .set(PlanTemplate::getVariablesJson, request.getVariablesJson()));
         if (publishNow) {
             writeLog(request, "UPDATE", "修订已发布模板并保持生效，版本升至 " + request.getVersion());
             writeLog(request, "PUBLISH", "修订版本 " + request.getVersion() + " 直接发布生效");
@@ -238,16 +304,32 @@ public class PlanTemplateService {
             throw new ServiceException("模板缺少处置流程节点，不能发布");
         }
         template.setStatus("PUBLISHED");
-        template.setEffectiveDate(effectiveDate == null ? LocalDate.now() : effectiveDate);
-        templateMapper.updateById(template);
+        template.setEffectiveDate(effectiveDate == null ? LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")) : effectiveDate);
+        int updated = templateMapper.update(null, new LambdaUpdateWrapper<PlanTemplate>()
+                .eq(PlanTemplate::getTemplateId, id)
+                .in(PlanTemplate::getStatus, List.of("DRAFT", "DISABLED"))
+                .set(PlanTemplate::getStatus, "PUBLISHED")
+                .set(PlanTemplate::getEffectiveDate, template.getEffectiveDate()));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
         writeLog(template, "PUBLISH", "发布模板");
-        support.notifyByPermission(template.getOrgId(), "PLAN_TEMPLATE_PUBLISHED", "plan:doc:create",
-                "PLAN_TEMPLATE", template.getTemplateId(), "/plan/templates",
-                "PLAN_TEMPLATE_PUBLISHED:%d:%s".formatted(template.getTemplateId(), template.getVersion()),
-                support.vars("orgName", support.orgName(template.getOrgId()),
-                        "templateName", template.getTemplateName(),
-                        "templateCode", template.getTemplateCode(),
-                        "version", template.getVersion()));
+        // P-10：按收件人权限分流跳转路径，避免仅有编制权的用户被带到无权限的模板页
+        List<Long> receivers = support.receiversByPermission(template.getOrgId(), "plan:doc:create");
+        List<Long> templateViewers = support.receiversByPermission(template.getOrgId(), "plan:template:list");
+        Map<String, String> vars = support.vars("orgName", support.orgName(template.getOrgId()),
+                "templateName", template.getTemplateName(),
+                "templateCode", template.getTemplateCode(),
+                "version", template.getVersion());
+        String dedup = "PLAN_TEMPLATE_PUBLISHED:%d:%s:%d".formatted(template.getTemplateId(),
+                template.getVersion(), System.currentTimeMillis());
+        for (Long userId : receivers) {
+            String path = templateViewers.contains(userId)
+                    ? "/plan/templates"
+                    : "/plan/editor?templateId=" + template.getTemplateId();
+            support.notifyToUser(template.getOrgId(), userId, "PLAN_TEMPLATE_PUBLISHED", "PLAN_TEMPLATE",
+                    template.getTemplateId(), path, dedup + ":" + userId, vars);
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -258,7 +340,13 @@ public class PlanTemplateService {
             throw new ServiceException("仅已发布模板可停用");
         }
         template.setStatus("DISABLED");
-        templateMapper.updateById(template);
+        int updated = templateMapper.update(null, new LambdaUpdateWrapper<PlanTemplate>()
+                .eq(PlanTemplate::getTemplateId, id)
+                .eq(PlanTemplate::getStatus, "PUBLISHED")
+                .set(PlanTemplate::getStatus, "DISABLED"));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
         writeLog(template, "DISABLE", "停用模板");
     }
 
@@ -298,7 +386,7 @@ public class PlanTemplateService {
         request.setOrgId(template.getOrgId());
         request.setTemplateId(id);
         request.setUserName(support.userName());
-        request.setFeedbackDate(request.getFeedbackDate() == null ? LocalDate.now() : request.getFeedbackDate());
+        request.setFeedbackDate(request.getFeedbackDate() == null ? LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")) : request.getFeedbackDate());
         feedbackMapper.insert(request);
         writeLog(template, "FEEDBACK", "提交模板使用反馈");
     }
@@ -378,12 +466,13 @@ public class PlanTemplateService {
     }
 
     public void incrementUsage(Long id) {
-        PlanTemplate template = templateMapper.selectById(id);
-        if (template == null) {
+        if (id == null) {
             return;
         }
-        template.setUsageCount((template.getUsageCount() == null ? 0 : template.getUsageCount()) + 1);
-        templateMapper.updateById(template);
+        // 原子自增，不覆盖上级模板的 update_by / update_time
+        templateMapper.update(null, new LambdaUpdateWrapper<PlanTemplate>()
+                .eq(PlanTemplate::getTemplateId, id)
+                .setSql("usage_count = COALESCE(usage_count, 0) + 1"));
     }
 
     private void validate(PlanTemplate request) {
@@ -406,6 +495,16 @@ public class PlanTemplateService {
             }
             node.setNo(index++);
         }
+        if (request.getResources() != null) {
+            for (PlanResourceRef ref : request.getResources()) {
+                if (!StringUtils.hasText(ref.getName())) {
+                    continue;
+                }
+                if (ref.getQty() == null || ref.getQty().compareTo(java.math.BigDecimal.ZERO) <= 0) {
+                    throw new ServiceException("联动物资数量需大于 0");
+                }
+            }
+        }
     }
 
     private void fillJson(PlanTemplate request) {
@@ -424,12 +523,6 @@ public class PlanTemplateService {
         return template;
     }
 
-    private Long maxTemplateId() {
-        List<PlanTemplate> last = templateMapper.selectList(new LambdaQueryWrapper<PlanTemplate>()
-                .orderByDesc(PlanTemplate::getTemplateId)
-                .last("LIMIT 1"));
-        return last.isEmpty() ? null : last.get(0).getTemplateId();
-    }
 
     private PlanTemplate requireReadable(Long id) {
         PlanTemplate template = require(id);

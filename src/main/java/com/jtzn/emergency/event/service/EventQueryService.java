@@ -40,7 +40,10 @@ public class EventQueryService {
         if (event == null) {
             throw new ServiceException("事件不存在");
         }
-        bizScope.assertReadable(event.getOrgId());
+        // P-10：按当前会话可读范围校验，不再因平台管理员身份跳过机构归属
+        if (!bizScope.readableOrgIds().contains(event.getOrgId())) {
+            throw new ServiceException("事件不存在或不在当前范围");
+        }
         return event;
     }
 
@@ -119,11 +122,25 @@ public class EventQueryService {
         log.setOrgId(event.getOrgId());
         log.setEventId(event.getEventId());
         log.setAction(action);
-        log.setTitle(title);
-        log.setContent(content);
+        log.setTitle(safeText(title, 200));
+        log.setContent(safeText(content, 500));
         log.setOperator(userName());
-        log.setLogTime(LocalDateTime.now());
+        log.setLogTime(LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")));
         logMapper.insert(log);
+    }
+
+    /**
+     * 安全截断文本，避免 long varchar 溢出导致 SQL 500。
+     *
+     * @param text 原文
+     * @param max  最大长度
+     * @return 截断后的文本
+     */
+    private String safeText(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() <= max ? text : text.substring(0, max - 1) + "…";
     }
 
     /**

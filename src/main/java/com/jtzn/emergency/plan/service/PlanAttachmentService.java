@@ -20,6 +20,7 @@ import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -72,6 +73,7 @@ public class PlanAttachmentService {
     @Transactional(rollbackFor = Exception.class)
     public Long upload(String bizType, Long bizId, String category, MultipartFile file) {
         assertWritableBiz(bizType, bizId);
+        assertBizWritePermission(bizType);
         if (file == null || file.isEmpty()) {
             throw new ServiceException("请选择要上传的文件");
         }
@@ -121,11 +123,8 @@ public class PlanAttachmentService {
             throw new ServiceException("附件不存在");
         }
         assertWritableBiz(attachment.getBizType(), attachment.getBizId());
-        boolean manager = support.hasPermission("plan:doc:edit") || support.hasPermission("plan:ref:edit")
-                || support.hasPermission("plan:event:generate") || support.hasPermission("plan:event:push");
-        if (!manager && !support.userId().equals(attachment.getUploadedBy())) {
-            throw new ServiceException("只能删除本人上传的附件");
-        }
+        // 通过上面两步即具备该 bizType 的写权限，本人上传与他人上传的本机构附件均可删除
+        assertBizWritePermission(attachment.getBizType());
         attachmentMapper.deleteById(attachmentId);
         Path root = root();
         Path file = root.resolve(attachment.getStoredName()).normalize();
@@ -134,6 +133,39 @@ public class PlanAttachmentService {
                 Files.deleteIfExists(file);
             } catch (IOException ex) {
                 log.warn("预案附件删除失败：{}", file, ex);
+            }
+        }
+    }
+
+    /**
+     * 按业务单据批量删除附件（含磁盘文件），供参考文件删除时级联清理。
+     *
+     * @param bizType 业务类型
+     * @param bizId   业务ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteByBiz(String bizType, Long bizId) {
+        if (!StringUtils.hasText(bizType) || bizId == null) {
+            return;
+        }
+        List<PlanAttachment> rows = attachmentMapper.selectList(new LambdaQueryWrapper<PlanAttachment>()
+                .eq(PlanAttachment::getBizType, bizType)
+                .eq(PlanAttachment::getBizId, bizId));
+        if (rows.isEmpty()) {
+            return;
+        }
+        attachmentMapper.delete(new LambdaQueryWrapper<PlanAttachment>()
+                .eq(PlanAttachment::getBizType, bizType)
+                .eq(PlanAttachment::getBizId, bizId));
+        Path root = root();
+        for (PlanAttachment attachment : rows) {
+            Path file = root.resolve(attachment.getStoredName()).normalize();
+            if (file.startsWith(root)) {
+                try {
+                    Files.deleteIfExists(file);
+                } catch (IOException ex) {
+                    log.warn("预案附件删除失败：{}", file, ex);
+                }
             }
         }
     }
@@ -222,6 +254,44 @@ public class PlanAttachmentService {
         }
     }
 
+    /**
+     * 按业务类型校验附件写权限：参考文件要 plan:ref:edit，事件/方案要事件侧任一写权限。
+     *
+     * @param bizType 业务类型
+     */
+    private void assertBizWritePermission(String bizType) {
+        boolean allowed = switch (bizType) {
+            case "BASIS_DOC" -> support.hasPermission("plan:ref:edit");
+            default -> support.hasPermission("plan:event:generate")
+                    || support.hasPermission("plan:event:push")
+                    || support.hasPermission("plan:event:close");
+        };
+        if (!allowed) {
+            throw new AccessDeniedException("没有维护该类型附件的权限");
+        }
+    }
+
+    /**
+     * 当前用户是否可删除该附件：本级视图、附件归属本机构，且本人上传或具备该类型写权限。
+     *
+     * @param attachment 附件
+     * @return 是否可删除
+     */
+    private boolean canDelete(PlanAttachment attachment) {
+        if (support.includeChildren() || !support.currentOrgId().equals(attachment.getOrgId())) {
+            return false;
+        }
+        if (support.userId().equals(attachment.getUploadedBy())) {
+            return true;
+        }
+        return switch (attachment.getBizType()) {
+            case "BASIS_DOC" -> support.hasPermission("plan:ref:edit");
+            default -> support.hasPermission("plan:event:generate")
+                    || support.hasPermission("plan:event:push")
+                    || support.hasPermission("plan:event:close");
+        };
+    }
+
     private Map<String, Object> toVO(PlanAttachment attachment) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("attachmentId", attachment.getAttachmentId());
@@ -232,6 +302,7 @@ public class PlanAttachmentService {
         row.put("fileSize", attachment.getFileSize());
         row.put("contentType", attachment.getContentType());
         row.put("createTime", attachment.getCreateTime());
+        row.put("canDelete", canDelete(attachment));
         if (attachment.getUploadedBy() != null) {
             SysUser user = userMapper.selectById(attachment.getUploadedBy());
             row.put("uploaderName", user == null ? null : user.getNickName());

@@ -1,6 +1,7 @@
 package com.jtzn.emergency.plan.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanDoc;
 import com.jtzn.emergency.plan.entity.PlanDrill;
@@ -75,7 +76,14 @@ public class PlanDrillService {
         }
         request.setOrgId(entity.getOrgId());
         request.setStatus(entity.getStatus());
-        drillMapper.updateById(request);
+        drillMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PlanDrill>()
+                .eq(PlanDrill::getDrillId, entity.getDrillId())
+                .set(PlanDrill::getPlanId, request.getPlanId())
+                .set(PlanDrill::getDrillName, request.getDrillName())
+                .set(PlanDrill::getDrillType, request.getDrillType())
+                .set(PlanDrill::getPlannedDate, request.getPlannedDate())
+                .set(PlanDrill::getOrganizer, request.getOrganizer())
+                .set(PlanDrill::getParticipants, request.getParticipants()));
         return entity.getDrillId();
     }
 
@@ -87,10 +95,19 @@ public class PlanDrillService {
             throw new ServiceException("该演练计划已处理");
         }
         drill.setStatus("DONE");
-        drill.setActualDate(actualDate == null ? LocalDate.now() : actualDate);
+        drill.setActualDate(actualDate == null ? LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")) : actualDate);
         drill.setResult(result);
         drill.setIssues(issues);
-        drillMapper.updateById(drill);
+        int updated = drillMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PlanDrill>()
+                .eq(PlanDrill::getDrillId, id)
+                .eq(PlanDrill::getStatus, "PLANNED")
+                .set(PlanDrill::getStatus, "DONE")
+                .set(PlanDrill::getActualDate, drill.getActualDate())
+                .set(PlanDrill::getResult, result)
+                .set(PlanDrill::getIssues, issues));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -101,7 +118,13 @@ public class PlanDrillService {
             throw new ServiceException("该演练计划已处理");
         }
         drill.setStatus("CANCELED");
-        drillMapper.updateById(drill);
+        int updated = drillMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PlanDrill>()
+                .eq(PlanDrill::getDrillId, id)
+                .eq(PlanDrill::getStatus, "PLANNED")
+                .set(PlanDrill::getStatus, "CANCELED"));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)

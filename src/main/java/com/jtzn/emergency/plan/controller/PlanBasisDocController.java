@@ -28,14 +28,14 @@ public class PlanBasisDocController {
     private PlanBasisDocService docService;
 
     @GetMapping("/list")
-    @PreAuthorize("hasAuthority('plan:doc:list')")
+    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:doc:create', 'plan:doc:edit', 'plan:doc:compose', 'plan:ref:edit')")
     public ApiResult<List<PlanBasisDoc>> list(@RequestParam(required = false) String keyword,
                                               @RequestParam(required = false) String status) {
         return ApiResult.ok(docService.list(keyword, status));
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAuthority('plan:doc:list')")
+    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:doc:create', 'plan:doc:edit', 'plan:doc:compose', 'plan:ref:edit')")
     public ApiResult<PlanBasisDoc> detail(@PathVariable Long id) {
         return ApiResult.ok(docService.detail(id));
     }
