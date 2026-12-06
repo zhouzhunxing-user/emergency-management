@@ -1,6 +1,7 @@
 package com.jtzn.emergency.visualization.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.common.attachment.pojo.AttachmentVO;
 import com.jtzn.emergency.common.attachment.service.AttachmentService;
@@ -26,12 +27,14 @@ import com.jtzn.emergency.visualization.pojo.request.GenerateReportRequest;
 import com.jtzn.emergency.visualization.pojo.request.ReportEditRequest;
 import com.jtzn.emergency.visualization.pojo.request.ReportPageQuery;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
@@ -41,10 +44,13 @@ import java.util.Set;
 /**
  * 报告：草稿生成、编辑与版本、确认、撤回、归档、外部报告上传与查询。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ReportService {
 
+    /** 业务时区：统一按北京时间记录确认/归档时间 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final DateTimeFormatter MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final Set<String> REPORTABLE = Set.of("CONFIRMED", "REPORTED", "ARCHIVED");
@@ -75,24 +81,135 @@ public class ReportService {
             throw new ServiceException("评估任务不存在");
         }
         bizScope.assertReadable(task.getOrgId());
-        if (!REPORTABLE.contains(task.getStatus())) {
-            throw new ServiceException("请先确认评估结果再生成报告");
-        }
-        if (task.getReportId() != null) {
-            return task.getReportId();
-        }
         if ("CANCELLED".equals(task.getStatus())) {
             throw new ServiceException("已取消的任务不能生成报告");
         }
+        if (!REPORTABLE.contains(task.getStatus())) {
+            throw new ServiceException("请先确认评估结果再生成报告");
+        }
         requireLocalOrg(task.getOrgId(), "只能为本机构的评估任务生成报告");
+        if (task.getReportId() != null) {
+            Report existing = reportMapper.selectById(task.getReportId());
+            if (existing == null) {
+                // 草稿报告已被删除：把任务退回已确认，重新生成
+                taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
+                        .eq(EvalTask::getTaskId, taskId)
+                        .eq(EvalTask::getStatus, "REPORTED")
+                        .set(EvalTask::getStatus, "CONFIRMED")
+                        .set(EvalTask::getReportId, null));
+                task.setReportId(null);
+                task.setStatus("CONFIRMED");
+            } else if ("DRAFT".equals(existing.getStatus())) {
+                // 草稿允许按最新评估结果重同步，不再「生成即锁死」
+                resyncDraft(existing.getReportId());
+                return existing.getReportId();
+            } else {
+                return existing.getReportId();
+            }
+        }
+        // 生成前锁机构行，防并发双生与报告号撞号
+        if (orgMapper.lockDutyConfiguration(task.getOrgId()) == null) {
+            throw new ServiceException("评估任务归属机构不存在");
+        }
         ReportDraftBuilder.Draft draft = draftBuilder.forTask(task);
         Report report = newReport(task.getOrgId(), draft, "EVAL_TASK", taskId, task.getPeriod());
         reportMapper.insert(report);
         insertVersion(report, 1, "系统根据评估任务生成");
-        task.setReportId(report.getReportId());
-        task.setStatus("REPORTED");
-        taskMapper.updateById(task);
+        int updated = taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
+                .eq(EvalTask::getTaskId, taskId)
+                .eq(EvalTask::getStatus, "CONFIRMED")
+                .isNull(EvalTask::getReportId)
+                .set(EvalTask::getStatus, "REPORTED")
+                .set(EvalTask::getReportId, report.getReportId()));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
         return report.getReportId();
+    }
+
+    /**
+     * 按最新评估结果重同步草稿报告，并递增版本留痕。
+     *
+     * @param reportId 报告ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void resyncDraft(Long reportId) {
+        Report report = requireEditable(reportId);
+        if (!"DRAFT".equals(report.getStatus())) {
+            throw new ServiceException("只有草稿报告可以重同步");
+        }
+        if (!"EVAL_TASK".equals(report.getRelatedType()) || report.getRelatedId() == null) {
+            throw new ServiceException("只有评估任务报告可以重同步");
+        }
+        EvalTask task = taskMapper.selectById(report.getRelatedId());
+        if (task == null || !Objects.equals(task.getOrgId(), report.getOrgId())) {
+            throw new ServiceException("关联评估任务不存在或不属于本机构");
+        }
+        if (!REPORTABLE.contains(task.getStatus())) {
+            throw new ServiceException("评估任务尚未确认，无法重同步报告");
+        }
+        ReportDraftBuilder.Draft draft = draftBuilder.forTask(task);
+        int nextVersion = (report.getVersionNo() == null ? 1 : report.getVersionNo()) + 1;
+        int updated = reportMapper.update(null, new LambdaUpdateWrapper<Report>()
+                .eq(Report::getReportId, reportId)
+                .eq(Report::getStatus, "DRAFT")
+                .set(Report::getTitle, draft.title())
+                .set(Report::getSummary, draft.summary())
+                .set(Report::getContentJson, draft.contentJson())
+                .set(Report::getDataStatusJson, draft.dataStatusJson())
+                .set(Report::getPeriod, draft.period())
+                .set(Report::getVersionNo, nextVersion));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
+        report.setTitle(draft.title());
+        report.setSummary(draft.summary());
+        report.setContentJson(draft.contentJson());
+        report.setVersionNo(nextVersion);
+        insertVersion(report, nextVersion, "按最新评估结果重同步草稿");
+        if ("CONFIRMED".equals(task.getStatus())) {
+            taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
+                    .eq(EvalTask::getTaskId, task.getTaskId())
+                    .eq(EvalTask::getStatus, "CONFIRMED")
+                    .set(EvalTask::getStatus, "REPORTED")
+                    .set(EvalTask::getReportId, reportId));
+        }
+    }
+
+    /**
+     * 删除草稿报告，并解除评估任务/过程再现的绑定。
+     *
+     * @param reportId 报告ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteDraft(Long reportId) {
+        Report report = requireEditable(reportId);
+        if (!"DRAFT".equals(report.getStatus())) {
+            throw new ServiceException("只有草稿报告可以删除");
+        }
+        int deleted = reportMapper.delete(new LambdaQueryWrapper<Report>()
+                .eq(Report::getReportId, reportId)
+                .eq(Report::getStatus, "DRAFT"));
+        if (deleted == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
+        versionMapper.delete(new LambdaQueryWrapper<ReportVersion>()
+                .eq(ReportVersion::getReportId, reportId));
+        if ("EVAL_TASK".equals(report.getRelatedType()) && report.getRelatedId() != null) {
+            EvalTask task = taskMapper.selectById(report.getRelatedId());
+            if (task != null) {
+                taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
+                        .eq(EvalTask::getTaskId, task.getTaskId())
+                        .set(EvalTask::getReportId, null)
+                        .set(EvalTask::getStatus, "REPORTED".equals(task.getStatus())
+                                ? "CONFIRMED" : task.getStatus()));
+            }
+        }
+        if ("EVAL_REPLAY".equals(report.getRelatedType()) && report.getRelatedId() != null) {
+            replayMapper.update(null, new LambdaUpdateWrapper<EvalReplay>()
+                    .eq(EvalReplay::getReplayId, report.getRelatedId())
+                    .set(EvalReplay::getReportId, null));
+        }
     }
 
     /**
@@ -106,6 +223,9 @@ public class ReportService {
         EvalTask task = taskMapper.selectById(taskId);
         if (task == null || task.getEventId() == null) {
             throw new ServiceException("评估任务不存在或未关联事件");
+        }
+        if ("CANCELLED".equals(task.getStatus())) {
+            throw new ServiceException("已取消的任务不能生成再现报告");
         }
         bizScope.assertReadable(task.getOrgId());
         requireLocalOrg(task.getOrgId(), "只能为本机构的事件生成再现报告");
@@ -249,11 +369,13 @@ public class ReportService {
         version.setEditorName(userName());
         version.setEditedAt(LocalDateTime.now());
         versionMapper.insert(version);
-        report.setTitle(request.getTitle().strip());
-        report.setSummary(request.getSummary());
-        report.setContentJson(contentJson);
-        report.setVersionNo(nextVersion);
-        reportMapper.updateById(report);
+        // 显式 set 保证清空摘要/正文时能真正落库
+        reportMapper.update(null, new LambdaUpdateWrapper<Report>()
+                .eq(Report::getReportId, reportId)
+                .set(Report::getTitle, request.getTitle().strip())
+                .set(Report::getSummary, request.getSummary())
+                .set(Report::getContentJson, contentJson)
+                .set(Report::getVersionNo, nextVersion));
     }
 
     /**
@@ -271,11 +393,16 @@ public class ReportService {
         if (!StringUtils.hasText(note)) {
             throw new ServiceException("请填写确认意见");
         }
-        report.setStatus("CONFIRMED");
-        report.setConfirmedBy(bizScope.userId());
-        report.setConfirmedAt(LocalDateTime.now());
-        report.setConfirmNote(note.strip());
-        reportMapper.updateById(report);
+        int updated = reportMapper.update(null, new LambdaUpdateWrapper<Report>()
+                .eq(Report::getReportId, reportId)
+                .eq(Report::getStatus, "DRAFT")
+                .set(Report::getStatus, "CONFIRMED")
+                .set(Report::getConfirmedBy, bizScope.userId())
+                .set(Report::getConfirmedAt, LocalDateTime.now(BUSINESS_ZONE))
+                .set(Report::getConfirmNote, note.strip()));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
     }
 
     /**
@@ -289,11 +416,16 @@ public class ReportService {
         if (!"CONFIRMED".equals(report.getStatus())) {
             throw new ServiceException("只有已确认的报告可以撤回");
         }
-        report.setStatus("DRAFT");
-        report.setConfirmedBy(null);
-        report.setConfirmedAt(null);
-        report.setConfirmNote(null);
-        reportMapper.updateById(report);
+        int updated = reportMapper.update(null, new LambdaUpdateWrapper<Report>()
+                .eq(Report::getReportId, reportId)
+                .eq(Report::getStatus, "CONFIRMED")
+                .set(Report::getStatus, "DRAFT")
+                .set(Report::getConfirmedBy, null)
+                .set(Report::getConfirmedAt, null)
+                .set(Report::getConfirmNote, null));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
     }
 
     /**
@@ -307,10 +439,22 @@ public class ReportService {
         if (!"CONFIRMED".equals(report.getStatus())) {
             throw new ServiceException("只有已确认的报告可以归档");
         }
-        report.setStatus("ARCHIVED");
-        report.setArchivedBy(bizScope.userId());
-        report.setArchivedAt(LocalDateTime.now());
-        reportMapper.updateById(report);
+        int updated = reportMapper.update(null, new LambdaUpdateWrapper<Report>()
+                .eq(Report::getReportId, reportId)
+                .eq(Report::getStatus, "CONFIRMED")
+                .set(Report::getStatus, "ARCHIVED")
+                .set(Report::getArchivedBy, bizScope.userId())
+                .set(Report::getArchivedAt, LocalDateTime.now(BUSINESS_ZONE)));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
+        // 归档同步评估任务状态，避免任务停留在已出报告
+        if ("EVAL_TASK".equals(report.getRelatedType()) && report.getRelatedId() != null) {
+            taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
+                    .eq(EvalTask::getTaskId, report.getRelatedId())
+                    .in(EvalTask::getStatus, Set.of("CONFIRMED", "REPORTED"))
+                    .set(EvalTask::getStatus, "ARCHIVED"));
+        }
     }
 
     /**
@@ -372,6 +516,7 @@ public class ReportService {
         try {
             return objectMapper.readValue(report.getContentJson(), ReportContent.class);
         } catch (Exception ex) {
+            log.error("解析报告正文失败：reportId={}", report.getReportId(), ex);
             return new ReportContent();
         }
     }
@@ -485,11 +630,20 @@ public class ReportService {
     }
 
     private String nextReportNo() {
-        String date = LocalDate.now().format(DATE);
+        String date = LocalDate.now(BUSINESS_ZONE).format(DATE);
         String prefix = "BG-" + date + "-";
-        long count = reportMapper.selectCount(new LambdaQueryWrapper<Report>()
-                .likeRight(Report::getReportNo, prefix));
-        return prefix + String.format("%03d", count + 1);
+        // 取含已删记录的最大号递增，避免删草稿后重号
+        String max = reportMapper.selectMaxReportNo(prefix);
+        int next = 1;
+        if (StringUtils.hasText(max) && max.length() > prefix.length()) {
+            try {
+                next = Integer.parseInt(max.substring(prefix.length()).trim()) + 1;
+            } catch (NumberFormatException ignored) {
+                next = reportMapper.selectCount(new LambdaQueryWrapper<Report>()
+                        .likeRight(Report::getReportNo, prefix)).intValue() + 1;
+            }
+        }
+        return prefix + String.format("%03d", next);
     }
 
     private String userName() {

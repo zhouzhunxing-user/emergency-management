@@ -24,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -41,6 +42,8 @@ import java.util.stream.Collectors;
 public class EvalImprovementService {
 
     private static final Set<String> TRANSFERABLE_STATUSES = Set.of("CONFIRMED", "REPORTED", "ARCHIVED");
+    /** 业务时区：统一北京时间记录转办时间与时限 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
 
     private final EvalImprovementMapper improvementMapper;
     private final EvalTaskMapper taskMapper;
@@ -68,11 +71,17 @@ public class EvalImprovementService {
         if (request.dueAt() == null) {
             throw new ServiceException("请选择完成时限");
         }
+        // 同建议防重：已转办且保障任务未取消的建议不再重复建单
+        Set<String> transferred = transferredSuggestions(taskId);
+        int created = 0;
         for (String suggestion : request.suggestions()) {
             if (!StringUtils.hasText(suggestion)) {
                 continue;
             }
-            String text = suggestion.strip();
+            String text = truncate(suggestion.strip(), 500);
+            if (transferred.contains(text)) {
+                continue;
+            }
             DutyAssuranceCreateRequest create = new DutyAssuranceCreateRequest();
             create.setCategory("评估整改");
             create.setTitle(truncate("评估整改：" + text, 200));
@@ -80,16 +89,21 @@ public class EvalImprovementService {
             create.setPriority("NORMAL");
             create.setOwnerId(request.ownerId());
             create.setDueAt(request.dueAt());
-            DutyAssuranceVO vo = assuranceService.create(create);
+            DutyAssuranceVO vo = assuranceService.createForEvalImprovement(create);
             EvalImprovement improvement = new EvalImprovement();
             improvement.setTaskId(taskId);
             improvement.setOrgId(task.getOrgId());
             improvement.setSuggestionText(text);
             improvement.setAssuranceTaskId(vo.getTask().getTaskId());
             improvement.setCreatedBy(bizScope.userId());
-            improvement.setCreatedAt(LocalDateTime.now());
+            improvement.setCreatedAt(LocalDateTime.now(BUSINESS_ZONE));
             improvementMapper.insert(improvement);
             notifyOwner(task, vo.getTask().getTaskId(), text, request);
+            transferred.add(text);
+            created++;
+        }
+        if (created == 0) {
+            throw new ServiceException("所选改进建议均已转办且仍在办理中，请勿重复转办");
         }
         return list(taskId);
     }
@@ -125,6 +139,29 @@ public class EvalImprovementService {
         return result;
     }
 
+    /**
+     * 已转办且保障任务未取消的建议文本集合，用于防重复转办。
+     *
+     * @param taskId 评估任务ID
+     * @return 已转办建议文本
+     */
+    private Set<String> transferredSuggestions(Long taskId) {
+        List<EvalImprovement> rows = improvementMapper.selectList(new LambdaQueryWrapper<EvalImprovement>()
+                .eq(EvalImprovement::getTaskId, taskId));
+        List<Long> assuranceIds = rows.stream().map(EvalImprovement::getAssuranceTaskId)
+                .filter(Objects::nonNull).toList();
+        Map<Long, DutyAssuranceTask> tasks = assuranceIds.isEmpty() ? Map.of()
+                : assuranceTaskMapper.selectBatchIds(assuranceIds).stream()
+                .collect(Collectors.toMap(DutyAssuranceTask::getTaskId, item -> item, (a, b) -> a));
+        return rows.stream()
+                .filter(row -> {
+                    DutyAssuranceTask assurance = tasks.get(row.getAssuranceTaskId());
+                    return assurance != null && !"CANCELLED".equals(assurance.getStatus());
+                })
+                .map(row -> row.getSuggestionText() == null ? "" : row.getSuggestionText().strip())
+                .collect(Collectors.toSet());
+    }
+
     private void notifyOwner(EvalTask task, Long assuranceTaskId, String suggestion, ImprovementRequest request) {
         SysOrg org = orgMapper.selectById(task.getOrgId());
         Map<String, String> vars = new LinkedHashMap<>();
@@ -135,12 +172,17 @@ public class EvalImprovementService {
         if (!StringUtils.hasText(title)) {
             title = "有新的评估整改任务";
         }
+        // 责任人没有保障任务菜单权时降级跳工作台，避免点开即 403
+        List<Long> assuranceViewers = noticeService.receiversByPermission(task.getOrgId(),
+                "emg:duty:assurance:list");
+        String bizPath = assuranceViewers.contains(request.ownerId())
+                ? "/duty/assurance?scope=todo" : "/dashboard";
         noticeService.push(DutyNoticeMessage.builder()
                 .sceneCode("EVAL_IMPROVEMENT_CREATED")
                 .orgId(task.getOrgId())
                 .bizType("DUTY_ASSURANCE")
                 .bizId(assuranceTaskId)
-                .bizPath("/duty/assurance?scope=todo")
+                .bizPath(bizPath)
                 .title(title)
                 .content(templateService.content(task.getOrgId(), "EVAL_IMPROVEMENT_CREATED", vars))
                 .dedupKey("EVAL_IMPROVEMENT:" + assuranceTaskId)

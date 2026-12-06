@@ -30,7 +30,7 @@ public class EventOutcomeController {
      * @return 处置结果
      */
     @GetMapping("/by-event/{eventId}")
-    @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:trace:view', 'event:outcome:edit')")
+    @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:trace:view', 'event:outcome:edit', 'eval:task:view', 'emg:evaluation:effect:list', 'emg:evaluation:loss:list')")
     public ApiResult<EventOutcome> byEvent(@PathVariable Long eventId) {
         return ApiResult.ok(eventOutcomeService.byEvent(eventId));
     }

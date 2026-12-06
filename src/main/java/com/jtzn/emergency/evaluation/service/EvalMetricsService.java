@@ -493,6 +493,12 @@ public class EvalMetricsService {
             return null;
         }
         String text = period.strip();
+        // 纯年份与年度写法都按整年区间处理，避免前端传 "2026" 时取数落空
+        java.util.regex.Matcher whole = java.util.regex.Pattern.compile("^(\\d{4})(?:年度)?$").matcher(text);
+        if (whole.matches()) {
+            int onlyYear = Integer.parseInt(whole.group(1));
+            return new DateRange(LocalDate.of(onlyYear, 1, 1), LocalDate.of(onlyYear, 12, 31));
+        }
         java.util.regex.Matcher year = java.util.regex.Pattern.compile("(\\d{4})年").matcher(text);
         if (!year.find()) {
             return null;

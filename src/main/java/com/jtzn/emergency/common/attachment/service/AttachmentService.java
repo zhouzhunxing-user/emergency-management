@@ -11,6 +11,14 @@ import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.resource.entity.KnowledgeDoc;
 import com.jtzn.emergency.resource.mapper.KnowledgeDocMapper;
 import com.jtzn.emergency.security.SecurityUtils;
+import com.jtzn.emergency.evaluation.entity.EvalReplay;
+import com.jtzn.emergency.evaluation.entity.EvalReplayNode;
+import com.jtzn.emergency.evaluation.entity.EvalScore;
+import com.jtzn.emergency.evaluation.entity.EvalTask;
+import com.jtzn.emergency.evaluation.mapper.EvalReplayMapper;
+import com.jtzn.emergency.evaluation.mapper.EvalReplayNodeMapper;
+import com.jtzn.emergency.evaluation.mapper.EvalScoreMapper;
+import com.jtzn.emergency.evaluation.mapper.EvalTaskMapper;
 import com.jtzn.emergency.event.entity.EventOutcome;
 import com.jtzn.emergency.event.mapper.EventOutcomeMapper;
 import com.jtzn.emergency.system.entity.SysUser;
@@ -52,9 +60,22 @@ public class AttachmentService {
     private final KnowledgeDocMapper knowledgeDocMapper;
     /** 处置结果附件需要回查结果归属；单向依赖，无循环引用。 */
     private final EventOutcomeMapper eventOutcomeMapper;
+    /** 评估证据附件需要回查评分与任务状态；单向依赖，无循环引用。 */
+    private final EvalScoreMapper evalScoreMapper;
+    private final EvalTaskMapper evalTaskMapper;
+    /** 过程再现附件需要回查节点与再现状态；单向依赖，无循环引用。 */
+    private final EvalReplayNodeMapper evalReplayNodeMapper;
+    private final EvalReplayMapper evalReplayMapper;
 
     private static final String KNOWLEDGE = "KNOWLEDGE";
     private static final String EVENT_OUTCOME = "EVENT_OUTCOME";
+    private static final String EVAL_EVIDENCE = "EVAL_EVIDENCE";
+    private static final String EVAL_REPLAY = "EVAL_REPLAY";
+    /** 评估模块读权限集合，与控制器侧放行口径保持一致 */
+    private static final List<String> EVAL_READ_PERMISSIONS = List.of(
+            "eval:task:view", "emg:evaluation:overview:list", "emg:evaluation:system:list",
+            "emg:evaluation:capability:list", "emg:evaluation:plan:list",
+            "emg:evaluation:effect:list", "emg:evaluation:loss:list");
 
     /**
      * 查询某业务对象的附件。
@@ -73,6 +94,12 @@ public class AttachmentService {
         }
         if (EVENT_OUTCOME.equals(type.name())) {
             assertEventOutcomeReadable(bizId);
+        }
+        if (EVAL_EVIDENCE.equals(type.name())) {
+            assertEvalEvidenceReadable(bizId);
+        }
+        if (EVAL_REPLAY.equals(type.name())) {
+            assertEvalReplayReadable(bizId);
         }
         List<Attachment> rows = attachmentMapper.selectList(new LambdaQueryWrapper<Attachment>()
                 .eq(Attachment::getBizType, type.name())
@@ -113,6 +140,12 @@ public class AttachmentService {
         if (EVENT_OUTCOME.equals(type.name())) {
             assertEventOutcomeWritable(bizId);
         }
+        if (EVAL_EVIDENCE.equals(type.name())) {
+            assertEvalEvidenceWritable(bizId);
+        }
+        if (EVAL_REPLAY.equals(type.name())) {
+            assertEvalReplayWritable(bizId);
+        }
         Long orgId = bizScope.currentOrgId();
         FileStorageService.StoredFile stored = fileStorageService.store(file, type.name());
         Attachment attachment = new Attachment();
@@ -149,6 +182,10 @@ public class AttachmentService {
             assertKnowledgeReadable(attachment.getBizId());
         } else if (EVENT_OUTCOME.equals(attachment.getBizType())) {
             assertEventOutcomeReadable(attachment.getBizId());
+        } else if (EVAL_EVIDENCE.equals(attachment.getBizType())) {
+            assertEvalEvidenceReadable(attachment.getBizId());
+        } else if (EVAL_REPLAY.equals(attachment.getBizType())) {
+            assertEvalReplayReadable(attachment.getBizId());
         } else if (!bizScope.readableOrgIds().contains(attachment.getOrgId())) {
             throw new AccessDeniedException("附件不存在或不在当前范围");
         }
@@ -199,6 +236,17 @@ public class AttachmentService {
             assertEventOutcomeWritable(attachment.getBizId());
             if (!Objects.equals(bizScope.currentOrgId(), attachment.getOrgId())) {
                 throw new AccessDeniedException("只能删除本机构处置结果的附件");
+            }
+        } else if (EVAL_EVIDENCE.equals(attachment.getBizType())) {
+            // 评估证据：按评估写权限 + 任务草稿态判定，彻底告别 SYS_ADMIN 硬编码
+            assertEvalEvidenceWritable(attachment.getBizId());
+            if (!Objects.equals(bizScope.currentOrgId(), attachment.getOrgId())) {
+                throw new AccessDeniedException("只能删除本机构评估证据附件");
+            }
+        } else if (EVAL_REPLAY.equals(attachment.getBizType())) {
+            assertEvalReplayWritable(attachment.getBizId());
+            if (!Objects.equals(bizScope.currentOrgId(), attachment.getOrgId())) {
+                throw new AccessDeniedException("只能删除本机构过程再现附件");
             }
         } else if (!bizScope.isPlatformAdmin()
                 && !Objects.equals(bizScope.userId(), attachment.getUploadUserId())) {
@@ -251,6 +299,121 @@ public class AttachmentService {
         if (!Objects.equals(bizScope.currentOrgId(), outcome.getOrgId())) {
             throw new AccessDeniedException("只能维护本机构处置结果的附件");
         }
+    }
+
+    /**
+     * 评估证据附件可读：具备任一评估读权限，且评分所属任务在当前可读机构内。
+     *
+     * @param scoreId 评分ID
+     */
+    private void assertEvalEvidenceReadable(Long scoreId) {
+        if (!hasEvalReadPermission()) {
+            throw new AccessDeniedException("没有查看评估证据材料的权限");
+        }
+        EvalTask task = evalTaskOfScore(scoreId);
+        if (!bizScope.readableOrgIds().contains(task.getOrgId())) {
+            throw new AccessDeniedException("评估评分记录不存在或不在当前范围");
+        }
+    }
+
+    /**
+     * 评估证据附件可写：具备评分权（灾害损失任务可用成本/损失编辑权），任务属本机构且仍为草稿。
+     *
+     * @param scoreId 评分ID
+     */
+    private void assertEvalEvidenceWritable(Long scoreId) {
+        EvalTask task = evalTaskOfScore(scoreId);
+        boolean allowed = SecurityUtils.hasAuthority("eval:task:score")
+                || ("LOSS".equals(task.getEvalType())
+                && (SecurityUtils.hasAuthority("eval:cost:edit") || SecurityUtils.hasAuthority("eval:loss:edit")));
+        if (!allowed) {
+            throw new AccessDeniedException("没有维护评估证据材料的权限");
+        }
+        if (!Objects.equals(bizScope.currentOrgId(), task.getOrgId())) {
+            throw new AccessDeniedException("只能维护本机构评估任务的证据材料");
+        }
+        if (!"DRAFT".equals(task.getStatus())) {
+            throw new ServiceException("评估任务已确认或已出报告，不能增删证据材料，请先撤回确认");
+        }
+    }
+
+    /**
+     * 过程再现附件可读：具备任一评估读权限，且节点所属再现记录在当前可读机构内。
+     *
+     * @param nodeId 节点ID
+     */
+    private void assertEvalReplayReadable(Long nodeId) {
+        if (!hasEvalReadPermission()) {
+            throw new AccessDeniedException("没有查看过程再现材料的权限");
+        }
+        EvalReplay replay = replayOfNode(nodeId);
+        if (!bizScope.readableOrgIds().contains(replay.getOrgId())) {
+            throw new AccessDeniedException("过程再现不存在或不在当前范围");
+        }
+    }
+
+    /**
+     * 过程再现附件可写：具备再现编辑权，本机构、再现未确认，且关联事件尚无已确认的评估任务。
+     *
+     * @param nodeId 节点ID
+     */
+    private void assertEvalReplayWritable(Long nodeId) {
+        if (!SecurityUtils.hasAuthority("eval:replay:edit")) {
+            throw new AccessDeniedException("没有维护过程再现材料的权限");
+        }
+        EvalReplay replay = replayOfNode(nodeId);
+        if (!Objects.equals(bizScope.currentOrgId(), replay.getOrgId())) {
+            throw new AccessDeniedException("只能维护本机构的过程再现材料");
+        }
+        if ("CONFIRMED".equals(replay.getStatus())) {
+            throw new ServiceException("过程再现已确认，不能增删材料，请先重新编辑");
+        }
+        long evaluated = evalTaskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                .eq(EvalTask::getEventId, replay.getEventId())
+                .in(EvalTask::getStatus, List.of("CONFIRMED", "REPORTED", "ARCHIVED")));
+        if (evaluated > 0) {
+            throw new ServiceException("该事件评估已确认，不能再修改过程再现材料");
+        }
+    }
+
+    /**
+     * 评分对应的评估任务，评分或任务不存在时抛业务异常。
+     *
+     * @param scoreId 评分ID
+     * @return 评估任务
+     */
+    private EvalTask evalTaskOfScore(Long scoreId) {
+        EvalScore score = scoreId == null ? null : evalScoreMapper.selectById(scoreId);
+        EvalTask task = score == null ? null : evalTaskMapper.selectById(score.getTaskId());
+        if (task == null) {
+            throw new ServiceException("评估评分记录不存在或不在当前范围");
+        }
+        return task;
+    }
+
+    /**
+     * 节点对应的过程再现记录，节点或再现不存在时抛业务异常。
+     *
+     * @param nodeId 节点ID
+     * @return 过程再现
+     */
+    private EvalReplay replayOfNode(Long nodeId) {
+        EvalReplayNode node = nodeId == null ? null : evalReplayNodeMapper.selectById(nodeId);
+        EvalReplay replay = node == null ? null : evalReplayMapper.selectById(node.getReplayId());
+        if (replay == null) {
+            throw new ServiceException("过程再现节点不存在或不在当前范围");
+        }
+        return replay;
+    }
+
+    /** 当前用户是否具备任一评估读权限。 */
+    private boolean hasEvalReadPermission() {
+        for (String permission : EVAL_READ_PERMISSIONS) {
+            if (SecurityUtils.hasAuthority(permission)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void assertKnowledgeReadable(Long docId) {

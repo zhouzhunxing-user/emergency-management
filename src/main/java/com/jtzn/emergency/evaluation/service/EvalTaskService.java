@@ -2,6 +2,7 @@ package com.jtzn.emergency.evaluation.service;
 
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.common.page.PageResult;
@@ -34,6 +35,8 @@ import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.utils.PageUtils;
+import com.jtzn.emergency.visualization.entity.Report;
+import com.jtzn.emergency.visualization.mapper.ReportMapper;
 import com.jtzn.emergency.visualization.service.ReportService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -79,6 +82,9 @@ public class EvalTaskService {
             "SYSTEM", "TX", "CAPABILITY", "NL", "PLAN", "YA", "EFFECT", "XG", "LOSS", "SS");
     private static final Set<String> EVENT_TYPES = Set.of("EFFECT", "LOSS");
 
+    /** 计入统计、上期对比与预案得分的有效状态：已确认、已出报告、已归档 */
+    private static final Set<String> EFFECTIVE_STATUSES = Set.of("CONFIRMED", "REPORTED", "ARCHIVED");
+
     private final EvalTaskMapper taskMapper;
     private final org.springframework.transaction.PlatformTransactionManager transactionManager;
     private final EvalScoreMapper scoreMapper;
@@ -97,6 +103,7 @@ public class EvalTaskService {
     private final BizScope bizScope;
     private final ObjectMapper objectMapper;
     private final ReportService reportService;
+    private final ReportMapper reportMapper;
 
     public record CreateRequest(String evalType, Long objectId, String period) {
     }
@@ -115,11 +122,14 @@ public class EvalTaskService {
 
     // ------------------------------------------------------------------ 查询
     public PageResult<EvalTask> page(PageRequest request) {
+        // period 允许传 "2026" 或 "2026年度"，统一归一后精确命中
+        String period = normalizePeriod(request.period());
         LambdaQueryWrapper<EvalTask> wrapper = new LambdaQueryWrapper<EvalTask>()
                 .in(EvalTask::getOrgId, bizScope.readableOrgIds())
+                .eq(EvalTask::getIsHistory, 0)
                 .eq(StringUtils.hasText(request.evalType()), EvalTask::getEvalType, request.evalType())
                 .eq(StringUtils.hasText(request.status()), EvalTask::getStatus, request.status())
-                .eq(StringUtils.hasText(request.period()), EvalTask::getPeriod, request.period())
+                .eq(period != null, EvalTask::getPeriod, period)
                 .eq(StringUtils.hasText(request.replayStatus()), EvalTask::getReplayStatus, request.replayStatus())
                 .like(StringUtils.hasText(request.objectName()), EvalTask::getObjectName, request.objectName())
                 .and(StringUtils.hasText(request.keyword()), w -> w
@@ -139,9 +149,11 @@ public class EvalTaskService {
     }
 
     public Map<String, Object> overview(String period) {
+        String normalized = normalizePeriod(period);
         List<EvalTask> rows = taskMapper.selectList(new LambdaQueryWrapper<EvalTask>()
                 .in(EvalTask::getOrgId, bizScope.readableOrgIds())
-                .eq(StringUtils.hasText(period), EvalTask::getPeriod, period));
+                .eq(EvalTask::getIsHistory, 0)
+                .eq(normalized != null, EvalTask::getPeriod, normalized));
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("total", rows.size());
         result.put("draft", rows.stream().filter(item -> "DRAFT".equals(item.getStatus())).count());
@@ -155,18 +167,19 @@ public class EvalTaskService {
             List<EvalTask> typeRows = rows.stream().filter(item -> type.equals(item.getEvalType())).toList();
             byType.put(type, typeRows.stream().filter(item -> !"CANCELLED".equals(item.getStatus())).count());
             List<BigDecimal> scores = typeRows.stream()
-                    .filter(item -> "CONFIRMED".equals(item.getStatus()) && item.getTotalScore() != null)
+                    .filter(item -> EFFECTIVE_STATUSES.contains(item.getStatus()) && item.getTotalScore() != null)
                     .map(EvalTask::getTotalScore).toList();
             byTypeAvg.put(type, average(scores));
         }
         result.put("byType", byType);
         result.put("byTypeAvg", byTypeAvg);
         result.put("avgScore", average(rows.stream()
-                .filter(item -> "CONFIRMED".equals(item.getStatus()) && item.getTotalScore() != null)
+                .filter(item -> EFFECTIVE_STATUSES.contains(item.getStatus()) && item.getTotalScore() != null)
                 .map(EvalTask::getTotalScore).toList()));
         List<PlanEvent> closed = eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
                 .in(PlanEvent::getOrgId, bizScope.readableOrgIds())
-                .eq(PlanEvent::getStatus, "CLOSED"));
+                .eq(PlanEvent::getStatus, "CLOSED")
+                .eq(PlanEvent::getIsHistory, 0));
         Set<Long> closedIds = closed.stream().map(PlanEvent::getEventId).collect(Collectors.toSet());
         Set<Long> withOutcome = closedIds.isEmpty() ? Set.of()
                 : outcomeMapper.selectList(new LambdaQueryWrapper<EventOutcome>()
@@ -180,8 +193,9 @@ public class EvalTaskService {
                 .toList();
         long confirmedEffect = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
                 .in(EvalTask::getOrgId, bizScope.readableOrgIds())
+                .eq(EvalTask::getIsHistory, 0)
                 .eq(EvalTask::getEvalType, "EFFECT")
-                .eq(EvalTask::getStatus, "CONFIRMED")
+                .in(EvalTask::getStatus, EFFECTIVE_STATUSES)
                 .in(EvalTask::getEventId, should.isEmpty() ? List.of(-1L)
                         : should.stream().map(PlanEvent::getEventId).toList()));
         result.put("closedEvents", closed.size());
@@ -222,6 +236,7 @@ public class EvalTaskService {
             eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
                             .in(PlanEvent::getOrgId, bizScope.readableOrgIds())
                             .eq(PlanEvent::getStatus, "CLOSED")
+                            .eq(PlanEvent::getIsHistory, 0)
                             .orderByDesc(PlanEvent::getClosedAt)).stream()
                     .filter(item -> key.isEmpty() || contains(item.getTitle(), key)
                             || contains(item.getEventNo(), key))
@@ -254,7 +269,9 @@ public class EvalTaskService {
         result.put("task", task);
         result.put("dimensions", dimensionsView);
         result.put("scores", scores);
-        result.put("editable", "DRAFT".equals(task.getStatus()) && !bizScope.includeChildren());
+        // 只读视图（含下级）与跨机构一律不可编辑
+        result.put("editable", "DRAFT".equals(task.getStatus()) && !bizScope.includeChildren()
+                && Objects.equals(bizScope.currentOrgId(), task.getOrgId()));
         return result;
     }
 
@@ -265,7 +282,8 @@ public class EvalTaskService {
                 .eq(EvalTask::getEvalType, task.getEvalType())
                 .eq(EvalTask::getObjectType, task.getObjectType())
                 .eq(EvalTask::getObjectId, task.getObjectId())
-                .eq(EvalTask::getStatus, "CONFIRMED")
+                .in(EvalTask::getStatus, EFFECTIVE_STATUSES)
+                .eq(EvalTask::getIsHistory, 0)
                 .ne(EvalTask::getTaskId, taskId)
                 .orderByDesc(EvalTask::getConfirmedAt)
                 .last("LIMIT 1"));
@@ -280,10 +298,17 @@ public class EvalTaskService {
     }
 
     public BigDecimal planScore(Long planId) {
+        // 先校验预案存在且在当前可读范围，防止跨机构按 planId 探得分（IDOR）
+        PlanDoc plan = planId == null ? null : planDocMapper.selectById(planId);
+        if (plan == null || !bizScope.readableOrgIds().contains(plan.getOrgId())) {
+            throw new ServiceException("预案不存在或不在当前范围");
+        }
         EvalTask task = taskMapper.selectOne(new LambdaQueryWrapper<EvalTask>()
                 .eq(EvalTask::getEvalType, "PLAN")
                 .eq(EvalTask::getPlanId, planId)
-                .eq(EvalTask::getStatus, "CONFIRMED")
+                .eq(EvalTask::getIsHistory, 0)
+                .in(EvalTask::getStatus, EFFECTIVE_STATUSES)
+                .in(EvalTask::getOrgId, bizScope.readableOrgIds())
                 .orderByDesc(EvalTask::getConfirmedAt)
                 .last("LIMIT 1"));
         return task == null ? null : task.getTotalScore();
@@ -343,9 +368,10 @@ public class EvalTaskService {
             EvalSetting setting = settingOf(orgId);
             LocalDateTime deadline = event.getClosedAt() == null ? null
                     : event.getClosedAt().plusDays(setting.getEvalDeadlineDays());
-            EvalTask task = newTask(request.evalType(), orgId, "EVENT", event.getEventId(), event.getTitle(), null,
-                    null, event.getEventId(), deadline, setting);
-            task.setTitle(TYPE_LABELS.get(request.evalType()) + " · " + event.getTitle());
+            // 事件任务期间统一写「YYYY年度」，不再留空导致总览与防重口径分裂
+            EvalTask task = newTask(request.evalType(), orgId, "EVENT", event.getEventId(), event.getTitle(),
+                    eventPeriod(event), null, event.getEventId(), deadline, setting);
+            task.setTitle(truncate(TYPE_LABELS.get(request.evalType()) + " · " + event.getTitle(), 200));
             task.setEvaluatorId(bizScope.userId());
             task.setEvaluatorName(userName());
             taskMapper.insert(task);
@@ -380,8 +406,10 @@ public class EvalTaskService {
             objectName = org.getOrgName();
         }
         EvalSetting setting = settingOf(orgId);
-        String period = StringUtils.hasText(request.period()) ? request.period().strip()
-                : currentPeriod(setting.getCycleType());
+        String period = normalizePeriod(request.period());
+        if (period == null) {
+            period = currentPeriod(setting.getCycleType());
+        }
         long exists = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
                 .eq(EvalTask::getOrgId, orgId)
                 .eq(EvalTask::getEvalType, request.evalType())
@@ -455,8 +483,8 @@ public class EvalTaskService {
         if (exists > 0) {
             return;
         }
-        EvalTask task = newTask(type, event.getOrgId(), "EVENT", event.getEventId(), event.getTitle(), null,
-                null, event.getEventId(), deadline, setting);
+        EvalTask task = newTask(type, event.getOrgId(), "EVENT", event.getEventId(), event.getTitle(),
+                eventPeriod(event), null, event.getEventId(), deadline, setting);
         task.setTitle(truncate(TYPE_LABELS.get(type) + " · " + event.getTitle(), 200));
         taskMapper.insert(task);
         initializeScores(task);
@@ -496,7 +524,8 @@ public class EvalTaskService {
                 .eq(EvalTask::getEvalType, task.getEvalType())
                 .eq(EvalTask::getObjectType, task.getObjectType())
                 .eq(EvalTask::getObjectId, task.getObjectId())
-                .eq(EvalTask::getStatus, "CONFIRMED")
+                .in(EvalTask::getStatus, EFFECTIVE_STATUSES)
+                .eq(EvalTask::getIsHistory, 0)
                 .orderByDesc(EvalTask::getConfirmedAt)
                 .last("LIMIT 1"));
         return previous == null ? null : previous.getTaskId();
@@ -557,12 +586,15 @@ public class EvalTaskService {
                     continue;
                 }
                 CalcResult result = calculator.calculate(context);
-                score.setAutoValueText(result.valueText());
-                score.setAutoScore(result.hasData() ? scoreEngine.normalizeScore(result.score()) : null);
-                if (!Integer.valueOf(1).equals(score.getManualFlag())) {
-                    score.setScore(score.getAutoScore());
-                }
-                scoreMapper.updateById(score);
+                boolean recalcScore = !Integer.valueOf(1).equals(score.getManualFlag());
+                // 显式 set：自动取数无数据时能真正把旧值与旧得分清空
+                scoreMapper.update(null, new LambdaUpdateWrapper<EvalScore>()
+                        .eq(EvalScore::getScoreId, score.getScoreId())
+                        .set(EvalScore::getAutoValueText, result.valueText())
+                        .set(EvalScore::getAutoScore,
+                                result.hasData() ? scoreEngine.normalizeScore(result.score()) : null)
+                        .set(recalcScore, EvalScore::getScore,
+                                result.hasData() ? scoreEngine.normalizeScore(result.score()) : null));
             }
         }
         recalculate(task, dimensions, byIndicator);
@@ -595,7 +627,20 @@ public class EvalTaskService {
                 if (score.getScoreId() == null) {
                     scoreMapper.insert(score);
                 } else {
-                    scoreMapper.updateById(score);
+                    // 显式 set 全列：标不适用清旧得分、取消不适用清理由、恢复自动清覆盖理由都能落库
+                    scoreMapper.update(null, new LambdaUpdateWrapper<EvalScore>()
+                            .eq(EvalScore::getScoreId, score.getScoreId())
+                            .set(EvalScore::getTargetText, score.getTargetText())
+                            .set(EvalScore::getActualText, score.getActualText())
+                            .set(EvalScore::getDiffText, score.getDiffText())
+                            .set(EvalScore::getEvidenceAttachmentIds, score.getEvidenceAttachmentIds())
+                            .set(EvalScore::getRemark, score.getRemark())
+                            .set(EvalScore::getGradeLabel, score.getGradeLabel())
+                            .set(EvalScore::getNotApplicable, score.getNotApplicable())
+                            .set(EvalScore::getNaReason, score.getNaReason())
+                            .set(EvalScore::getManualFlag, score.getManualFlag())
+                            .set(EvalScore::getOverrideReason, score.getOverrideReason())
+                            .set(EvalScore::getScore, score.getScore()));
                 }
             }
         }
@@ -611,24 +656,34 @@ public class EvalTaskService {
         task.setEvaluatorId(bizScope.userId());
         task.setEvaluatorName(userName());
         task.setEvaluatedAt(LocalDateTime.now(BUSINESS_ZONE));
+        // 结论/问题/建议显式 set，保证清空文本能真正落库
+        taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
+                .eq(EvalTask::getTaskId, taskId)
+                .set(EvalTask::getConclusion, task.getConclusion())
+                .set(EvalTask::getProblems, task.getProblems())
+                .set(EvalTask::getSuggestions, task.getSuggestions())
+                .set(EvalTask::getEvaluatorId, task.getEvaluatorId())
+                .set(EvalTask::getEvaluatorName, task.getEvaluatorName())
+                .set(EvalTask::getEvaluatedAt, task.getEvaluatedAt()));
         recalculate(task, dimensions, null);
         return detail(taskId);
     }
 
     private void applyScore(EvalScore score, EvalIndicator indicator, ScoreInput input) {
-        score.setTargetText(input.targetText());
-        score.setActualText(input.actualText());
-        score.setDiffText(input.diffText());
-        score.setEvidenceAttachmentIds(input.evidenceAttachmentIds());
-        score.setRemark(input.remark());
-        score.setGradeLabel(input.gradeLabel());
+        // 全部 varchar 列统一安全截断，避免超长文本触发 SQL 500
+        score.setTargetText(trimTo(input.targetText(), 500));
+        score.setActualText(trimTo(input.actualText(), 500));
+        score.setDiffText(trimTo(input.diffText(), 500));
+        score.setEvidenceAttachmentIds(trimTo(input.evidenceAttachmentIds(), 500));
+        score.setRemark(trimTo(input.remark(), 500));
+        score.setGradeLabel(trimTo(input.gradeLabel(), 50));
         boolean notApplicable = Integer.valueOf(1).equals(input.notApplicable());
         score.setNotApplicable(notApplicable ? 1 : 0);
         if (notApplicable) {
             if (!StringUtils.hasText(input.naReason())) {
                 throw new ServiceException("指标“" + indicator.getIndicatorName() + "”标记为不适用时必须填写理由");
             }
-            score.setNaReason(input.naReason());
+            score.setNaReason(trimTo(input.naReason(), 500));
             score.setScore(null);
             score.setManualFlag(0);
             return;
@@ -644,7 +699,7 @@ public class EvalTaskService {
                 throw new ServiceException("自动取数指标改为人工打分时必须填写理由");
             }
             score.setManualFlag(1);
-            score.setOverrideReason(input.overrideReason());
+            score.setOverrideReason(trimTo(input.overrideReason(), 500));
         } else {
             score.setManualFlag(0);
             score.setOverrideReason(null);
@@ -692,6 +747,15 @@ public class EvalTaskService {
         if (!StringUtils.hasText(task.getConclusion())) {
             throw new ServiceException("请填写评估结论后再确认");
         }
+        // 灾害损失评估必须先完成成本与损失核定，否则结论没有依据
+        if ("LOSS".equals(task.getEvalType())) {
+            if (!"CONFIRMED".equals(task.getCostStatus())) {
+                throw new ServiceException("请先完成处置成本核定后再确认评估结果");
+            }
+            if (!"CONFIRMED".equals(task.getLossStatus())) {
+                throw new ServiceException("请先完成灾害损失核定后再确认评估结果");
+            }
+        }
         recalculate(task, dimensions, null);
         EvalTask latest = taskMapper.selectById(taskId);
         task.setHarmLevel("PLAN".equals(task.getEvalType())
@@ -700,7 +764,17 @@ public class EvalTaskService {
         task.setStatus("CONFIRMED");
         task.setConfirmedBy(bizScope.userId());
         task.setConfirmedAt(LocalDateTime.now(BUSINESS_ZONE));
-        taskMapper.updateById(task);
+        // CAS：并发下已被他人撤回/取消时直接失败，不覆盖他人状态
+        int updated = taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
+                .eq(EvalTask::getTaskId, taskId)
+                .eq(EvalTask::getStatus, "DRAFT")
+                .set(EvalTask::getStatus, "CONFIRMED")
+                .set(EvalTask::getConfirmedBy, task.getConfirmedBy())
+                .set(EvalTask::getConfirmedAt, task.getConfirmedAt())
+                .set(EvalTask::getHarmLevel, task.getHarmLevel()));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
         if ("PLAN".equals(task.getEvalType()) && latest.getTotalScore() != null) {
             notifyPlanLowScore(task);
         }
@@ -709,16 +783,23 @@ public class EvalTaskService {
     @Transactional(rollbackFor = Exception.class)
     public void revoke(Long taskId) {
         EvalTask task = requireLocalTask(taskId);
-        if (!"CONFIRMED".equals(task.getStatus())) {
-            throw new ServiceException("只有已确认的任务可以撤回");
+        if (!Set.of("CONFIRMED", "REPORTED").contains(task.getStatus())) {
+            throw new ServiceException("只有已确认或已出报告的任务可以撤回");
         }
-        if (task.getReportId() != null) {
-            throw new ServiceException("已生成报告的任务不能撤回");
+        // 报告已确认/归档才锁死；草稿报告随任务退回草稿，由报告侧重同步或删除
+        Report report = task.getReportId() == null ? null : reportMapper.selectById(task.getReportId());
+        if (report != null && Set.of("CONFIRMED", "ARCHIVED").contains(report.getStatus())) {
+            throw new ServiceException("报告已确认或归档，不能撤回评估结果");
         }
-        task.setStatus("DRAFT");
-        task.setConfirmedBy(null);
-        task.setConfirmedAt(null);
-        taskMapper.updateById(task);
+        int updated = taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
+                .eq(EvalTask::getTaskId, taskId)
+                .in(EvalTask::getStatus, Set.of("CONFIRMED", "REPORTED"))
+                .set(EvalTask::getStatus, "DRAFT")
+                .set(EvalTask::getConfirmedBy, null)
+                .set(EvalTask::getConfirmedAt, null));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
     }
 
     /**
@@ -733,19 +814,31 @@ public class EvalTaskService {
     }
 
     @Transactional(rollbackFor = Exception.class)
-    public void cancel(Long taskId, String reason) {        EvalTask task = requireLocalTask(taskId);
+    public void cancel(Long taskId, String reason) {
+        EvalTask task = requireLocalTask(taskId);
         if (!Set.of("DRAFT", "CONFIRMED").contains(task.getStatus())) {
             throw new ServiceException("当前状态不能取消");
-        }
-        if (task.getReportId() != null) {
-            throw new ServiceException("已生成报告的任务不能取消");
         }
         if (!StringUtils.hasText(reason)) {
             throw new ServiceException("请填写取消原因");
         }
-        task.setStatus("CANCELLED");
-        task.setCancelReason(reason.strip());
-        taskMapper.updateById(task);
+        Report report = task.getReportId() == null ? null : reportMapper.selectById(task.getReportId());
+        if (report != null && Set.of("CONFIRMED", "ARCHIVED").contains(report.getStatus())) {
+            throw new ServiceException("报告已确认或归档，不能取消该任务");
+        }
+        if (report != null) {
+            // 草稿报告随任务一并删除，避免留下无主报告
+            reportService.deleteDraft(report.getReportId());
+        }
+        int updated = taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
+                .eq(EvalTask::getTaskId, taskId)
+                .in(EvalTask::getStatus, Set.of("DRAFT", "CONFIRMED"))
+                .set(EvalTask::getStatus, "CANCELLED")
+                .set(EvalTask::getCancelReason, truncate(reason.strip(), 500))
+                .set(EvalTask::getReportId, null));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
     }
 
     public String export(Long taskId) {
@@ -873,7 +966,14 @@ public class EvalTaskService {
                 system == null ? null : system.getGradeConfig());
         task.setTotalScore(summary.totalScore());
         task.setGrade(summary.grade());
-        taskMapper.updateById(task);
+        taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
+                .eq(EvalTask::getTaskId, task.getTaskId())
+                .set(EvalTask::getTotalScore, task.getTotalScore())
+                .set(EvalTask::getGrade, task.getGrade())
+                .set(task.getEvaluatedAt() != null, EvalTask::getEvaluatedAt, task.getEvaluatedAt())
+                .set(task.getEvaluatorId() != null, EvalTask::getEvaluatorId, task.getEvaluatorId())
+                .set(StringUtils.hasText(task.getEvaluatorName()),
+                        EvalTask::getEvaluatorName, task.getEvaluatorName()));
     }
 
     private EvalTask requireReadable(Long taskId) {
@@ -983,6 +1083,35 @@ public class EvalTaskService {
         return false;
     }
 
+    /**
+     * 归一评估期间：纯 4 位年份补「年度」，其余非空原样保留，空白返回 null。
+     *
+     * @param raw 原始期间
+     * @return 归一后的期间
+     */
+    private String normalizePeriod(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return null;
+        }
+        String text = raw.strip();
+        if (text.isEmpty()) {
+            return null;
+        }
+        return text.matches("\\d{4}") ? text + "年度" : text;
+    }
+
+    /**
+     * 事件任务期间：按结束时间、发生时间、当前时间依次取年份。
+     *
+     * @param event 事件
+     * @return 「YYYY年度」
+     */
+    private String eventPeriod(PlanEvent event) {
+        LocalDate base = event.getClosedAt() != null ? event.getClosedAt().toLocalDate()
+                : (event.getOccurredAt() != null ? event.getOccurredAt().toLocalDate() : LocalDate.now(BUSINESS_ZONE));
+        return base.getYear() + "年度";
+    }
+
     private String currentPeriod(String cycle) {
         LocalDate today = LocalDate.now(BUSINESS_ZONE);
         if ("QUARTER".equals(cycle)) {
@@ -1009,6 +1138,20 @@ public class EvalTaskService {
             }
         }
         return prefix + String.format("%03d", next);
+    }
+
+    /**
+     * 截断到指定长度，超出直接丢弃尾部（用于 varchar 列防溢出）。
+     *
+     * @param text 原文
+     * @param max  最大长度
+     * @return 截断后的文本
+     */
+    private String trimTo(String text, int max) {
+        if (text == null) {
+            return null;
+        }
+        return text.length() <= max ? text : text.substring(0, max);
     }
 
     /**
@@ -1083,8 +1226,10 @@ public class EvalTaskService {
         vars.put("taskTitle", task.getTitle());
         vars.put("deadline", task.getDeadline() == null ? "—"
                 : task.getDeadline().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
-        push(task.getOrgId(), "EVAL_TASK_CREATED", task, "/evaluation/effect",
-                "EVAL_TASK_CREATED:" + task.getTaskNo(), vars, "eval:task:score");
+        // 按任务类型跳真实子页，不再一律跳处置效果页
+        push(task.getOrgId(), "EVAL_TASK_CREATED", task,
+                taskPath(task) + "?taskId=" + task.getTaskId(),
+                "EVAL_TASK_CREATED:" + task.getTaskNo() + ":" + task.getOrgId(), vars, "eval:task:score");
     }
 
     private void notifyPlanLowScore(EvalTask task) {
@@ -1099,8 +1244,30 @@ public class EvalTaskService {
         vars.put("planName", task.getObjectName());
         vars.put("score", task.getTotalScore().toPlainString());
         vars.put("line", setting.getPlanLowScoreLine().toPlainString());
-        push(task.getOrgId(), "EVAL_PLAN_LOW_SCORE", task, "/plan/library",
-                "EVAL_PLAN_LOW_SCORE:" + task.getTaskNo(), vars, "plan:doc:edit");
+        String title = templateService.title(task.getOrgId(), "EVAL_PLAN_LOW_SCORE", vars);
+        if (!StringUtils.hasText(title)) {
+            return;
+        }
+        List<Long> receivers = noticeService.receiversByPermission(task.getOrgId(), "plan:doc:edit");
+        if (receivers.isEmpty()) {
+            return;
+        }
+        // 有预案库菜单权才跳预案库，否则回工作台，避免点开即 403
+        List<Long> libraryViewers = noticeService.receiversByPermission(task.getOrgId(), "plan:doc:list");
+        for (Long userId : receivers) {
+            String path = libraryViewers.contains(userId) ? "/plan/library" : "/dashboard";
+            noticeService.push(DutyNoticeMessage.builder()
+                    .sceneCode("EVAL_PLAN_LOW_SCORE")
+                    .orgId(task.getOrgId())
+                    .bizType("EVAL_TASK")
+                    .bizId(task.getTaskId())
+                    .bizPath(path)
+                    .title(title)
+                    .content(templateService.content(task.getOrgId(), "EVAL_PLAN_LOW_SCORE", vars))
+                    .dedupKey("EVAL_PLAN_LOW_SCORE:" + task.getTaskNo() + ":" + userId)
+                    .receiverIds(List.of(userId))
+                    .build());
+        }
     }
 
     private void push(Long orgId, String scene, EvalTask task, String path, String dedupKey,

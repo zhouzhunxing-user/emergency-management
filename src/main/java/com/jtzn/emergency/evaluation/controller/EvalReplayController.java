@@ -4,6 +4,7 @@ import com.jtzn.emergency.common.ApiResult;
 import com.jtzn.emergency.evaluation.entity.EvalReplayNode;
 import com.jtzn.emergency.evaluation.service.EvalReplayService;
 import jakarta.annotation.Resource;
+import com.jtzn.emergency.evaluation.support.EvalPermissions;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -40,7 +41,7 @@ public class EvalReplayController {
     }
 
     @GetMapping("/{taskId}")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<Map<String, Object>> detail(@PathVariable Long taskId) {
         return ApiResult.ok(replayService.detail(taskId));
     }

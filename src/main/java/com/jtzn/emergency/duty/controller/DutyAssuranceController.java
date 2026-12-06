@@ -90,7 +90,7 @@ public class DutyAssuranceController {
      * @return 人员选项
      */
     @GetMapping("/candidates")
-    @PreAuthorize("hasAnyAuthority('emg:duty:assurance:assign', 'emg:duty:assurance:create')")
+    @PreAuthorize("hasAnyAuthority('emg:duty:assurance:assign', 'emg:duty:assurance:create', 'eval:task:confirm')")
     public ApiResult<List<UserOption>> candidates() {
         return ApiResult.ok(service.candidates());
     }

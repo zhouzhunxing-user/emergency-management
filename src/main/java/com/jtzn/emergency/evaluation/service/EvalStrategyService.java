@@ -1,6 +1,7 @@
 package com.jtzn.emergency.evaluation.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.common.scope.BizScope;
@@ -89,7 +90,14 @@ public class EvalStrategyService {
         }
         validate(request);
         apply(strategy, request);
-        strategyMapper.updateById(strategy);
+        // 显式 set：清空描述/预案绑定/预期指标都能真正落库
+        strategyMapper.update(null, new LambdaUpdateWrapper<EvalStrategy>()
+                .eq(EvalStrategy::getStrategyId, strategyId)
+                .set(EvalStrategy::getName, strategy.getName())
+                .set(EvalStrategy::getScenarioCategory, strategy.getScenarioCategory())
+                .set(EvalStrategy::getDescription, strategy.getDescription())
+                .set(EvalStrategy::getLinkedPlanId, strategy.getLinkedPlanId())
+                .set(EvalStrategy::getPreMetrics, strategy.getPreMetrics()));
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -133,8 +141,10 @@ public class EvalStrategyService {
         List<Map<String, Object>> rows = new ArrayList<>();
         List<PlanEvent> events = strategy.getLinkedPlanId() == null ? List.of()
                 : eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
+                .in(PlanEvent::getOrgId, bizScope.readableOrgIds())
                 .eq(PlanEvent::getLinkedPlanId, strategy.getLinkedPlanId())
-                .eq(PlanEvent::getStatus, "CLOSED"));
+                .eq(PlanEvent::getStatus, "CLOSED")
+                .eq(PlanEvent::getIsHistory, 0));
         int sampleTotal = 0;
         for (String[] metric : METRICS) {
             String code = metric[0];
@@ -230,6 +240,19 @@ public class EvalStrategyService {
     private void validate(StrategyRequest request) {
         if (!StringUtils.hasText(request.name())) {
             throw new ServiceException("请填写策略名称");
+        }
+        if (request.name().strip().length() > 100) {
+            throw new ServiceException("策略名称不能超过100字");
+        }
+        if (request.linkedPlanId() != null) {
+            // 只能绑定本机构已发布预案，避免跨机构引用
+            PlanDoc plan = planDocMapper.selectById(request.linkedPlanId());
+            if (plan == null || !Objects.equals(bizScope.currentOrgId(), plan.getOrgId())) {
+                throw new ServiceException("关联预案不存在或不属于本机构");
+            }
+            if (!"PUBLISHED".equals(plan.getStatus())) {
+                throw new ServiceException("只能关联已发布的预案");
+            }
         }
         if (request.preMetrics() != null) {
             for (Map<String, Object> item : request.preMetrics()) {

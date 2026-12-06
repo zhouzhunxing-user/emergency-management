@@ -443,6 +443,10 @@ public class EvalLossService {
             request.setStatus(request.getStatus() == null ? 1 : request.getStatus());
             standardMapper.insert(request);
         } else {
+            // 修改前校验记录存在，避免凭空改出脏数据
+            if (standardMapper.selectById(request.getStandardId()) == null) {
+                throw new ServiceException("参考标准不存在或已被删除");
+            }
             standardMapper.updateById(request);
         }
         return request.getStandardId();
@@ -450,6 +454,8 @@ public class EvalLossService {
 
     // ------------------------------------------------------------------ 奖励与责任
     public List<EvalReward> rewardList(Long taskId) {
+        // 先校验任务存在、为损失评估且在当前可读范围，防止跨机构按 taskId 探测奖励（IDOR）
+        requireLossTask(taskId);
         return rewardMapper.selectList(new LambdaQueryWrapper<EvalReward>()
                 .eq(EvalReward::getTaskId, taskId)
                 .orderByAsc(EvalReward::getKind)

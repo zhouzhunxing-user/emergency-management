@@ -1,5 +1,6 @@
 package com.jtzn.emergency.visualization.pojo;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import lombok.Data;
 
 import java.util.ArrayList;
@@ -13,7 +14,8 @@ import java.util.List;
 @Data
 public class ReportContent {
 
-    /** 评估结论，按条目保存 */
+    /** 评估结论，按条目保存；兼容存量单字符串 JSON（旧版导出正文空白根因） */
+    @JsonFormat(with = JsonFormat.Feature.ACCEPT_SINGLE_VALUE_AS_ARRAY)
     private List<String> conclusion = new ArrayList<>();
     /** 主要问题 */
     private List<String> problems = new ArrayList<>();

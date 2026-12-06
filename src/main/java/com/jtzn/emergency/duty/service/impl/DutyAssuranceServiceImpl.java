@@ -157,6 +157,17 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     @Transactional(rollbackFor = Exception.class)
     public DutyAssuranceVO create(DutyAssuranceCreateRequest request) {
         requirePermission(CREATE);
+        return doCreate(request);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyAssuranceVO createForEvalImprovement(DutyAssuranceCreateRequest request) {
+        // 评估转办走内部通道：调用方已校验 eval:task:confirm，不再要求保障模块建单权
+        return doCreate(request);
+    }
+
+    private DutyAssuranceVO doCreate(DutyAssuranceCreateRequest request) {
         requireLocal();
         if (request.getDueAt() == null) {
             throw new ServiceException("请选择完成时限");

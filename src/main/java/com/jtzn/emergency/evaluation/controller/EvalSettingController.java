@@ -22,7 +22,7 @@ public class EvalSettingController {
     private EvalSettingService settingService;
 
     @GetMapping
-    @PreAuthorize("hasAuthority('eval:setting:view')")
+    @PreAuthorize("hasAnyAuthority('eval:setting:view', 'eval:setting:edit')")
     public ApiResult<EvalSetting> get() {
         return ApiResult.ok(settingService.get());
     }

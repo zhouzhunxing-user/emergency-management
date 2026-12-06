@@ -62,6 +62,8 @@ public class EvalTask extends BaseEntity {
     private String cancelReason;
     private Long reportId;
     private Long prevTaskId;
+    /** 是否历史导入（隔离历史事件合成的成本/损失任务，不进入真实列表与覆盖率） */
+    private Integer isHistory;
 
     @TableField(exist = false)
     private String orgName;

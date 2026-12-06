@@ -1,6 +1,7 @@
 package com.jtzn.emergency.evaluation.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.evaluation.entity.EvalIndicator;
@@ -97,6 +98,10 @@ public class EvalIndicatorService {
         if (!EVAL_TYPES.contains(request.getEvalType())) {
             throw new ServiceException("评估类型不支持");
         }
+        if (request.getSystemName().strip().length() > 100) {
+            throw new ServiceException("指标体系名称不能超过100字");
+        }
+        request.setSystemName(request.getSystemName().strip());
         validateTree(request.getDimensions());
         EvalIndicatorSystem entity;
         if (request.getSystemId() == null) {
@@ -115,13 +120,15 @@ public class EvalIndicatorService {
                 throw new ServiceException("已发布或已停用的指标体系不能修改，请复制后再调整");
             }
             assertEditable(entity);
-            entity.setSystemName(request.getSystemName());
-            entity.setEvalType(request.getEvalType());
-            entity.setCycleType(request.getCycleType());
-            entity.setGradeConfig(StringUtils.hasText(request.getGradeConfig())
-                    ? request.getGradeConfig() : DEFAULT_GRADE_CONFIG);
-            entity.setDescription(request.getDescription());
-            systemMapper.updateById(entity);
+            // 显式 set：清空描述能真正落库
+            systemMapper.update(null, new LambdaUpdateWrapper<EvalIndicatorSystem>()
+                    .eq(EvalIndicatorSystem::getSystemId, entity.getSystemId())
+                    .set(EvalIndicatorSystem::getSystemName, request.getSystemName())
+                    .set(EvalIndicatorSystem::getEvalType, request.getEvalType())
+                    .set(EvalIndicatorSystem::getCycleType, request.getCycleType())
+                    .set(EvalIndicatorSystem::getGradeConfig, StringUtils.hasText(request.getGradeConfig())
+                            ? request.getGradeConfig() : DEFAULT_GRADE_CONFIG)
+                    .set(EvalIndicatorSystem::getDescription, truncateText(request.getDescription(), 500)));
             indicatorMapper.delete(new LambdaQueryWrapper<EvalIndicator>()
                     .eq(EvalIndicator::getSystemId, entity.getSystemId()));
         }
@@ -143,8 +150,13 @@ public class EvalIndicatorService {
             throw new ServiceException("只有草稿状态的指标体系可以发布");
         }
         validateTree(tree(systemId));
-        system.setStatus("PUBLISHED");
-        systemMapper.updateById(system);
+        int updated = systemMapper.update(null, new LambdaUpdateWrapper<EvalIndicatorSystem>()
+                .eq(EvalIndicatorSystem::getSystemId, systemId)
+                .eq(EvalIndicatorSystem::getStatus, "DRAFT")
+                .set(EvalIndicatorSystem::getStatus, "PUBLISHED"));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
     }
 
     /**
@@ -160,8 +172,13 @@ public class EvalIndicatorService {
         if (!"PUBLISHED".equals(system.getStatus())) {
             throw new ServiceException("只有已发布的指标体系可以停用");
         }
-        system.setStatus("DISABLED");
-        systemMapper.updateById(system);
+        int updated = systemMapper.update(null, new LambdaUpdateWrapper<EvalIndicatorSystem>()
+                .eq(EvalIndicatorSystem::getSystemId, systemId)
+                .eq(EvalIndicatorSystem::getStatus, "PUBLISHED")
+                .set(EvalIndicatorSystem::getStatus, "DISABLED"));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
     }
 
     /**
@@ -177,7 +194,9 @@ public class EvalIndicatorService {
         EvalIndicatorSystem target = new EvalIndicatorSystem();
         target.setEvalType(source.getEvalType());
         target.setOrgId(bizScope.currentOrgId());
-        target.setSystemName(source.getSystemName() + "（本单位）");
+        // 源名称截断到 94 字再拼后缀，保证总长不超过列宽 100
+        String sourceName = source.getSystemName() == null ? "" : source.getSystemName();
+        target.setSystemName((sourceName.length() > 94 ? sourceName.substring(0, 94) : sourceName) + "（本单位）");
         target.setVersionNo(1);
         target.setCycleType(source.getCycleType());
         target.setGradeConfig(source.getGradeConfig());
@@ -201,7 +220,12 @@ public class EvalIndicatorService {
             throw new ServiceException("只有草稿状态的指标体系可以删除");
         }
         assertEditable(system);
-        systemMapper.deleteById(systemId);
+        int deleted = systemMapper.delete(new LambdaQueryWrapper<EvalIndicatorSystem>()
+                .eq(EvalIndicatorSystem::getSystemId, systemId)
+                .eq(EvalIndicatorSystem::getStatus, "DRAFT"));
+        if (deleted == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
         indicatorMapper.delete(new LambdaQueryWrapper<EvalIndicator>()
                 .eq(EvalIndicator::getSystemId, systemId));
     }
@@ -219,11 +243,9 @@ public class EvalIndicatorService {
     }
 
     private void assertEditable(EvalIndicatorSystem system) {
+        // 公共指标体系（org_id=0）对所有人只读，需先复制为本单位版本；不再有平台管理员后门
         if (Objects.equals(0L, system.getOrgId())) {
-            if (!bizScope.isPlatformAdmin()) {
-                throw new ServiceException("全局指标体系只读，请复制为本机构版本后修改");
-            }
-            return;
+            throw new ServiceException("系统公共指标体系不可直接修改，请先复制为本单位版本");
         }
         if (!Objects.equals(bizScope.currentOrgId(), system.getOrgId())) {
             throw new ServiceException("只能维护本机构的指标体系");
@@ -289,6 +311,20 @@ public class EvalIndicatorService {
 
     private void cloneTree(Long sourceSystemId, Long targetSystemId) {
         insertTree(targetSystemId, tree(sourceSystemId));
+    }
+
+    /**
+     * 截断到列宽，避免超长描述触发 SQL 500。
+     *
+     * @param text 原文
+     * @param max  最大长度
+     * @return 截断后的文本
+     */
+    private String truncateText(String text, int max) {
+        if (text == null) {
+            return null;
+        }
+        return text.length() <= max ? text : text.substring(0, max);
     }
 
     private void validateTree(List<EvalIndicator> dimensions) {

@@ -6,6 +6,7 @@ import com.jtzn.emergency.evaluation.entity.EvalTask;
 import com.jtzn.emergency.evaluation.service.EvalImprovementService;
 import com.jtzn.emergency.evaluation.service.EvalTaskService;
 import jakarta.annotation.Resource;
+import com.jtzn.emergency.evaluation.support.EvalPermissions;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -41,32 +42,32 @@ public class EvalTaskController {
     }
 
     @PostMapping("/page")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<PageResult<EvalTask>> page(@RequestBody EvalTaskService.PageRequest request) {
         return ApiResult.ok(taskService.page(request));
     }
 
     @GetMapping("/overview")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<Map<String, Object>> overview(@RequestParam(required = false) String period) {
         return ApiResult.ok(taskService.overview(period));
     }
 
     @GetMapping("/objects")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<List<Map<String, Object>>> objects(@RequestParam String evalType,
                                                         @RequestParam(required = false) String keyword) {
         return ApiResult.ok(taskService.objects(evalType, keyword));
     }
 
     @PostMapping
-    @PreAuthorize("hasAuthority('eval:task:score')")
+    @PreAuthorize(EvalPermissions.WRITE_SCORE)
     public ApiResult<Long> create(@RequestBody EvalTaskService.CreateRequest request) {
         return ApiResult.ok(taskService.create(request));
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<Map<String, Object>> detail(@PathVariable Long id) {
         return ApiResult.ok(taskService.detail(id));
     }
@@ -78,7 +79,7 @@ public class EvalTaskController {
     }
 
     @PutMapping("/{id}/scores")
-    @PreAuthorize("hasAuthority('eval:task:score')")
+    @PreAuthorize(EvalPermissions.WRITE_SCORE)
     public ApiResult<Map<String, Object>> saveScores(@PathVariable Long id,
                                                      @RequestBody EvalTaskService.ScoreRequest request) {
         return ApiResult.ok(taskService.saveScores(id, request));
@@ -101,7 +102,8 @@ public class EvalTaskController {
     @PostMapping("/{id}/cancel")
     @PreAuthorize("hasAuthority('eval:task:confirm')")
     public ApiResult<Void> cancel(@PathVariable Long id, @RequestBody CancelRequest request) {
-        taskService.cancel(id, request.reason());
+        // 空请求防御：取消原因允许为空时由业务层给出明确提示，避免 NPE
+        taskService.cancel(id, request == null ? null : request.reason());
         return ApiResult.ok();
     }
 
@@ -122,19 +124,19 @@ public class EvalTaskController {
     }
 
     @GetMapping("/{id}/previous")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<Map<String, Object>> previous(@PathVariable Long id) {
         return ApiResult.ok(taskService.previous(id));
     }
 
     @GetMapping("/plan-score")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<BigDecimal> planScore(@RequestParam Long planId) {
         return ApiResult.ok(taskService.planScore(planId));
     }
 
     @GetMapping("/plan-events")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<List<com.jtzn.emergency.plan.entity.PlanEvent>> planEvents(@RequestParam Long planId) {
         return ApiResult.ok(taskService.planEvents(planId));
     }
@@ -147,7 +149,7 @@ public class EvalTaskController {
     }
 
     @GetMapping("/{id}/improvements")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<List<Map<String, Object>>> improvements(@PathVariable Long id) {
         return ApiResult.ok(improvementService.list(id));
     }

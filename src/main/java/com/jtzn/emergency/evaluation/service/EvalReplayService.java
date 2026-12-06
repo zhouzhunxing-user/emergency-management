@@ -1,6 +1,7 @@
 package com.jtzn.emergency.evaluation.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.duty.entity.DutyRecord;
@@ -35,6 +36,7 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -51,6 +53,9 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class EvalReplayService {
+
+    /** 业务时区：统一北京时间记录提取与确认时间 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
 
     private static final Set<String> EVENT_TYPES = Set.of("EFFECT", "LOSS");
     private static final Set<String> STAGES = Set.of("REPORT", "TRANSFER", "DISPOSE", "COMMAND", "OTHER");
@@ -143,11 +148,13 @@ public class EvalReplayService {
             nodeMapper.insert(node);
         }
         resort(replay.getReplayId());
-        replay.setStatus("EXTRACTED");
-        replay.setExtractedAt(LocalDateTime.now());
-        replay.setExtractedBy(bizScope.userId());
-        replay.setConfirmedAt(null);
-        replayMapper.updateById(replay);
+        replayMapper.update(null, new LambdaUpdateWrapper<EvalReplay>()
+                .eq(EvalReplay::getReplayId, replay.getReplayId())
+                .set(EvalReplay::getStatus, "EXTRACTED")
+                .set(EvalReplay::getExtractedAt, LocalDateTime.now(BUSINESS_ZONE))
+                .set(EvalReplay::getExtractedBy, bizScope.userId())
+                // 显式置空：重新提取后不能再保留上一次的确认时间
+                .set(EvalReplay::getConfirmedAt, null));
         syncTaskStatus(task.getEventId(), "NONE");
         return detail(taskId);
     }
@@ -197,7 +204,17 @@ public class EvalReplayService {
         requireEditableReplay(replay);
         boolean manual = "MANUAL".equals(node.getSourceType());
         applyContent(node, request, manual);
-        nodeMapper.updateById(node);
+        // 显式 set 全列：删除最后一个附件、清空详情/操作人都能真正落库
+        nodeMapper.update(null, new LambdaUpdateWrapper<EvalReplayNode>()
+                .eq(EvalReplayNode::getNodeId, nodeId)
+                .set(EvalReplayNode::getStage, node.getStage())
+                .set(EvalReplayNode::getNodeTime, node.getNodeTime())
+                .set(EvalReplayNode::getTitle, node.getTitle())
+                .set(EvalReplayNode::getDetail, node.getDetail())
+                .set(EvalReplayNode::getActor, node.getActor())
+                .set(EvalReplayNode::getMediaType, node.getMediaType())
+                .set(EvalReplayNode::getIsKey, node.getIsKey())
+                .set(EvalReplayNode::getAttachmentIds, node.getAttachmentIds()));
         resort(replay.getReplayId());
     }
 
@@ -235,9 +252,14 @@ public class EvalReplayService {
         if (keys == 0) {
             throw new ServiceException("请至少标记一个关键节点");
         }
-        replay.setStatus("CONFIRMED");
-        replay.setConfirmedAt(LocalDateTime.now());
-        replayMapper.updateById(replay);
+        int updated = replayMapper.update(null, new LambdaUpdateWrapper<EvalReplay>()
+                .eq(EvalReplay::getReplayId, replay.getReplayId())
+                .ne(EvalReplay::getStatus, "CONFIRMED")
+                .set(EvalReplay::getStatus, "CONFIRMED")
+                .set(EvalReplay::getConfirmedAt, LocalDateTime.now(BUSINESS_ZONE)));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
         syncTaskStatus(task.getEventId(), "REPLAYED");
         return detail(taskId);
     }
@@ -255,9 +277,11 @@ public class EvalReplayService {
         if (!"CONFIRMED".equals(replay.getStatus())) {
             throw new ServiceException("当前再现尚未完成，无需重新打开");
         }
-        replay.setStatus("EXTRACTED");
-        replay.setConfirmedAt(null);
-        replayMapper.updateById(replay);
+        replayMapper.update(null, new LambdaUpdateWrapper<EvalReplay>()
+                .eq(EvalReplay::getReplayId, replay.getReplayId())
+                .eq(EvalReplay::getStatus, "CONFIRMED")
+                .set(EvalReplay::getStatus, "EXTRACTED")
+                .set(EvalReplay::getConfirmedAt, null));
         syncTaskStatus(task.getEventId(), "NONE");
         return detail(taskId);
     }
@@ -420,7 +444,7 @@ public class EvalReplayService {
             throw new ServiceException("请填写节点时间");
         }
         if (StringUtils.hasText(request.title())) {
-            node.setTitle(request.title().strip());
+            node.setTitle(trim(request.title().strip(), 200));
         } else if (!StringUtils.hasText(node.getTitle())) {
             throw new ServiceException("请填写节点标题");
         }
@@ -442,10 +466,15 @@ public class EvalReplayService {
         LocalDateTime previous = null;
         for (int index = 0; index < nodes.size(); index++) {
             EvalReplayNode node = nodes.get(index);
+            Integer minutes = previous == null || node.getNodeTime() == null ? null
+                    : (int) Duration.between(previous, node.getNodeTime()).toMinutes();
             node.setSortOrder(index + 1);
-            node.setDurationMinutes(previous == null || node.getNodeTime() == null ? null
-                    : (int) Duration.between(previous, node.getNodeTime()).toMinutes());
-            nodeMapper.updateById(node);
+            node.setDurationMinutes(minutes);
+            // 显式 set：首节点时长必须能清空，否则重排后残留旧间隔
+            nodeMapper.update(null, new LambdaUpdateWrapper<EvalReplayNode>()
+                    .eq(EvalReplayNode::getNodeId, node.getNodeId())
+                    .set(EvalReplayNode::getSortOrder, index + 1)
+                    .set(EvalReplayNode::getDurationMinutes, minutes));
             if (node.getNodeTime() != null) {
                 previous = node.getNodeTime();
             }

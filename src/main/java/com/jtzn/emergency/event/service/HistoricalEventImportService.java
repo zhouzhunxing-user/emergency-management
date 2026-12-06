@@ -210,7 +210,10 @@ public class HistoricalEventImportService {
         task.setObjectType("EVENT");
         task.setObjectId(event.getEventId());
         task.setObjectName(event.getTitle());
-        task.setPeriod(String.valueOf(event.getOccurredAt().getYear()));
+        // 期间与其他入口统一为「YYYY年度」，避免统计与防重口径分裂
+        task.setPeriod(event.getOccurredAt().getYear() + "年度");
+        // 历史导入合成的成本任务不进入真实评估列表与覆盖率统计
+        task.setIsHistory(1);
         task.setEventId(event.getEventId());
         task.setTitle("历史事件处置成本-" + event.getEventNo());
         task.setStatus("CONFIRMED");

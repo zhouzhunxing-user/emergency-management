@@ -17,6 +17,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -43,13 +44,13 @@ public class ReportController {
     private final StatReportService statReportService;
 
     @PostMapping("/page")
-    @PreAuthorize("hasAuthority('visual:report:list')")
+    @PreAuthorize("hasAnyAuthority('visual:report:list', 'eval:task:view', 'eval:report:generate', 'emg:evaluation:overview:list', 'emg:evaluation:system:list', 'emg:evaluation:capability:list', 'emg:evaluation:plan:list', 'emg:evaluation:effect:list', 'emg:evaluation:loss:list')")
     public ApiResult<PageResult<Report>> page(@RequestBody(required = false) ReportPageQuery request) {
         return ApiResult.ok(reportService.page(request));
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('eval:task:view', 'visual:report:list')")
+    @PreAuthorize("hasAnyAuthority('visual:report:list', 'eval:task:view', 'eval:report:generate', 'emg:evaluation:overview:list', 'emg:evaluation:system:list', 'emg:evaluation:capability:list', 'emg:evaluation:plan:list', 'emg:evaluation:effect:list', 'emg:evaluation:loss:list')")
     public ApiResult<Report> detail(@PathVariable Long id) {
         return ApiResult.ok(reportService.get(id));
     }
@@ -64,6 +65,20 @@ public class ReportController {
     @PreAuthorize("hasAuthority('visual:report:edit')")
     public ApiResult<Void> update(@PathVariable Long id, @RequestBody ReportEditRequest request) {
         reportService.update(id, request);
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/{id}/resync")
+    @PreAuthorize("hasAnyAuthority('visual:report:edit', 'eval:report:generate')")
+    public ApiResult<Void> resync(@PathVariable Long id) {
+        reportService.resyncDraft(id);
+        return ApiResult.ok();
+    }
+
+    @DeleteMapping("/{id}")
+    @PreAuthorize("hasAnyAuthority('visual:report:edit', 'eval:report:generate')")
+    public ApiResult<Void> deleteDraft(@PathVariable Long id) {
+        reportService.deleteDraft(id);
         return ApiResult.ok();
     }
 

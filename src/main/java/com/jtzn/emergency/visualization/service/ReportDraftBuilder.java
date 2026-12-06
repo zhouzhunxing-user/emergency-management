@@ -101,7 +101,7 @@ public class ReportDraftBuilder {
         List<Map<String, Object>> statuses = dataStatuses(task);
         tables.add(statusTable(statuses));
         Map<String, Object> content = new LinkedHashMap<>();
-        content.put("conclusion", task.getConclusion());
+        content.put("conclusion", splitLines(task.getConclusion()));
         content.put("problems", splitLines(task.getProblems()));
         content.put("suggestions", splitLines(task.getSuggestions()));
         content.put("tables", tables);
@@ -155,7 +155,7 @@ public class ReportDraftBuilder {
         statuses.add(status("过程再现", "已完成"));
         tables.add(statusTable(statuses));
         Map<String, Object> content = new LinkedHashMap<>();
-        content.put("conclusion", summary);
+        content.put("conclusion", splitLines(summary));
         content.put("problems", List.of());
         content.put("suggestions", List.of());
         content.put("tables", tables);

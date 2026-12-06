@@ -57,7 +57,7 @@ public class PlanDocController {
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:doc:edit', 'plan:doc:compose', 'plan:trace:view')")
+    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:doc:edit', 'plan:doc:compose', 'plan:trace:view', 'eval:task:view', 'emg:evaluation:plan:list')")
     public ApiResult<PlanDoc> detail(@PathVariable Long id) {
         return ApiResult.ok(planService.detail(id));
     }

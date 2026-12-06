@@ -4,6 +4,7 @@ import com.jtzn.emergency.common.ApiResult;
 import com.jtzn.emergency.evaluation.entity.EvalStrategy;
 import com.jtzn.emergency.evaluation.service.EvalStrategyService;
 import jakarta.annotation.Resource;
+import com.jtzn.emergency.evaluation.support.EvalPermissions;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -29,14 +30,14 @@ public class EvalStrategyController {
     private EvalStrategyService strategyService;
 
     @GetMapping("/list")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<List<EvalStrategy>> list(@RequestParam(required = false) String status,
                                               @RequestParam(required = false) String keyword) {
         return ApiResult.ok(strategyService.list(status, keyword));
     }
 
     @GetMapping("/{id}/diff")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<Map<String, Object>> diff(@PathVariable Long id) {
         return ApiResult.ok(strategyService.diff(id));
     }

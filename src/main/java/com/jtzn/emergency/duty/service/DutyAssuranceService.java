@@ -65,6 +65,15 @@ public interface DutyAssuranceService {
     DutyAssuranceVO create(DutyAssuranceCreateRequest request);
 
     /**
+     * 评估改进建议转办专用建单：不校验 {@code emg:duty:assurance:create}，由调用方校验评估权限。
+     * 其余本机构、时限、优先级与责任人校验与 {@link #create} 完全一致。
+     *
+     * @param request 请求
+     * @return 详情
+     */
+    DutyAssuranceVO createForEvalImprovement(DutyAssuranceCreateRequest request);
+
+    /**
      * 重新分配承办人。
      *
      * @param taskId  任务ID

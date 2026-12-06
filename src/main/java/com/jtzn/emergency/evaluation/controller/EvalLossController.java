@@ -8,6 +8,7 @@ import com.jtzn.emergency.evaluation.entity.EvalReward;
 import com.jtzn.emergency.evaluation.entity.EvalRewardLog;
 import com.jtzn.emergency.evaluation.service.EvalLossService;
 import jakarta.annotation.Resource;
+import com.jtzn.emergency.evaluation.support.EvalPermissions;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -32,7 +33,7 @@ public class EvalLossController {
     private EvalLossService lossService;
 
     @GetMapping("/{taskId}")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<Map<String, Object>> detail(@PathVariable Long taskId) {
         return ApiResult.ok(lossService.detail(taskId));
     }
@@ -88,20 +89,20 @@ public class EvalLossController {
     }
 
     @GetMapping("/standards")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<List<EvalLossStandard>> standards(@RequestParam(required = false) String category,
                                                        @RequestParam(required = false) String keyword) {
         return ApiResult.ok(lossService.standards(category, keyword));
     }
 
     @PutMapping("/standards")
-    @PreAuthorize("hasAuthority('eval:loss:edit')")
+    @PreAuthorize("hasAuthority('eval:setting:edit')")
     public ApiResult<Long> saveStandard(@RequestBody EvalLossStandard request) {
         return ApiResult.ok(lossService.saveStandard(request));
     }
 
     @GetMapping("/{taskId}/rewards")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<List<EvalReward>> rewards(@PathVariable Long taskId) {
         return ApiResult.ok(lossService.rewardList(taskId));
     }
@@ -146,7 +147,7 @@ public class EvalLossController {
     }
 
     @GetMapping("/rewards/{id}/logs")
-    @PreAuthorize("hasAuthority('eval:task:view')")
+    @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<List<EvalRewardLog>> rewardLogs(@PathVariable Long id) {
         return ApiResult.ok(lossService.rewardLogs(id));
     }

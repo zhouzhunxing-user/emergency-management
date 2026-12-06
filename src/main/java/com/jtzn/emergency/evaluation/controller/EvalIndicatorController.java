@@ -28,7 +28,7 @@ public class EvalIndicatorController {
     private EvalIndicatorService indicatorService;
 
     @GetMapping("/systems")
-    @PreAuthorize("hasAuthority('eval:indicator:view')")
+    @PreAuthorize("hasAnyAuthority('eval:indicator:view', 'eval:indicator:edit')")
     public ApiResult<List<EvalIndicatorSystem>> systems(@RequestParam(required = false) String evalType,
                                                         @RequestParam(required = false) String status,
                                                         @RequestParam(required = false) String keyword) {
@@ -36,7 +36,7 @@ public class EvalIndicatorController {
     }
 
     @GetMapping("/systems/{id}")
-    @PreAuthorize("hasAuthority('eval:indicator:view')")
+    @PreAuthorize("hasAnyAuthority('eval:indicator:view', 'eval:indicator:edit')")
     public ApiResult<EvalIndicatorSystem> detail(@PathVariable Long id) {
         return ApiResult.ok(indicatorService.detail(id));
     }
