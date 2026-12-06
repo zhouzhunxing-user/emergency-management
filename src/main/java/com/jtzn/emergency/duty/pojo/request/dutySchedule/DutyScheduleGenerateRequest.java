@@ -46,4 +46,12 @@ public class DutyScheduleGenerateRequest {
     /** 起始班次ID */
     @NotNull(message = "起始班次不能为空")
     private Long startShiftId;
+
+    /** 跨月承接偏移量：0 表示从新一轮开始，n 表示上月底已连值 n 天 */
+    @Min(value = 0, message = "承接偏移量不能小于 0")
+    @Max(value = 30, message = "承接偏移量不能大于 30")
+    private Integer initialTurnOffset;
+
+    /** 模板标识，仅用于回显与快照记录 */
+    private String template;
 }

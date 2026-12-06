@@ -11,6 +11,8 @@ import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyLeaderCandidateVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyMyScheduleVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleLedgerVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleLogVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutySchedulePreviewVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleSuggestVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleMetaVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleVO;
 import com.jtzn.emergency.duty.service.DutyScheduleService;
@@ -103,6 +105,18 @@ public class DutyScheduleController {
     @PreAuthorize("hasAuthority('emg:duty:schedule:generate')")
     public ApiResult<DutyScheduleVO> generate(@RequestBody @Valid DutyScheduleGenerateRequest request) {
         return ApiResult.ok(scheduleService.generate(request));
+    }
+
+    @GetMapping("/generate-suggest")
+    @PreAuthorize("hasAuthority('emg:duty:schedule:generate')")
+    public ApiResult<DutyScheduleSuggestVO> generateSuggest(@RequestParam String month) {
+        return ApiResult.ok(scheduleService.suggestGenerate(month));
+    }
+
+    @PostMapping("/preview")
+    @PreAuthorize("hasAuthority('emg:duty:schedule:generate')")
+    public ApiResult<DutySchedulePreviewVO> preview(@RequestBody @Valid DutyScheduleGenerateRequest request) {
+        return ApiResult.ok(scheduleService.preview(request));
     }
 
     @PutMapping("/cell")

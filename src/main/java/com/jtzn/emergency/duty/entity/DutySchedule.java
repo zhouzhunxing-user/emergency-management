@@ -43,4 +43,7 @@ public class DutySchedule extends BaseEntity {
 
     /** 发布后临时调班次数 */
     private Integer changeCount;
+
+    /** 最近一次自动生成参数快照JSON（供次月承接复用） */
+    private String generateConfig;
 }

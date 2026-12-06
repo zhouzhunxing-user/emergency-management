@@ -11,6 +11,8 @@ import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyMyScheduleVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleLedgerVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleLogVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleMetaVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutySchedulePreviewVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleSuggestVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyShiftContextVO;
 
@@ -39,6 +41,16 @@ public interface DutyScheduleService {
     DutyScheduleVO getSchedule(String month);
 
     DutyScheduleVO generate(DutyScheduleGenerateRequest request);
+
+    /**
+     * 次月生成建议：优先承接上月月末轮转，无上月数据时按班次/班组数量推荐模板。
+     */
+    DutyScheduleSuggestVO suggestGenerate(String month);
+
+    /**
+     * 生成预览：只读无副作用，按与 generate 完全一致的算法算出整月结果与休整评估。
+     */
+    DutySchedulePreviewVO preview(DutyScheduleGenerateRequest request);
 
     DutyScheduleVO updateCell(DutyScheduleCellRequest request);
 
