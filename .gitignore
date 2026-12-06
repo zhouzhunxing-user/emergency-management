@@ -4,3 +4,6 @@ target/
 logs/
 uploads/
 .DS_Store
+
+# 测试代码不入库（保留在本地，mvn test 仍可运行）
+src/test/
