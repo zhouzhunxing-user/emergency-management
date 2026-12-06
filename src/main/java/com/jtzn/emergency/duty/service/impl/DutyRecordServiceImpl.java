@@ -9,6 +9,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jtzn.emergency.duty.entity.DutyGroup;
 import com.jtzn.emergency.duty.entity.DutyGroupMember;
 import com.jtzn.emergency.duty.entity.DutyHandoverItem;
 import com.jtzn.emergency.duty.entity.DutyPatrolTask;
@@ -16,6 +17,7 @@ import com.jtzn.emergency.duty.entity.DutyRecord;
 import com.jtzn.emergency.duty.entity.DutyRecordAttachment;
 import com.jtzn.emergency.duty.entity.DutyRecordLog;
 import com.jtzn.emergency.duty.entity.DutyShift;
+import com.jtzn.emergency.duty.mapper.DutyGroupMapper;
 import com.jtzn.emergency.duty.mapper.DutyGroupMemberMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverItemMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordAttachmentMapper;
@@ -124,6 +126,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private final SysUserMapper userMapper;
     private final DutyShiftMapper shiftMapper;
     private final DutyGroupMemberMapper groupMemberMapper;
+    private final DutyGroupMapper groupMapper;
     private final DutyHandoverItemMapper handoverItemMapper;
     private final DutyRecordAttachmentMapper attachmentMapper;
     private final DutyRecordLogMapper recordLogMapper;
@@ -622,13 +625,9 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
      */
     private LambdaQueryWrapper<DutyRecord> visibleWrapper(Long userId, boolean groupView) {
         LambdaQueryWrapper<DutyRecord> wrapper = buildScopeWrapper(userId);
-        // 能看到本机构全量还是仅本人，由角色数据范围决定
-        if (userDataScope.seesWholeOrg()) {
-            return wrapper;
-        }
+        // D-24：信息记录对本单位全员可读（含下级视图读本级及下级），班组之间知情共享；
+        // 写权限仍由 assertWritableRecord / assertProcessable / canOperate 按个人权责把控
         if (!groupView) {
-            wrapper.and(scope -> scope.eq(DutyRecord::getOwnerId, userId)
-                    .or().eq(DutyRecord::getAssigneeId, userId));
             return wrapper;
         }
         Set<Long> memberIds = groupMemberIds(userId);
@@ -654,9 +653,14 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
             return Collections.emptySet();
         }
         Set<Long> groupIds = mine.stream().map(DutyGroupMember::getGroupId).collect(Collectors.toSet());
-        return groupMemberMapper.selectList(new LambdaQueryWrapper<DutyGroupMember>()
+        Set<Long> memberIds = groupMemberMapper.selectList(new LambdaQueryWrapper<DutyGroupMember>()
                         .in(DutyGroupMember::getGroupId, groupIds))
-                .stream().map(DutyGroupMember::getUserId).collect(Collectors.toSet());
+                .stream().map(DutyGroupMember::getUserId).collect(Collectors.toCollection(LinkedHashSet::new));
+        // 组长可能未登记在班组成员表，补齐避免「本组全部」漏掉组长本人的记录
+        groupMapper.selectBatchIds(groupIds).stream()
+                .map(DutyGroup::getLeaderId).filter(Objects::nonNull).forEach(memberIds::add);
+        memberIds.add(userId);
+        return memberIds;
     }
 
     /**
@@ -745,12 +749,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         if (!inScope) {
             throw new AccessDeniedException("无权访问其他机构的信息记录");
         }
-        Long userId = requireUserId();
-        if (userDataScope.onlySelf()
-                && !isOwnerOrAssignee(entity, userId)
-                && !groupMemberIds(userId).contains(entity.getOwnerId())) {
-            throw new AccessDeniedException("无权查看他人的信息记录");
-        }
+        // D-24：本单位（含下级视图）内记录全员可读，不再按本人/被指派/本班组收窄
     }
 
     /**

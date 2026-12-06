@@ -913,13 +913,8 @@ public class DashboardServiceImpl implements DashboardService {
      * @return 查询条件
      */
     private LambdaQueryWrapper<DutyRecord> visibleWrapper(Set<Long> orgIds, Long userId, boolean operatorOnly) {
-        LambdaQueryWrapper<DutyRecord> wrapper = new LambdaQueryWrapper<DutyRecord>()
-                .in(DutyRecord::getOrgId, orgIds);
-        if (operatorOnly) {
-            wrapper.and(scope -> scope.eq(DutyRecord::getOwnerId, userId)
-                    .or().eq(DutyRecord::getAssigneeId, userId));
-        }
-        return wrapper;
+        // D-24：与信息记录页口径一致，按可见机构全量统计；「我的事项」由调用方显式按 ownerId/assigneeId 过滤
+        return new LambdaQueryWrapper<DutyRecord>().in(DutyRecord::getOrgId, orgIds);
     }
 
     /**
