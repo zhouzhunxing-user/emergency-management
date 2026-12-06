@@ -816,7 +816,8 @@ public class EvalTaskService {
     @Transactional(rollbackFor = Exception.class)
     public void cancel(Long taskId, String reason) {
         EvalTask task = requireLocalTask(taskId);
-        if (!Set.of("DRAFT", "CONFIRMED").contains(task.getStatus())) {
+        // 放宽到 REPORTED：关联草稿报告的任务也要能取消（报告已确认/归档仍在下文拦截）
+        if (!Set.of("DRAFT", "CONFIRMED", "REPORTED").contains(task.getStatus())) {
             throw new ServiceException("当前状态不能取消");
         }
         if (!StringUtils.hasText(reason)) {
@@ -832,7 +833,7 @@ public class EvalTaskService {
         }
         int updated = taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
                 .eq(EvalTask::getTaskId, taskId)
-                .in(EvalTask::getStatus, Set.of("DRAFT", "CONFIRMED"))
+                .in(EvalTask::getStatus, Set.of("DRAFT", "CONFIRMED", "REPORTED"))
                 .set(EvalTask::getStatus, "CANCELLED")
                 .set(EvalTask::getCancelReason, truncate(reason.strip(), 500))
                 .set(EvalTask::getReportId, null));

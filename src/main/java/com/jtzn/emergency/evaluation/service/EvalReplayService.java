@@ -400,7 +400,8 @@ public class EvalReplayService {
         EvalReplayNode node = new EvalReplayNode();
         node.setStage(stage);
         node.setNodeTime(time);
-        node.setTitle(title);
+        // 标题同样按列宽截断：事件标题接近 200 字时 "事件上报："+标题 会溢出 varchar(200)
+        node.setTitle(trim(title, 200));
         node.setDetail(trim(detail, 1000));
         node.setActor(trim(actor, 100));
         node.setMediaType("TEXT");
