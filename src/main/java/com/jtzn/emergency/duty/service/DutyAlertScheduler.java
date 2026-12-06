@@ -18,8 +18,10 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -46,6 +48,7 @@ public class DutyAlertScheduler {
     private static final String SCENE_DOCUMENT_OVERDUE = "DOCUMENT_APPROVAL_OVERDUE";
     private static final String SCENE_ATTENDANCE_EXCEPTION = "ATTENDANCE_EXCEPTION";
     private static final String SCENE_RESOURCE_CERT = "RESOURCE_CERT_EXPIRING";
+    private static final String SCENE_SCHEDULE_DUE = "SCHEDULE_NEXT_MONTH_DUE";
     private static final String ATTENDANCE_PERMISSION = "emg:duty:attendance:handle";
     private static final int BATCH_LIMIT = 200;
     private static final int PATROL_GRACE_MINUTES = 30;
@@ -93,6 +96,59 @@ public class DutyAlertScheduler {
             scanResourceCerts(now);
         } catch (RuntimeException ex) {
             log.warn("资源资质到期扫描失败", ex);
+        }
+        try {
+            scanNextMonthSchedule(now);
+        } catch (RuntimeException ex) {
+            log.warn("下月排班未发布扫描失败", ex);
+        }
+    }
+
+    /**
+     * 每月 25 日起检查下月排班是否已发布，未发布时提醒有生成/发布权限的人员。
+     *
+     * @param now 当前时间
+     */
+    private void scanNextMonthSchedule(LocalDateTime now) {
+        if (now.getDayOfMonth() < 25) {
+            return;
+        }
+        String nextMonth = YearMonth.from(now).plusMonths(1).toString();
+        List<Long> orgIds = jdbc.queryForList(
+                "SELECT DISTINCT sh.org_id FROM emg_duty_shift sh"
+                        + " WHERE sh.deleted=0 AND sh.status=1"
+                        + " AND EXISTS (SELECT 1 FROM emg_duty_group g"
+                        + " WHERE g.org_id=sh.org_id AND g.deleted=0 AND g.status=1)",
+                new MapSqlParameterSource(), Long.class);
+        long remainDays = ChronoUnit.DAYS.between(now.toLocalDate(), YearMonth.parse(nextMonth).atDay(1));
+        for (Long orgId : orgIds) {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT status FROM emg_duty_schedule"
+                            + " WHERE org_id=:orgId AND schedule_month=:month AND deleted=0 LIMIT 1",
+                    new MapSqlParameterSource("orgId", orgId).addValue("month", nextMonth));
+            boolean exists = !rows.isEmpty();
+            if (exists && "PUBLISHED".equals(String.valueOf(rows.get(0).get("status")))) {
+                continue;
+            }
+            Set<Long> receivers = new LinkedHashSet<>();
+            receivers.addAll(dutyNoticeService.receiversByPermission(orgId, "emg:duty:schedule:publish"));
+            receivers.addAll(dutyNoticeService.receiversByPermission(orgId, "emg:duty:schedule:generate"));
+            receivers.remove(null);
+            if (receivers.isEmpty()) {
+                continue;
+            }
+            dutyNoticeService.push(DutyNoticeMessage.builder()
+                    .sceneCode(SCENE_SCHEDULE_DUE)
+                    .orgId(orgId)
+                    .bizType("DUTY_SCHEDULE")
+                    .bizId(orgId)
+                    .bizPath("/duty/schedule?month=" + nextMonth)
+                    .title(nextMonth + " 值班排班尚未发布")
+                    .content("距离下月生效仅剩 " + Math.max(0, remainDays) + " 天，当前状态："
+                            + (exists ? "草稿编制中" : "尚未生成") + "，请尽快完成排班发布。")
+                    .dedupKey("schedule:due:" + orgId + ":" + nextMonth)
+                    .receiverIds(new ArrayList<>(receivers))
+                    .build());
         }
     }
 

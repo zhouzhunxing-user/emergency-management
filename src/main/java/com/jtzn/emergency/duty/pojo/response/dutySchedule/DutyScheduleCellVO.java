@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonFormat;
 import lombok.Data;
 
 import java.time.LocalDate;
+import java.util.List;
 
 /**
  * 排班单元格响应。
@@ -26,4 +27,16 @@ public class DutyScheduleCellVO {
 
     /** 组长姓名 */
     private String leaderName;
+
+    /** 当班人数 */
+    private Integer memberCount;
+
+    /** 当班人员姓名 */
+    private List<String> memberNames;
+
+    /** 当班请假人数 */
+    private Integer leaveCount;
+
+    /** 请假时段说明，不含事由 */
+    private List<String> leaveNotes;
 }

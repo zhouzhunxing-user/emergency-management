@@ -3,9 +3,13 @@ package com.jtzn.emergency.duty.service;
 import com.jtzn.emergency.duty.entity.DutyGroup;
 import com.jtzn.emergency.duty.pojo.request.dutySchedule.DutyGroupLeaderRequest;
 import com.jtzn.emergency.duty.pojo.request.dutySchedule.DutyGroupRequest;
+import com.jtzn.emergency.duty.pojo.request.dutySchedule.DutyScheduleAdjustRequest;
 import com.jtzn.emergency.duty.pojo.request.dutySchedule.DutyScheduleCellRequest;
 import com.jtzn.emergency.duty.pojo.request.dutySchedule.DutyScheduleGenerateRequest;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyLeaderCandidateVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyMyScheduleVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleLedgerVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleLogVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleMetaVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyShiftContextVO;
@@ -37,6 +41,14 @@ public interface DutyScheduleService {
     DutyScheduleVO generate(DutyScheduleGenerateRequest request);
 
     DutyScheduleVO updateCell(DutyScheduleCellRequest request);
+
+    DutyScheduleVO adjust(Long scheduleId, DutyScheduleAdjustRequest request);
+
+    List<DutyScheduleLogVO> logs(Long scheduleId);
+
+    DutyScheduleLedgerVO ledger(Integer year, String status, Long groupId, Long userId);
+
+    DutyMyScheduleVO my(String month);
 
     void publish(Long scheduleId);
 

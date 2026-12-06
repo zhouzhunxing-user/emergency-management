@@ -4,9 +4,13 @@ import com.jtzn.emergency.common.ApiResult;
 import com.jtzn.emergency.duty.entity.DutyGroup;
 import com.jtzn.emergency.duty.pojo.request.dutySchedule.DutyGroupLeaderRequest;
 import com.jtzn.emergency.duty.pojo.request.dutySchedule.DutyGroupRequest;
+import com.jtzn.emergency.duty.pojo.request.dutySchedule.DutyScheduleAdjustRequest;
 import com.jtzn.emergency.duty.pojo.request.dutySchedule.DutyScheduleCellRequest;
 import com.jtzn.emergency.duty.pojo.request.dutySchedule.DutyScheduleGenerateRequest;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyLeaderCandidateVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyMyScheduleVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleLedgerVO;
+import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleLogVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleMetaVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleVO;
 import com.jtzn.emergency.duty.service.DutyScheduleService;
@@ -105,6 +109,35 @@ public class DutyScheduleController {
     @PreAuthorize("hasAuthority('emg:duty:schedule:edit')")
     public ApiResult<DutyScheduleVO> updateCell(@RequestBody @Valid DutyScheduleCellRequest request) {
         return ApiResult.ok(scheduleService.updateCell(request));
+    }
+
+    @PutMapping("/{id}/adjust")
+    @PreAuthorize("hasAuthority('emg:duty:schedule:edit')")
+    public ApiResult<DutyScheduleVO> adjust(@PathVariable Long id,
+                                             @RequestBody @Valid DutyScheduleAdjustRequest request) {
+        return ApiResult.ok(scheduleService.adjust(id, request));
+    }
+
+    @GetMapping("/{id}/logs")
+    @PreAuthorize("hasAuthority('emg:duty:schedule:list')")
+    public ApiResult<List<DutyScheduleLogVO>> logs(@PathVariable Long id) {
+        return ApiResult.ok(scheduleService.logs(id));
+    }
+
+    @GetMapping("/ledger")
+    @PreAuthorize("hasAuthority('emg:duty:schedule:list')")
+    public ApiResult<DutyScheduleLedgerVO> ledger(
+            @RequestParam(required = false) Integer year,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) Long groupId,
+            @RequestParam(required = false) Long userId) {
+        return ApiResult.ok(scheduleService.ledger(year, status, groupId, userId));
+    }
+
+    @GetMapping("/my")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<DutyMyScheduleVO> my(@RequestParam(required = false) String month) {
+        return ApiResult.ok(scheduleService.my(month));
     }
 
     @PostMapping("/{id}/publish")

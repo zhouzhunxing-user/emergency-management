@@ -8,6 +8,8 @@ import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
 
+import java.time.LocalDateTime;
+
 /**
  * 月度排班。
  */
@@ -29,4 +31,16 @@ public class DutySchedule extends BaseEntity {
 
     /** 状态：DRAFT草稿，PUBLISHED已发布 */
     private String status;
+
+    /** 发布/变更版本号 */
+    private Integer version;
+
+    /** 最近发布人ID */
+    private Long publishBy;
+
+    /** 最近发布时间 */
+    private LocalDateTime publishTime;
+
+    /** 发布后临时调班次数 */
+    private Integer changeCount;
 }
