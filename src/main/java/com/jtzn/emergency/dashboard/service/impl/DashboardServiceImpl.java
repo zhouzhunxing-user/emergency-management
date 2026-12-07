@@ -94,6 +94,11 @@ public class DashboardServiceImpl implements DashboardService {
     private static final int NOTICE_LIMIT = 8;
     private static final DateTimeFormatter ITEM_TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm");
 
+    /** 评估模块任一操作权：具备其中之一即需生成评估待办（不再强依赖 eval:task:view 菜单权） */
+    private static final Set<String> EVAL_OPERATION_PERMISSIONS = Set.of(
+            "eval:replay:edit", "eval:task:score", "eval:task:confirm",
+            "eval:cost:edit", "eval:cost:confirm", "eval:loss:edit", "eval:loss:confirm");
+
     private static final Map<String, String> TYPE_LABELS = Map.ofEntries(
             Map.entry("PHONE", "业务电话"),
             Map.entry("VISITOR", "来访人员"),
@@ -563,7 +568,7 @@ public class DashboardServiceImpl implements DashboardService {
             addTodo(vo, "document-ack", "收发文待签收", "传阅文件等待你确认签收", count,
                     "/duty/records?documents=1&documentScope=ack");
         }
-        if (authorities.contains("eval:task:view")) {
+        if (authorities.stream().anyMatch(EVAL_OPERATION_PERMISSIONS::contains)) {
             rebuildEvalTodos(vo, orgId, authorities);
         }
     }
@@ -610,15 +615,17 @@ public class DashboardServiceImpl implements DashboardService {
         List<EvalTask> score = new java.util.ArrayList<>();
         for (EvalTask task : drafts) {
             if (task.getDeadline() != null && task.getDeadline().isBefore(now)) {
-                overdue.add(task);
+                // 逾期桶只收当前用户有实际操作权办理的草稿，只读用户不应收到提醒
+                if (canOperateTask(task, authorities)) {
+                    overdue.add(task);
+                }
             } else if ("EFFECT".equals(task.getEvalType()) || "LOSS".equals(task.getEvalType())) {
                 if ("NONE".equals(task.getReplayStatus())
                         && authorities.contains("eval:replay:edit") && menuAllowed.test(task)) {
                     replay.add(task);
                 } else if ("LOSS".equals(task.getEvalType())
-                        && (task.getCostStatus() == null || task.getLossStatus() == null
-                        || "PENDING".equals(task.getCostStatus()) || "PENDING".equals(task.getLossStatus()))
-                        && (authorities.contains("eval:cost:confirm") || authorities.contains("eval:loss:confirm"))
+                        && (("PENDING".equals(task.getCostStatus()) && authorities.contains("eval:cost:confirm"))
+                        || ("PENDING".equals(task.getLossStatus()) && authorities.contains("eval:loss:confirm")))
                         && menuAllowed.test(task)) {
                     verify.add(task);
                 } else if (hasReadyConclusion(task)
@@ -635,9 +642,20 @@ public class DashboardServiceImpl implements DashboardService {
             }
         }
 
-        overdue.stream().findFirst().ifPresent(task ->
+        // 逾期跳转降级：有总览菜单走总览筛选页，否则退到首条可办理任务的详情页，二者皆无则不推
+        if (!overdue.isEmpty()) {
+            if (authorities.contains("emg:evaluation:overview:list")) {
                 addTodo(vo, "eval-overdue", "评估任务已逾期", overdue.size() + " 条草稿任务超过截止时间",
-                        overdue.size(), "/evaluation/overview?overdue=1"));
+                        overdue.size(), "/evaluation/overview?overdue=1");
+            } else {
+                List<EvalTask> reachable = overdue.stream().filter(menuAllowed).toList();
+                if (!reachable.isEmpty()) {
+                    addTodo(vo, "eval-overdue", "评估任务已逾期",
+                            reachable.size() + " 条草稿任务超过截止时间", reachable.size(),
+                            link.apply(reachable.get(0)));
+                }
+            }
+        }
         replay.stream().findFirst().ifPresent(task ->
                 addTodo(vo, "eval-replay", "评估待再现", "事件类评估需先完成过程再现", replay.size(), link.apply(task)));
         verify.stream().findFirst().ifPresent(task ->
@@ -667,6 +685,22 @@ public class DashboardServiceImpl implements DashboardService {
                     || authorities.contains("eval:cost:edit") || authorities.contains("eval:loss:edit");
         }
         return authorities.contains("eval:task:score");
+    }
+
+    /**
+     * 当前用户对该任务是否具备任一可办理的操作权（逾期提醒只推给能真正办事的人）。
+     */
+    private boolean canOperateTask(EvalTask task, List<String> authorities) {
+        if (canScoreTask(task, authorities) || authorities.contains("eval:task:confirm")) {
+            return true;
+        }
+        if (!"EFFECT".equals(task.getEvalType()) && !"LOSS".equals(task.getEvalType())) {
+            return false;
+        }
+        // 事件类评估还可由再现编辑、成本/损失核定岗办理
+        return authorities.contains("eval:replay:edit")
+                || authorities.contains("eval:cost:edit") || authorities.contains("eval:cost:confirm")
+                || authorities.contains("eval:loss:edit") || authorities.contains("eval:loss:confirm");
     }
 
     /**

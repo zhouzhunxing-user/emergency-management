@@ -50,6 +50,7 @@ import org.springframework.util.StringUtils;
 import java.io.StringWriter;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.LocalDateTime;
@@ -256,13 +257,21 @@ public class EvalTaskService {
                 .eq(EvalScore::getTaskId, taskId));
         Map<Long, EvalScore> byIndicator = scores.stream()
                 .collect(Collectors.toMap(EvalScore::getIndicatorId, Function.identity(), (a, b) -> a));
+        // 处置效果评估：取事件处置结果，用于「预判或目标 / 实际 / 差异」三列兜底回显
+        EventOutcome outcome = "EFFECT".equals(task.getEvalType()) && task.getEventId() != null
+                ? outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
+                        .eq(EventOutcome::getEventId, task.getEventId()).last("LIMIT 1"))
+                : null;
         List<Map<String, Object>> dimensionsView = new ArrayList<>();
         for (EvalIndicator dimension : dimensions) {
             Map<String, Object> row = node(dimension);
             List<Map<String, Object>> children = new ArrayList<>();
             for (EvalIndicator indicator : safeChildren(dimension)) {
                 Map<String, Object> child = node(indicator);
-                child.put("score", byIndicator.get(indicator.getIndicatorId()));
+                EvalScore score = byIndicator.get(indicator.getIndicatorId());
+                // 存量空白项兜底回显；用户已保存的值不覆盖
+                fillOutcomeComparison(indicator, score, outcome, task);
+                child.put("score", score);
                 children.add(child);
             }
             row.put("children", children);
@@ -279,8 +288,7 @@ public class EvalTaskService {
         result.put("scores", scores);
         // 处置效果评估附处置结果，供预判对比预填展示
         if ("EFFECT".equals(task.getEvalType()) && task.getEventId() != null) {
-            result.put("outcome", outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
-                    .eq(EventOutcome::getEventId, task.getEventId()).last("LIMIT 1")));
+            result.put("outcome", outcome);
         }
         // 只读视图（含下级）与跨机构一律不可编辑
         result.put("editable", "DRAFT".equals(task.getStatus()) && !bizScope.includeChildren()
@@ -571,6 +579,10 @@ public class EvalTaskService {
         Map<String, IndicatorCalculator> byCode = calculatorMap();
         EvalCalculatorContext context = new EvalCalculatorContext(task.getOrgId(), task.getEventId(),
                 task.getPlanId(), task.getPeriod());
+        EventOutcome outcome = "EFFECT".equals(task.getEvalType()) && task.getEventId() != null
+                ? outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
+                        .eq(EventOutcome::getEventId, task.getEventId()).last("LIMIT 1"))
+                : null;
         for (EvalIndicator dimension : dimensions) {
             for (EvalIndicator indicator : safeChildren(dimension)) {
                 EvalScore score = new EvalScore();
@@ -578,6 +590,8 @@ public class EvalTaskService {
                 score.setIndicatorId(indicator.getIndicatorId());
                 score.setManualFlag(0);
                 score.setNotApplicable(0);
+                // 处置效果评估：新任务落库时即按事件处置结果预填三列对比
+                fillOutcomeComparison(indicator, score, outcome, task);
                 if ("FORMULA".equals(indicator.getScoreType()) && indicator.getCalcCode() != null) {
                     IndicatorCalculator calculator = byCode.get(indicator.getCalcCode());
                     if (calculator != null) {
@@ -593,6 +607,104 @@ public class EvalTaskService {
             }
         }
         recalculate(task, dimensions, null);
+    }
+
+    /**
+     * 处置效果评估：按事件处置结果预填「预判或目标 / 实际 / 差异」三列。
+     * 仅填充空白项，绝不覆盖用户已手工保存的内容。
+     *
+     * @param indicator 指标
+     * @param score     评分行（可为空）
+     * @param outcome   事件处置结果（可为空）
+     * @param task      评估任务
+     */
+    private void fillOutcomeComparison(EvalIndicator indicator, EvalScore score, EventOutcome outcome,
+                                       EvalTask task) {
+        if (indicator == null || score == null || outcome == null || task == null
+                || !"EFFECT".equals(task.getEvalType())) {
+            return;
+        }
+        String name = indicator.getIndicatorName() == null ? "" : indicator.getIndicatorName();
+        String calcCode = indicator.getCalcCode() == null ? "" : indicator.getCalcCode();
+        String target = null;
+        String actual = null;
+        String diff = null;
+        if (name.contains("原因")) {
+            target = plainText(outcome.getCauseJudged());
+            actual = plainText(outcome.getCauseInvestigated());
+            diff = compareText(outcome.getCauseJudged(), outcome.getCauseInvestigated());
+        } else if ("ARRIVE_PUNCTUALITY".equals(calcCode) || name.contains("及时性")) {
+            Integer targetMinutes = outcome.getTargetArriveMinutes();
+            Long actualMinutes = arriveMinutes(outcome);
+            target = targetMinutes == null ? null : "到场时限 " + targetMinutes + " 分钟";
+            actual = actualMinutes == null ? null : "实际到场 " + actualMinutes + " 分钟";
+            if (targetMinutes != null && actualMinutes != null) {
+                long delta = targetMinutes - actualMinutes;
+                diff = delta >= 0 ? "提前 " + delta + " 分钟" : "超时 " + Math.abs(delta) + " 分钟";
+            }
+        } else if (name.contains("趋势")) {
+            target = plainText(outcome.getTrendForecast());
+            actual = plainText(outcome.getTrendActual());
+            diff = compareText(outcome.getTrendForecast(), outcome.getTrendActual());
+        } else if (name.contains("监控")) {
+            Integer before = outcome.getMonitoredBefore();
+            String during = monitoredDuringText(outcome.getMonitoredDuring());
+            target = "事前提前预警，事中现场数据支撑";
+            if (before != null || during != null) {
+                actual = "事前预警：" + (Integer.valueOf(1).equals(before) ? "是" : "否")
+                        + "；事中数据支撑：" + (during == null ? "—" : during);
+                diff = Integer.valueOf(1).equals(before) && "完整".equals(during)
+                        ? "符合要求" : "存在差距";
+            }
+        } else if (name.contains("次生灾害")) {
+            target = plainText(outcome.getSecondaryForecast());
+            actual = plainText(outcome.getSecondaryActual());
+            diff = compareText(outcome.getSecondaryForecast(), outcome.getSecondaryActual());
+        }
+        if (target == null && actual == null && diff == null) {
+            return;
+        }
+        if (!StringUtils.hasText(score.getTargetText()) && target != null) {
+            score.setTargetText(target);
+        }
+        if (!StringUtils.hasText(score.getActualText()) && actual != null) {
+            score.setActualText(actual);
+        }
+        if (!StringUtils.hasText(score.getDiffText()) && diff != null) {
+            score.setDiffText(diff);
+        }
+    }
+
+    /** 实际到场分钟数：上报时间 → 到场时间，缺失或异常时返回 null。 */
+    private Long arriveMinutes(EventOutcome outcome) {
+        if (outcome.getReportedAt() == null || outcome.getArrivedAt() == null) {
+            return null;
+        }
+        long minutes = Duration.between(outcome.getReportedAt(), outcome.getArrivedAt()).toMinutes();
+        return minutes < 0 ? 0L : minutes;
+    }
+
+    private String monitoredDuringText(String during) {
+        if (!StringUtils.hasText(during)) {
+            return null;
+        }
+        return switch (during) {
+            case "FULL" -> "完整";
+            case "PART" -> "部分";
+            case "NONE" -> "无";
+            default -> during;
+        };
+    }
+
+    private String plainText(String text) {
+        return StringUtils.hasText(text) ? text.trim() : null;
+    }
+
+    private String compareText(String forecast, String actual) {
+        if (!StringUtils.hasText(forecast) || !StringUtils.hasText(actual)) {
+            return null;
+        }
+        return forecast.trim().equals(actual.trim()) ? "判断一致" : "判断存在差异";
     }
 
     // ------------------------------------------------------------------ 评分

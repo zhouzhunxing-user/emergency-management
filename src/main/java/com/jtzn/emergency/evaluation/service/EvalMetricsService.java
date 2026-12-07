@@ -56,6 +56,10 @@ public class EvalMetricsService {
     /** 业务时区：统一按北京时间判定期间与当日 */
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
+    /** 未配置或级别缺失时使用的默认事件级别 */
+    private static final String DEFAULT_ARRIVE_LEVEL = "Ⅱ级";
+    /** 目标到场分钟最终兜底值 */
+    private static final int DEFAULT_ARRIVE_MINUTES = 30;
     private static final Set<String> ATTEND_STATUSES = Set.of("NORMAL", "LATE", "EARLY", "ABSENT");
 
     private final DutyAttendanceMapper attendanceMapper;
@@ -126,8 +130,10 @@ public class EvalMetricsService {
         DateRange range = range(context.period());
         List<DutyRecord> rows = recordMapper.selectList(new LambdaQueryWrapper<DutyRecord>()
                 .eq(DutyRecord::getOrgId, context.orgId())
-                .between(range != null, DutyRecord::getHappenTime,
-                        range == null ? null : range.start().atStartOfDay(),
+                // 半开区间 [start, end+1)，避免次日 00:00:00 被误计入本期
+                .ge(range != null, DutyRecord::getHappenTime,
+                        range == null ? null : range.start().atStartOfDay())
+                .lt(range != null, DutyRecord::getHappenTime,
                         range == null ? null : range.end().plusDays(1).atStartOfDay()));
         if (rows.isEmpty()) {
             return CalcResult.noData("暂无值班记录");
@@ -311,21 +317,28 @@ public class EvalMetricsService {
                 .lt(range != null, EventOutcome::getReportedAt,
                         range == null ? null : range.end().plusDays(1).atStartOfDay()));
         // 只统计真实已闭环事件的到场记录
+        Map<Long, String> levelByEvent = new java.util.HashMap<>();
         rows = rows.stream().filter(item -> Integer.valueOf(1).equals(item.getConfirmed()))
                 .filter(item -> {
             PlanEvent event = eventMapper.selectById(item.getEventId());
-            return event != null && !Integer.valueOf(1).equals(event.getIsHistory())
-                    && !"CANCELED".equals(event.getStatus());
+            if (event == null || Integer.valueOf(1).equals(event.getIsHistory())
+                    || "CANCELED".equals(event.getStatus())) {
+                return false;
+            }
+            levelByEvent.put(item.getEventId(), event.getLevel());
+            return true;
         }).toList();
         if (rows.isEmpty()) {
             return CalcResult.noData("暂无已确认事件的到场时间记录");
         }
         double avg = rows.stream().mapToLong(item -> minutes(item.getReportedAt(), item.getArrivedAt()))
                 .average().orElse(0);
-        int orgTarget = arriveTargetMinutes(context.orgId());
+        Map<String, Integer> targetMap = arriveTargetMap(context.orgId());
         double avgTarget = rows.stream()
-                .mapToInt(item -> item.getTargetArriveMinutes() == null ? orgTarget : item.getTargetArriveMinutes())
-                .average().orElse(orgTarget);
+                .mapToInt(item -> item.getTargetArriveMinutes() == null
+                        ? resolveArriveTarget(targetMap, levelByEvent.get(item.getEventId()))
+                        : item.getTargetArriveMinutes())
+                .average().orElse(DEFAULT_ARRIVE_MINUTES);
         int target = (int) Math.round(avgTarget);
         BigDecimal score = penalty(avg, target, 5, 10);
         return new CalcResult("平均到场 " + text(avg) + " 分钟，目标 " + target + " 分钟", score, true);
@@ -473,19 +486,19 @@ public class EvalMetricsService {
      */
     public CalcResult complaintSatisfaction(EvalCalculatorContext context) {
         // 期间内本机构已闭环真实事件的处置满意度均值（0-100）
+        List<Long> eventIds = periodEvents(context).stream()
+                .filter(item -> "CLOSED".equals(item.getStatus()))
+                .filter(item -> context.planId() == null || context.planId().equals(item.getLinkedPlanId()))
+                .map(PlanEvent::getEventId)
+                .toList();
+        if (eventIds.isEmpty()) {
+            return CalcResult.noData("暂无事件处置满意度记录，请人工评分");
+        }
         List<EventOutcome> rows = outcomeMapper.selectList(new LambdaQueryWrapper<EventOutcome>()
                 .eq(EventOutcome::getOrgId, context.orgId())
                 .eq(EventOutcome::getConfirmed, 1)
-                .isNotNull(EventOutcome::getSatisfaction));
-        rows = rows.stream()
-                .filter(item -> Integer.valueOf(1).equals(item.getConfirmed()))
-                .filter(item -> {
-            PlanEvent event = eventMapper.selectById(item.getEventId());
-            return event != null && !Integer.valueOf(1).equals(event.getIsHistory())
-                    && !"CANCELED".equals(event.getStatus())
-                    && "CLOSED".equals(event.getStatus())
-                    && (context.planId() == null || context.planId().equals(event.getLinkedPlanId()));
-        }).toList();
+                .isNotNull(EventOutcome::getSatisfaction)
+                .in(EventOutcome::getEventId, eventIds));
         if (rows.isEmpty()) {
             return CalcResult.noData("暂无事件处置满意度记录，请人工评分");
         }
@@ -516,9 +529,18 @@ public class EvalMetricsService {
         }
         long minutes = minutes(outcome.getReportedAt(), outcome.getArrivedAt());
         int target = outcome.getTargetArriveMinutes() == null
-                ? arriveTargetMinutes(context.orgId()) : outcome.getTargetArriveMinutes();
+                ? arriveTargetMinutes(context.orgId(), eventLevel(context.eventId()))
+                : outcome.getTargetArriveMinutes();
         BigDecimal score = penalty(minutes, target, 5, 10);
         return new CalcResult("到场 " + minutes + " 分钟，目标 " + target + " 分钟", score, true);
+    }
+
+    /**
+     * 事件级别，用于按级别取到场时限目标。
+     */
+    private String eventLevel(Long eventId) {
+        PlanEvent event = eventId == null ? null : eventMapper.selectById(eventId);
+        return event == null ? null : event.getLevel();
     }
 
     private List<PlanEvent> periodEvents(EvalCalculatorContext context) {
@@ -535,22 +557,79 @@ public class EvalMetricsService {
     }
 
     /**
-     * 解析本机构目标到场分钟：EvalSetting.arriveTargetMinutes 为文本，解析失败兜底 30。
+     * 解析本机构目标到场分钟：EvalSetting.arriveTargetMinutes 按事件级别配置
+     * （形如 {"Ⅰ级":20,"Ⅱ级":30,"Ⅲ级":45,"Ⅳ级":60}），按级别取值。
      *
-     * @param orgId 机构ID
+     * @param orgId      机构ID
+     * @param eventLevel 事件级别
      * @return 目标分钟
      */
-    private int arriveTargetMinutes(Long orgId) {
+    private int arriveTargetMinutes(Long orgId, String eventLevel) {
+        return resolveArriveTarget(arriveTargetMap(orgId), eventLevel);
+    }
+
+    /**
+     * 读取本机构按级别配置的目标到场分钟；兼容历史纯数字配置。
+     */
+    private Map<String, Integer> arriveTargetMap(Long orgId) {
         EvalSetting setting = settingMapper.selectOne(new LambdaQueryWrapper<EvalSetting>()
                 .eq(EvalSetting::getOrgId, orgId).last("LIMIT 1"));
-        if (setting != null && StringUtils.hasText(setting.getArriveTargetMinutes())) {
-            try {
-                return Integer.parseInt(setting.getArriveTargetMinutes().strip());
-            } catch (NumberFormatException ignored) {
-                // fall through
+        if (setting == null || !StringUtils.hasText(setting.getArriveTargetMinutes())) {
+            return Map.of();
+        }
+        String raw = setting.getArriveTargetMinutes().strip();
+        try {
+            // 兼容历史单值配置：直接当作默认级别目标
+            return Map.of(DEFAULT_ARRIVE_LEVEL, Integer.parseInt(raw));
+        } catch (NumberFormatException ignored) {
+            // 继续按 JSON 解析
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(raw, new TypeReference<Map<String, Object>>() {
+            });
+            Map<String, Integer> targets = new java.util.HashMap<>();
+            parsed.forEach((level, value) -> {
+                Integer minutes = intValue(value);
+                if (StringUtils.hasText(level) && minutes != null) {
+                    targets.put(level.strip(), minutes);
+                }
+            });
+            return targets;
+        } catch (Exception ex) {
+            return Map.of();
+        }
+    }
+
+    /**
+     * 按事件级别取目标分钟：级别缺失或未配置时取「Ⅱ级」，再取各档均值，最终兜底 30。
+     */
+    private int resolveArriveTarget(Map<String, Integer> targets, String eventLevel) {
+        if (targets.isEmpty()) {
+            return DEFAULT_ARRIVE_MINUTES;
+        }
+        if (StringUtils.hasText(eventLevel)) {
+            Integer hit = targets.get(eventLevel.strip());
+            if (hit != null) {
+                return hit;
             }
         }
-        return 30;
+        Integer fallback = targets.get(DEFAULT_ARRIVE_LEVEL);
+        if (fallback != null) {
+            return fallback;
+        }
+        return (int) Math.round(targets.values().stream()
+                .mapToInt(Integer::intValue).average().orElse(DEFAULT_ARRIVE_MINUTES));
+    }
+
+    private Integer intValue(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(String.valueOf(value).strip());
+        } catch (NumberFormatException ex) {
+            return null;
+        }
     }
 
     private List<Map<String, Object>> resources(String json) {

@@ -627,11 +627,13 @@ public class EvalLossService {
         if (!Set.of("PENDING", "ADJUSTED").contains(reward.getStatus())) {
             throw new ServiceException("只有待确认或已调整的建议可以确认");
         }
+        // 先记录真实原状态：ADJUSTED 状态确认时日志不能仍写成 PENDING
+        String from = reward.getStatus();
         reward.setStatus("CONFIRMED");
         reward.setReviewedBy(bizScope.userId());
         reward.setReviewedAt(LocalDateTime.now(BUSINESS_ZONE));
         rewardMapper.updateById(reward);
-        writeLog(reward, "CONFIRM", "PENDING", "CONFIRMED", note);
+        writeLog(reward, "CONFIRM", from, "CONFIRMED", note);
     }
 
     @Transactional(rollbackFor = Exception.class)

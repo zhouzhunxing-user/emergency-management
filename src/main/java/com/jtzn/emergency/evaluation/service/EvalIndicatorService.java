@@ -151,9 +151,12 @@ public class EvalIndicatorService {
         }
         validateTree(tree(systemId));
         // 同机构同类型的版本号递增（首个为 1），并自动停用旧发布版本（公共体系 org_id=0 不动）
+        // 只统计历史已发布/已停用版本并排除当前草稿自身，避免首次发布被自身的初始版本号顶成 V2
         Integer maxVersion = systemMapper.selectList(new LambdaQueryWrapper<EvalIndicatorSystem>()
                         .eq(EvalIndicatorSystem::getOrgId, system.getOrgId())
-                        .eq(EvalIndicatorSystem::getEvalType, system.getEvalType()))
+                        .eq(EvalIndicatorSystem::getEvalType, system.getEvalType())
+                        .ne(EvalIndicatorSystem::getSystemId, systemId)
+                        .in(EvalIndicatorSystem::getStatus, List.of("PUBLISHED", "DISABLED")))
                 .stream()
                 .map(EvalIndicatorSystem::getVersionNo)
                 .filter(Objects::nonNull)
