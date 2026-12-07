@@ -242,10 +242,8 @@ public class ReportService {
         }
         versionMapper.delete(new LambdaQueryWrapper<ReportVersion>()
                 .eq(ReportVersion::getReportId, reportId));
-        // 外部上传报告的原件与普通附件随草稿一并清理，避免留下无主文件
-        if (report.getFileAttachmentId() != null || "UPLOADED".equals(report.getSource())) {
-            attachmentService.deleteByBiz("REPORT", reportId);
-        }
+        // 无条件清理附件：系统生成（GENERATED）草稿同样可能挂补充附件，0 行时内部安全无操作
+        attachmentService.deleteByBiz("REPORT", reportId);
         if ("EVAL_TASK".equals(report.getRelatedType()) && report.getRelatedId() != null) {
             EvalTask task = taskMapper.selectById(report.getRelatedId());
             if (task != null) {
@@ -288,11 +286,19 @@ public class ReportService {
         }
         if (replay.getReportId() != null) {
             Report existing = reportMapper.selectById(replay.getReportId());
-            if (existing != null && "DRAFT".equals(existing.getStatus())) {
-                // 草稿允许按最新再现节点重同步，与 createForTask 行为一致
-                resyncDraft(existing.getReportId());
+            if (existing == null) {
+                // 报告已被删除：清空失效关联后继续重新生成，不能把孤儿 ID 直接返回给前端
+                replayMapper.update(null, new LambdaUpdateWrapper<EvalReplay>()
+                        .eq(EvalReplay::getReplayId, replay.getReplayId())
+                        .set(EvalReplay::getReportId, null));
+                replay.setReportId(null);
+            } else {
+                if ("DRAFT".equals(existing.getStatus())) {
+                    // 草稿允许按最新再现节点重同步，与 createForTask 行为一致
+                    resyncDraft(existing.getReportId());
+                }
+                return existing.getReportId();
             }
-            return replay.getReportId();
         }
         // 生成前锁机构行，防并发双生与报告号撞号
         if (orgMapper.lockDutyConfiguration(task.getOrgId()) == null) {
@@ -633,6 +639,10 @@ public class ReportService {
         }
         return taskMapper.selectOne(new LambdaQueryWrapper<EvalTask>()
                 .eq(EvalTask::getEventId, eventId)
+                // 已取消与历史导入合成任务不能作为事件当前评估任务，否则重同步与标签会取错
+                .ne(EvalTask::getStatus, "CANCELLED")
+                .and(wrapper -> wrapper.isNull(EvalTask::getIsHistory)
+                        .or().eq(EvalTask::getIsHistory, 0))
                 .orderByDesc(EvalTask::getTaskId)
                 .last("LIMIT 1"));
     }

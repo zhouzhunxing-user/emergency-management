@@ -94,7 +94,12 @@ public class SysOrgServiceImpl implements SysOrgService {
             throw new ServiceException("当前机构物化路径缺失，不能移动");
         }
         SysOrg parent = resolveParent(entity.getParentId());
-        if (parent != null) {
+        // 仅「变更上级」时才校验新上级写权：未改 parentId 的普通编辑（改名/联系方式）不得被原上级写权拦截
+        if (parentChanged && !orgDataScope.isPlatformAdmin()) {
+            if (parent == null) {
+                // parentId=0 表示置为顶级机构，只有平台管理员可以执行
+                throw new ServiceException("只有系统管理员可以将机构设为顶级机构");
+            }
             // 改上级即改写机构树归属，必须对新上级机构同样具备写权限，阻断跨机构挂靠
             orgDataScope.assertWritable(parent.getOrgId());
         }
