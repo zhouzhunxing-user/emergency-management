@@ -38,6 +38,7 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
+import java.time.ZoneId;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -52,6 +53,8 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class EvalMetricsService {
 
+    /** 业务时区：统一按北京时间判定期间与当日 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
     private static final Set<String> ATTEND_STATUSES = Set.of("NORMAL", "LATE", "EARLY", "ABSENT");
 
@@ -86,10 +89,31 @@ public class EvalMetricsService {
         if (rows.isEmpty()) {
             return CalcResult.noData("暂无考勤数据");
         }
-        long normal = rows.stream().filter(row -> "NORMAL".equals(row.getAttendanceStatus())).count();
-        BigDecimal rate = percent(normal, rows.size());
-        return new CalcResult("正常出勤 " + normal + "/" + rows.size() + " 人次，到位率 " + text(rate) + "%",
+        // 同一 (日期, 班次, 人员) 存在真实记录时剔除 DEMO 演示数据
+        Map<String, Boolean> hasReal = new java.util.HashMap<>();
+        for (DutyAttendance row : rows) {
+            if (!"DEMO".equals(row.getDataSource())) {
+                hasReal.merge(attendKey(row), Boolean.TRUE, Boolean::logicalOr);
+            }
+        }
+        List<DutyAttendance> effective = rows.stream()
+                .filter(row -> !"DEMO".equals(row.getDataSource()) || !hasReal.getOrDefault(attendKey(row), false))
+                .toList();
+        if (effective.isEmpty()) {
+            return CalcResult.noData("暂无考勤数据");
+        }
+        // 分子：正常出勤（无迟到早退）或补签/申诉已处理（exceptionHandled = 1）
+        long onDuty = effective.stream().filter(row -> "NORMAL".equals(row.getAttendanceStatus())
+                && (row.getLateMinutes() == null || row.getLateMinutes() <= 0)
+                && (row.getEarlyMinutes() == null || row.getEarlyMinutes() <= 0)
+                || Integer.valueOf(1).equals(row.getExceptionHandled())).count();
+        BigDecimal rate = percent(onDuty, effective.size());
+        return new CalcResult("到位 " + onDuty + "/" + effective.size() + " 人次，到位率 " + text(rate) + "%",
                 rate, true);
+    }
+
+    private String attendKey(DutyAttendance row) {
+        return row.getAttendanceDate() + "|" + row.getShiftName() + "|" + row.getUserId();
     }
 
     /**
@@ -102,17 +126,28 @@ public class EvalMetricsService {
         DateRange range = range(context.period());
         List<DutyRecord> rows = recordMapper.selectList(new LambdaQueryWrapper<DutyRecord>()
                 .eq(DutyRecord::getOrgId, context.orgId())
-                .isNotNull(DutyRecord::getCompletedAt)
-                .between(range != null, DutyRecord::getCompletedAt,
+                .between(range != null, DutyRecord::getHappenTime,
                         range == null ? null : range.start().atStartOfDay(),
-                        range == null ? null : range.end().atTime(23, 59, 59)));
+                        range == null ? null : range.end().plusDays(1).atStartOfDay()));
         if (rows.isEmpty()) {
-            return CalcResult.noData("暂无已办结值班记录");
+            return CalcResult.noData("暂无值班记录");
         }
-        long onTime = rows.stream().filter(row -> row.getCorrectionDeadline() == null
-                || !row.getCompletedAt().isAfter(row.getCorrectionDeadline())).count();
-        BigDecimal rate = percent(onTime, rows.size());
-        return new CalcResult("按期办结 " + onTime + "/" + rows.size() + " 条，按期率 " + text(rate) + "%",
+        // 分母 = 已办结 + 未办结但已逾期；分子 = 按期办结
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        List<DutyRecord> denominator = rows.stream()
+                .filter(row -> row.getCompletedAt() != null
+                        || (row.getCorrectionDeadline() != null && row.getCorrectionDeadline().isBefore(now)))
+                .toList();
+        if (denominator.isEmpty()) {
+            return CalcResult.noData("暂无已办结或已逾期的值班记录");
+        }
+        long onTime = denominator.stream()
+                .filter(row -> row.getCompletedAt() != null
+                        && (row.getCorrectionDeadline() == null
+                        || !row.getCompletedAt().isAfter(row.getCorrectionDeadline())))
+                .count();
+        BigDecimal rate = percent(onTime, denominator.size());
+        return new CalcResult("按期办结 " + onTime + "/" + denominator.size() + " 条，按期率 " + text(rate) + "%",
                 rate, true);
     }
 
@@ -131,7 +166,7 @@ public class EvalMetricsService {
         }
         List<StaffCert> certs = certMapper.selectList(new LambdaQueryWrapper<StaffCert>()
                 .eq(StaffCert::getOrgId, context.orgId()));
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         Map<Long, List<StaffCert>> byStaff = certs.stream().collect(Collectors.groupingBy(StaffCert::getStaffId));
         long certified = staff.stream().filter(item -> byStaff.getOrDefault(item.getStaffId(), List.of()).stream()
                 .anyMatch(cert -> cert.getExpireDate() == null || !cert.getExpireDate().isBefore(today))).count();
@@ -156,7 +191,8 @@ public class EvalMetricsService {
         long staff = staffMapper.selectCount(new LambdaQueryWrapper<RescueStaff>()
                 .eq(RescueStaff::getOrgId, context.orgId())
                 .eq(RescueStaff::getAuditStatus, "APPROVED"));
-        BigDecimal rate = BigDecimal.valueOf(staff * 100.0 / standard).min(HUNDRED).setScale(1, RoundingMode.HALF_UP);
+        BigDecimal rate = BigDecimal.valueOf(staff).multiply(HUNDRED)
+                .divide(BigDecimal.valueOf(standard), 1, RoundingMode.HALF_UP).min(HUNDRED);
         return new CalcResult("在职 " + staff + " 人，标准 " + standard + " 人，充足率 " + text(rate) + "%",
                 rate, true);
     }
@@ -176,8 +212,7 @@ public class EvalMetricsService {
         }
         long warn = rows.stream().filter(item -> item.getQuantity() != null && item.getWarnThreshold() != null
                 && item.getQuantity().compareTo(item.getWarnThreshold()) <= 0).count();
-        BigDecimal rate = BigDecimal.valueOf(100).subtract(percent(warn, rows.size()))
-                .setScale(1, RoundingMode.HALF_UP);
+        BigDecimal rate = percent(rows.size() - warn, rows.size());
         return new CalcResult("预警 " + warn + "/" + rows.size() + " 项，储备达标率 " + text(rate) + "%",
                 rate, true);
     }
@@ -190,14 +225,16 @@ public class EvalMetricsService {
      */
     public CalcResult drillCompletionRate(EvalCalculatorContext context) {
         DateRange range = range(context.period());
+        // 只统计演练，不混入培训记录
         List<PlanDrill> rows = drillMapper.selectList(new LambdaQueryWrapper<PlanDrill>()
                 .eq(PlanDrill::getOrgId, context.orgId())
+                .eq(PlanDrill::getDrillType, "DRILL")
                 .between(range != null, PlanDrill::getPlannedDate,
                         range == null ? null : range.start(), range == null ? null : range.end()));
         if (rows.isEmpty()) {
             return CalcResult.noData("暂无演练计划");
         }
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         long done = rows.stream().filter(item -> "DONE".equals(item.getStatus())).count();
         long overdue = rows.stream().filter(item -> "PLANNED".equals(item.getStatus())
                 && item.getPlannedDate() != null && item.getPlannedDate().isBefore(today)).count();
@@ -222,9 +259,16 @@ public class EvalMetricsService {
         if (rows.isEmpty()) {
             return CalcResult.noData("暂无摄像机台账");
         }
-        long online = rows.stream().filter(item -> "ONLINE".equals(item.getConnectionStatus())).count();
-        BigDecimal rate = percent(online, rows.size());
-        return new CalcResult("在线 " + online + "/" + rows.size() + " 台，在线率 " + text(rate) + "%",
+        List<DutyPatrolCamera> detected = rows.stream()
+                .filter(item -> "ONLINE".equals(item.getConnectionStatus())
+                        || "OFFLINE".equals(item.getConnectionStatus()))
+                .toList();
+        if (detected.isEmpty()) {
+            return CalcResult.noData("摄像机尚未接入在线状态监测，请人工评分");
+        }
+        long online = detected.stream().filter(item -> "ONLINE".equals(item.getConnectionStatus())).count();
+        BigDecimal rate = percent(online, detected.size());
+        return new CalcResult("在线 " + online + "/" + detected.size() + " 台，在线率 " + text(rate) + "%",
                 rate, true);
     }
 
@@ -236,13 +280,16 @@ public class EvalMetricsService {
      */
     public CalcResult equipmentIntactRate(EvalCalculatorContext context) {
         List<TransportVehicle> rows = vehicleMapper.selectList(new LambdaQueryWrapper<TransportVehicle>()
-                .eq(TransportVehicle::getOrgId, context.orgId()));
+                .eq(TransportVehicle::getOrgId, context.orgId())
+                .eq(TransportVehicle::getAuditStatus, "APPROVED"));
         if (rows.isEmpty()) {
-            return CalcResult.noData("暂无车辆台账");
+            return CalcResult.noData("暂无已审核车辆台账");
         }
-        long available = rows.stream().filter(item -> "AVAILABLE".equals(item.getVehicleStatus())).count();
-        BigDecimal rate = percent(available, rows.size());
-        return new CalcResult("可用 " + available + "/" + rows.size() + " 台，完好率 " + text(rate) + "%",
+        // 在用出勤车辆属完好；维修/停用属不完好
+        long intact = rows.stream()
+                .filter(item -> Set.of("AVAILABLE", "IN_USE").contains(item.getVehicleStatus())).count();
+        BigDecimal rate = percent(intact, rows.size());
+        return new CalcResult("完好 " + intact + "/" + rows.size() + " 台，完好率 " + text(rate) + "%",
                 rate, true);
     }
 
@@ -256,20 +303,31 @@ public class EvalMetricsService {
         DateRange range = range(context.period());
         List<EventOutcome> rows = outcomeMapper.selectList(new LambdaQueryWrapper<EventOutcome>()
                 .eq(EventOutcome::getOrgId, context.orgId())
+                .eq(EventOutcome::getConfirmed, 1)
                 .isNotNull(EventOutcome::getArrivedAt)
                 .isNotNull(EventOutcome::getReportedAt)
-                .between(range != null, EventOutcome::getReportedAt,
-                        range == null ? null : range.start().atStartOfDay(),
-                        range == null ? null : range.end().atTime(23, 59, 59)));
+                .ge(range != null, EventOutcome::getReportedAt,
+                        range == null ? null : range.start().atStartOfDay())
+                .lt(range != null, EventOutcome::getReportedAt,
+                        range == null ? null : range.end().plusDays(1).atStartOfDay()));
+        // 只统计真实已闭环事件的到场记录
+        rows = rows.stream().filter(item -> Integer.valueOf(1).equals(item.getConfirmed()))
+                .filter(item -> {
+            PlanEvent event = eventMapper.selectById(item.getEventId());
+            return event != null && !Integer.valueOf(1).equals(event.getIsHistory())
+                    && !"CANCELED".equals(event.getStatus());
+        }).toList();
         if (rows.isEmpty()) {
-            return CalcResult.noData("暂无到场时间记录");
+            return CalcResult.noData("暂无已确认事件的到场时间记录");
         }
         double avg = rows.stream().mapToLong(item -> minutes(item.getReportedAt(), item.getArrivedAt()))
                 .average().orElse(0);
-        int target = (int) Math.round(rows.stream()
-                .filter(item -> item.getTargetArriveMinutes() != null)
-                .mapToInt(EventOutcome::getTargetArriveMinutes).average().orElse(30));
-        BigDecimal score = penalty(avg, target, 1, 4);
+        int orgTarget = arriveTargetMinutes(context.orgId());
+        double avgTarget = rows.stream()
+                .mapToInt(item -> item.getTargetArriveMinutes() == null ? orgTarget : item.getTargetArriveMinutes())
+                .average().orElse(orgTarget);
+        int target = (int) Math.round(avgTarget);
+        BigDecimal score = penalty(avg, target, 5, 10);
         return new CalcResult("平均到场 " + text(avg) + " 分钟，目标 " + target + " 分钟", score, true);
     }
 
@@ -282,7 +340,8 @@ public class EvalMetricsService {
     public CalcResult teamCommandTime(EvalCalculatorContext context) {
         List<PlanEvent> events = periodEvents(context);
         List<PlanEvent> rows = events.stream()
-                .filter(item -> item.getPushedAt() != null && item.getClosedAt() != null).toList();
+                .filter(item -> "CLOSED".equals(item.getStatus())
+                        && item.getPushedAt() != null && item.getClosedAt() != null).toList();
         if (rows.isEmpty()) {
             return CalcResult.noData("暂无推送至闭环的完整记录");
         }
@@ -304,9 +363,11 @@ public class EvalMetricsService {
                 .eq(ResourceTransfer::getOrgId, context.orgId())
                 .in(ResourceTransfer::getStatus, List.of("OUTBOUND", "SIGNED", "RETURNED"))
                 .isNotNull(ResourceTransfer::getOutTime)
-                .between(range != null, ResourceTransfer::getCreateTime,
-                        range == null ? null : range.start().atStartOfDay(),
-                        range == null ? null : range.end().atTime(23, 59, 59)));
+                .isNotNull(ResourceTransfer::getCreateTime)
+                .ge(range != null, ResourceTransfer::getCreateTime,
+                        range == null ? null : range.start().atStartOfDay())
+                .lt(range != null, ResourceTransfer::getCreateTime,
+                        range == null ? null : range.end().plusDays(1).atStartOfDay()));
         if (rows.isEmpty()) {
             return CalcResult.noData("暂无调拨记录");
         }
@@ -345,11 +406,23 @@ public class EvalMetricsService {
         if (context.planId() == null) {
             return CalcResult.noData("未关联预案");
         }
+        DateRange range = range(context.period());
         List<PlanDisposal> disposals = disposalMapper.selectList(new LambdaQueryWrapper<PlanDisposal>()
                 .eq(PlanDisposal::getOrgId, context.orgId())
-                .eq(PlanDisposal::getPlanId, context.planId()));
+                .eq(PlanDisposal::getPlanId, context.planId())
+                .in(PlanDisposal::getStatus, List.of("PUSHED", "CLOSED"))
+                .ge(range != null, PlanDisposal::getCreateTime,
+                        range == null ? null : range.start().atStartOfDay())
+                .lt(range != null, PlanDisposal::getCreateTime,
+                        range == null ? null : range.end().plusDays(1).atStartOfDay()));
+        // 关联事件必须为真实闭环事件
+        disposals = disposals.stream().filter(item -> {
+            PlanEvent event = item.getEventId() == null ? null : eventMapper.selectById(item.getEventId());
+            return event != null && !Integer.valueOf(1).equals(event.getIsHistory())
+                    && !"CANCELED".equals(event.getStatus());
+        }).toList();
         if (disposals.isEmpty()) {
-            return CalcResult.noData("该预案暂无处置方案快照");
+            return CalcResult.noData("该预案暂无有效处置方案快照");
         }
         BigDecimal need = BigDecimal.ZERO;
         BigDecimal gap = BigDecimal.ZERO;
@@ -380,7 +453,8 @@ public class EvalMetricsService {
             return CalcResult.noData("未关联预案");
         }
         List<PlanEvent> rows = periodEvents(context).stream()
-                .filter(item -> context.planId().equals(item.getLinkedPlanId())
+                .filter(item -> "CLOSED".equals(item.getStatus())
+                        && context.planId().equals(item.getLinkedPlanId())
                         && item.getPushedAt() != null && item.getClosedAt() != null).toList();
         if (rows.isEmpty()) {
             return CalcResult.noData("暂无使用该预案的处置记录");
@@ -398,7 +472,28 @@ public class EvalMetricsService {
      * @return 取数结果
      */
     public CalcResult complaintSatisfaction(EvalCalculatorContext context) {
-        return CalcResult.noData("投诉回访满意度尚未采集，请人工评分");
+        // 期间内本机构已闭环真实事件的处置满意度均值（0-100）
+        List<EventOutcome> rows = outcomeMapper.selectList(new LambdaQueryWrapper<EventOutcome>()
+                .eq(EventOutcome::getOrgId, context.orgId())
+                .eq(EventOutcome::getConfirmed, 1)
+                .isNotNull(EventOutcome::getSatisfaction));
+        rows = rows.stream()
+                .filter(item -> Integer.valueOf(1).equals(item.getConfirmed()))
+                .filter(item -> {
+            PlanEvent event = eventMapper.selectById(item.getEventId());
+            return event != null && !Integer.valueOf(1).equals(event.getIsHistory())
+                    && !"CANCELED".equals(event.getStatus())
+                    && "CLOSED".equals(event.getStatus())
+                    && (context.planId() == null || context.planId().equals(event.getLinkedPlanId()));
+        }).toList();
+        if (rows.isEmpty()) {
+            return CalcResult.noData("暂无事件处置满意度记录，请人工评分");
+        }
+        BigDecimal avg = BigDecimal.valueOf(rows.stream()
+                .mapToDouble(item -> item.getSatisfaction() == null ? 0
+                        : item.getSatisfaction().doubleValue())
+                .average().orElse(0)).setScale(1, RoundingMode.HALF_UP);
+        return new CalcResult("已回访 " + rows.size() + " 次事件，平均满意度 " + text(avg) + " 分", avg, true);
     }
 
     /**
@@ -413,22 +508,49 @@ public class EvalMetricsService {
         }
         EventOutcome outcome = outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
                 .eq(EventOutcome::getEventId, context.eventId()).last("LIMIT 1"));
-        if (outcome == null || outcome.getArrivedAt() == null || outcome.getReportedAt() == null) {
+        if (outcome == null || !Integer.valueOf(1).equals(outcome.getConfirmed())) {
+            return CalcResult.noData("处置结果尚未确认");
+        }
+        if (outcome.getArrivedAt() == null || outcome.getReportedAt() == null) {
             return CalcResult.noData("处置结果未登记到场时间");
         }
         long minutes = minutes(outcome.getReportedAt(), outcome.getArrivedAt());
-        int target = outcome.getTargetArriveMinutes() == null ? 30 : outcome.getTargetArriveMinutes();
+        int target = outcome.getTargetArriveMinutes() == null
+                ? arriveTargetMinutes(context.orgId()) : outcome.getTargetArriveMinutes();
         BigDecimal score = penalty(minutes, target, 5, 10);
         return new CalcResult("到场 " + minutes + " 分钟，目标 " + target + " 分钟", score, true);
     }
 
     private List<PlanEvent> periodEvents(EvalCalculatorContext context) {
         DateRange range = range(context.period());
+        // 历史导入与作废事件永不污染指标
         return eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
                 .eq(PlanEvent::getOrgId, context.orgId())
-                .between(range != null, PlanEvent::getOccurredAt,
-                        range == null ? null : range.start().atStartOfDay(),
-                        range == null ? null : range.end().atTime(23, 59, 59)));
+                .eq(PlanEvent::getIsHistory, 0)
+                .ne(PlanEvent::getStatus, "CANCELED")
+                .ge(range != null, PlanEvent::getOccurredAt,
+                        range == null ? null : range.start().atStartOfDay())
+                .lt(range != null, PlanEvent::getOccurredAt,
+                        range == null ? null : range.end().plusDays(1).atStartOfDay()));
+    }
+
+    /**
+     * 解析本机构目标到场分钟：EvalSetting.arriveTargetMinutes 为文本，解析失败兜底 30。
+     *
+     * @param orgId 机构ID
+     * @return 目标分钟
+     */
+    private int arriveTargetMinutes(Long orgId) {
+        EvalSetting setting = settingMapper.selectOne(new LambdaQueryWrapper<EvalSetting>()
+                .eq(EvalSetting::getOrgId, orgId).last("LIMIT 1"));
+        if (setting != null && StringUtils.hasText(setting.getArriveTargetMinutes())) {
+            try {
+                return Integer.parseInt(setting.getArriveTargetMinutes().strip());
+            } catch (NumberFormatException ignored) {
+                // fall through
+            }
+        }
+        return 30;
     }
 
     private List<Map<String, Object>> resources(String json) {

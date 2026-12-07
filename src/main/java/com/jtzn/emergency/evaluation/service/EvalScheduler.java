@@ -18,7 +18,7 @@ public class EvalScheduler {
     /**
      * 每天 08:40 执行。
      */
-    @Scheduled(cron = "${emergency.eval.cron:0 40 8 * * ?}")
+    @Scheduled(cron = "${emergency.eval.cron:0 40 8 * * ?}", zone = "Asia/Shanghai")
     public void scan() {
         try {
             int created = taskService.createPeriodicTasks();

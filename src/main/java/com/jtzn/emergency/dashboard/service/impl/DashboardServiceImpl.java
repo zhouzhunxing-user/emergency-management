@@ -166,7 +166,7 @@ public class DashboardServiceImpl implements DashboardService {
                 .and(wrapper -> wrapper.eq(DutyRecord::getOwnerId, userId)
                         .or().eq(DutyRecord::getAssigneeId, userId))));
 
-        LocalDateTime todayStart = LocalDate.now().atStartOfDay();
+        LocalDateTime todayStart = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).atStartOfDay();
         vo.setTodayTotal(dutyRecordMapper.selectCount(visibleWrapper(orgIds, userId, operatorOnly)
                 .ge(DutyRecord::getCreateTime, todayStart).lt(DutyRecord::getCreateTime, todayStart.plusDays(1))));
         List<DutyRecord> recent = dutyRecordMapper.selectList(visibleWrapper(orgIds, userId, operatorOnly)
@@ -564,36 +564,109 @@ public class DashboardServiceImpl implements DashboardService {
                     "/duty/records?documents=1&documentScope=ack");
         }
         if (authorities.contains("eval:task:view")) {
-            long replay = evalTaskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
-                    .eq(EvalTask::getOrgId, orgId)
-                    .eq(EvalTask::getStatus, "DRAFT")
-                    .eq(EvalTask::getReplayStatus, "NONE"));
-            addTodo(vo, "eval-replay", "评估待再现", "事件类评估需先完成过程再现", replay,
-                    "/evaluation/effect");
-            long score = evalTaskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
-                    .eq(EvalTask::getOrgId, orgId)
-                    .eq(EvalTask::getStatus, "DRAFT"));
-            addTodo(vo, "eval-score", "评估待评分", "草稿任务等待评分与保存", score, "/evaluation/system");
-            long confirm = evalTaskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
-                    .eq(EvalTask::getOrgId, orgId)
-                    .eq(EvalTask::getStatus, "DRAFT")
-                    .isNotNull(EvalTask::getConclusion)
-                    .ne(EvalTask::getConclusion, ""));
-            addTodo(vo, "eval-confirm", "评估待确认", "结论已填写，等待确认结果", confirm, "/evaluation/system");
-            long verify = evalTaskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
-                    .eq(EvalTask::getOrgId, orgId)
-                    .eq(EvalTask::getEvalType, "LOSS")
-                    .eq(EvalTask::getStatus, "DRAFT")
-                    .and(wrapper -> wrapper.eq(EvalTask::getCostStatus, "PENDING")
-                            .or().eq(EvalTask::getLossStatus, "PENDING")));
-            addTodo(vo, "eval-verify", "成本或损失待核定", "核定后作为评估和报告的依据", verify, "/evaluation/loss");
-            long overdue = evalTaskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
-                    .eq(EvalTask::getOrgId, orgId)
-                    .in(EvalTask::getStatus, List.of("DRAFT", "CONFIRMED"))
-                    .lt(EvalTask::getDeadline, LocalDateTime.now()));
-            addTodo(vo, "eval-overdue", "评估任务已逾期", "请尽快完成评分与确认", overdue,
-                    "/evaluation/overview?overdue=1");
+            rebuildEvalTodos(vo, orgId, authorities);
         }
+    }
+
+    /**
+     * 评估待办严格互斥：每条草稿只归入唯一阶段桶（逾期 > 再现 > 核定 > 确认 > 评分），
+     * 已确认任务不判逾期；阶段与跳转均按当前用户操作权 + 目标页菜单权过滤。
+     *
+     * @param vo          工作台数据
+     * @param orgId       当前机构
+     * @param authorities 当前权限
+     */
+    private void rebuildEvalTodos(WorkbenchVO vo, Long orgId, List<String> authorities) {
+        List<EvalTask> drafts = evalTaskMapper.selectList(new LambdaQueryWrapper<EvalTask>()
+                .eq(EvalTask::getOrgId, orgId)
+                .eq(EvalTask::getStatus, "DRAFT")
+                .eq(EvalTask::getIsHistory, 0));
+        LocalDateTime now = LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai"));
+
+        // 目标页菜单权限与真实路径（带 ?taskId=）
+        java.util.function.Function<EvalTask, String> menuPerm = task -> switch (task.getEvalType()) {
+            case "SYSTEM" -> "emg:evaluation:system:list";
+            case "CAPABILITY" -> "emg:evaluation:capability:list";
+            case "PLAN" -> "emg:evaluation:plan:list";
+            case "LOSS" -> "emg:evaluation:loss:list";
+            default -> "emg:evaluation:effect:list";
+        };
+        java.util.function.Function<EvalTask, String> page = task -> switch (task.getEvalType()) {
+            case "SYSTEM" -> "/evaluation/system";
+            case "CAPABILITY" -> "/evaluation/capability";
+            case "PLAN" -> "/evaluation/plan";
+            case "LOSS" -> "/evaluation/loss";
+            default -> "/evaluation/effect";
+        };
+        java.util.function.Function<EvalTask, String> link = task ->
+                page.apply(task) + "?taskId=" + task.getTaskId();
+        java.util.function.Predicate<EvalTask> menuAllowed = task ->
+                menuPerm.apply(task) == null || authorities.contains(menuPerm.apply(task));
+
+        List<EvalTask> overdue = new java.util.ArrayList<>();
+        List<EvalTask> replay = new java.util.ArrayList<>();
+        List<EvalTask> verify = new java.util.ArrayList<>();
+        List<EvalTask> confirm = new java.util.ArrayList<>();
+        List<EvalTask> score = new java.util.ArrayList<>();
+        for (EvalTask task : drafts) {
+            if (task.getDeadline() != null && task.getDeadline().isBefore(now)) {
+                overdue.add(task);
+            } else if ("EFFECT".equals(task.getEvalType()) || "LOSS".equals(task.getEvalType())) {
+                if ("NONE".equals(task.getReplayStatus())
+                        && authorities.contains("eval:replay:edit") && menuAllowed.test(task)) {
+                    replay.add(task);
+                } else if ("LOSS".equals(task.getEvalType())
+                        && (task.getCostStatus() == null || task.getLossStatus() == null
+                        || "PENDING".equals(task.getCostStatus()) || "PENDING".equals(task.getLossStatus()))
+                        && (authorities.contains("eval:cost:confirm") || authorities.contains("eval:loss:confirm"))
+                        && menuAllowed.test(task)) {
+                    verify.add(task);
+                } else if (hasReadyConclusion(task)
+                        && authorities.contains("eval:task:confirm") && menuAllowed.test(task)) {
+                    confirm.add(task);
+                } else if (canScoreTask(task, authorities) && menuAllowed.test(task)) {
+                    score.add(task);
+                }
+            } else if (hasReadyConclusion(task)
+                    && authorities.contains("eval:task:confirm") && menuAllowed.test(task)) {
+                confirm.add(task);
+            } else if (canScoreTask(task, authorities) && menuAllowed.test(task)) {
+                score.add(task);
+            }
+        }
+
+        overdue.stream().findFirst().ifPresent(task ->
+                addTodo(vo, "eval-overdue", "评估任务已逾期", overdue.size() + " 条草稿任务超过截止时间",
+                        overdue.size(), "/evaluation/overview?overdue=1"));
+        replay.stream().findFirst().ifPresent(task ->
+                addTodo(vo, "eval-replay", "评估待再现", "事件类评估需先完成过程再现", replay.size(), link.apply(task)));
+        verify.stream().findFirst().ifPresent(task ->
+                addTodo(vo, "eval-verify", "成本或损失待核定", "核定后作为评估和报告的依据",
+                        verify.size(), link.apply(task)));
+        confirm.stream().findFirst().ifPresent(task ->
+                addTodo(vo, "eval-confirm", "评估待确认", "结论已填写，等待确认结果", confirm.size(), link.apply(task)));
+        score.stream().findFirst().ifPresent(task ->
+                addTodo(vo, "eval-score", "评估待评分", "草稿任务等待评分与保存", score.size(), link.apply(task)));
+    }
+
+    /** 评估结论已就绪：非空结论，LOSS 还要求成本与损失均已核定。 */
+    private boolean hasReadyConclusion(EvalTask task) {
+        if (task.getConclusion() == null || task.getConclusion().isBlank()) {
+            return false;
+        }
+        if ("LOSS".equals(task.getEvalType())) {
+            return "CONFIRMED".equals(task.getCostStatus()) && "CONFIRMED".equals(task.getLossStatus());
+        }
+        return true;
+    }
+
+    /** 当前用户是否具备该任务的评分权：LOSS 可用成本/损失编辑权替代。 */
+    private boolean canScoreTask(EvalTask task, List<String> authorities) {
+        if ("LOSS".equals(task.getEvalType())) {
+            return authorities.contains("eval:task:score")
+                    || authorities.contains("eval:cost:edit") || authorities.contains("eval:loss:edit");
+        }
+        return authorities.contains("eval:task:score");
     }
 
     /**

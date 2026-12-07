@@ -9,6 +9,7 @@ import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -31,6 +32,9 @@ public class EvalStrategy extends BaseEntity {
     private String preMetrics;
     /** DRAFT/ACTIVE/DISABLED */
     private String status;
+    /** 启用生效时间（V146 新增列，用于限定差异分析统计口径） */
+    @com.fasterxml.jackson.annotation.JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
+    private LocalDateTime activatedAt;
 
     @TableField(exist = false)
     private List<Map<String, Object>> preMetricList;

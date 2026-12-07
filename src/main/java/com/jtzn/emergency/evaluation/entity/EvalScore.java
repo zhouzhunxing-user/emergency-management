@@ -40,4 +40,7 @@ public class EvalScore extends BaseEntity {
 
     @TableField(exist = false)
     private EvalIndicator indicator;
+    /** 佐证材料数量（detail 返回时计算，不入库） */
+    @TableField(exist = false)
+    private Integer evidenceCount;
 }

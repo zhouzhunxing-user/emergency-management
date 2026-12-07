@@ -28,6 +28,7 @@ public class EvalSettingService {
     private static final String DEFAULT_ARRIVE_TARGET = "{\"Ⅰ级\":20,\"Ⅱ级\":30,\"Ⅲ级\":45,\"Ⅳ级\":60}";
 
     private final EvalSettingMapper settingMapper;
+    private final com.jtzn.emergency.system.mapper.SysOrgMapper orgMapper;
     private final BizScope bizScope;
     private final ObjectMapper objectMapper;
 
@@ -36,20 +37,13 @@ public class EvalSettingService {
      *
      * @return 评估设置
      */
-    @Transactional(rollbackFor = Exception.class)
     public EvalSetting get() {
         Long orgId = bizScope.currentOrgId();
         EvalSetting setting = settingMapper.selectOne(new LambdaQueryWrapper<EvalSetting>()
                 .eq(EvalSetting::getOrgId, orgId)
                 .last("LIMIT 1"));
-        if (setting != null) {
-            return setting;
-        }
-        setting = defaults(orgId);
-        if (!bizScope.includeChildren()) {
-            settingMapper.insert(setting);
-        }
-        return setting;
+        // 无记录时只读返回默认值，避免并发读触发 uk_eval_setting_org 撞唯一键
+        return setting != null ? setting : defaults(orgId);
     }
 
     /**
@@ -83,6 +77,10 @@ public class EvalSettingService {
             throw new ServiceException("预案低分线须在 0-100 之间");
         }
         Long orgId = bizScope.currentOrgId();
+        // 先锁机构行，再二次判定 insert/update，彻底消除首次并发保存撞唯一索引
+        if (orgMapper.lockDutyConfiguration(orgId) == null) {
+            throw new ServiceException("当前机构不存在");
+        }
         EvalSetting entity = settingMapper.selectOne(new LambdaQueryWrapper<EvalSetting>()
                 .eq(EvalSetting::getOrgId, orgId)
                 .last("LIMIT 1"));

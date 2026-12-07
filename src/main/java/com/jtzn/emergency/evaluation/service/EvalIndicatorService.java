@@ -150,10 +150,26 @@ public class EvalIndicatorService {
             throw new ServiceException("只有草稿状态的指标体系可以发布");
         }
         validateTree(tree(systemId));
+        // 同机构同类型的版本号递增（首个为 1），并自动停用旧发布版本（公共体系 org_id=0 不动）
+        Integer maxVersion = systemMapper.selectList(new LambdaQueryWrapper<EvalIndicatorSystem>()
+                        .eq(EvalIndicatorSystem::getOrgId, system.getOrgId())
+                        .eq(EvalIndicatorSystem::getEvalType, system.getEvalType()))
+                .stream()
+                .map(EvalIndicatorSystem::getVersionNo)
+                .filter(Objects::nonNull)
+                .max(Integer::compareTo)
+                .orElse(0);
+        int nextVersion = maxVersion + 1;
+        systemMapper.update(null, new LambdaUpdateWrapper<EvalIndicatorSystem>()
+                .eq(EvalIndicatorSystem::getOrgId, system.getOrgId())
+                .eq(EvalIndicatorSystem::getEvalType, system.getEvalType())
+                .eq(EvalIndicatorSystem::getStatus, "PUBLISHED")
+                .set(EvalIndicatorSystem::getStatus, "DISABLED"));
         int updated = systemMapper.update(null, new LambdaUpdateWrapper<EvalIndicatorSystem>()
                 .eq(EvalIndicatorSystem::getSystemId, systemId)
                 .eq(EvalIndicatorSystem::getStatus, "DRAFT")
-                .set(EvalIndicatorSystem::getStatus, "PUBLISHED"));
+                .set(EvalIndicatorSystem::getStatus, "PUBLISHED")
+                .set(EvalIndicatorSystem::getVersionNo, nextVersion));
         if (updated == 0) {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }

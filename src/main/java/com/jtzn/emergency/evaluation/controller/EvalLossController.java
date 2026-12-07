@@ -146,6 +146,15 @@ public class EvalLossController {
         return ApiResult.ok();
     }
 
+    /** 成本/损失核定操作日志（含保存、核定、撤销与说明）。 */
+    @GetMapping("/{taskId}/logs")
+    @PreAuthorize(EvalPermissions.READ_ALL)
+    public ApiResult<List<com.jtzn.emergency.evaluation.entity.EvalLossLog>> lossLogs(
+            @PathVariable Long taskId,
+            @RequestParam(required = false) String bizType) {
+        return ApiResult.ok(lossService.lossLogs(taskId, bizType));
+    }
+
     @GetMapping("/rewards/{id}/logs")
     @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<List<EvalRewardLog>> rewardLogs(@PathVariable Long id) {

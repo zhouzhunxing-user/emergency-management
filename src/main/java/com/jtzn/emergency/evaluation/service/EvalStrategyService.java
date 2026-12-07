@@ -26,6 +26,7 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -106,8 +107,16 @@ public class EvalStrategyService {
         if ("ACTIVE".equals(strategy.getStatus())) {
             throw new ServiceException("策略已启用");
         }
-        strategy.setStatus("ACTIVE");
-        strategyMapper.updateById(strategy);
+        // CAS 启用：首次启用写入生效时间，供差异分析限定统计起点
+        int updated = strategyMapper.update(null, new LambdaUpdateWrapper<EvalStrategy>()
+                .eq(EvalStrategy::getStrategyId, strategyId)
+                .ne(EvalStrategy::getStatus, "ACTIVE")
+                .set(EvalStrategy::getStatus, "ACTIVE")
+                .set(strategy.getActivatedAt() == null,
+                        EvalStrategy::getActivatedAt, LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai"))));
+        if (updated == 0) {
+            throw new ServiceException("策略已启用");
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -139,12 +148,29 @@ public class EvalStrategyService {
         EvalStrategy strategy = requireReadable(strategyId);
         decorate(strategy);
         List<Map<String, Object>> rows = new ArrayList<>();
-        List<PlanEvent> events = strategy.getLinkedPlanId() == null ? List.of()
-                : eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
-                .in(PlanEvent::getOrgId, bizScope.readableOrgIds())
+        if (strategy.getLinkedPlanId() == null) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("strategy", strategy);
+            result.put("rows", rows);
+            result.put("hasData", false);
+            result.put("message", "策略未关联预案，无法进行差异分析");
+            return result;
+        }
+        if (strategy.getActivatedAt() == null) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("strategy", strategy);
+            result.put("rows", rows);
+            result.put("hasData", false);
+            result.put("message", "策略尚未启用，启用后将统计生效期内的实际处置数据");
+            return result;
+        }
+        List<PlanEvent> events = eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
+                .eq(PlanEvent::getOrgId, strategy.getOrgId())
                 .eq(PlanEvent::getLinkedPlanId, strategy.getLinkedPlanId())
                 .eq(PlanEvent::getStatus, "CLOSED")
-                .eq(PlanEvent::getIsHistory, 0));
+                .eq(PlanEvent::getIsHistory, 0)
+                // 只统计生效启用之后的事件
+                .ge(PlanEvent::getOccurredAt, strategy.getActivatedAt()));
         int sampleTotal = 0;
         for (String[] metric : METRICS) {
             String code = metric[0];
@@ -183,7 +209,9 @@ public class EvalStrategyService {
     // ------------------------------------------------------------------ 内部
     private BigDecimal actualOf(String code, PlanEvent event) {
         EventOutcome outcome = outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
-                .eq(EventOutcome::getEventId, event.getEventId()).last("LIMIT 1"));
+                .eq(EventOutcome::getEventId, event.getEventId())
+                .eq(EventOutcome::getConfirmed, 1)
+                .last("LIMIT 1"));
         if (outcome == null) {
             return null;
         }
@@ -200,7 +228,8 @@ public class EvalStrategyService {
         if (from == null || to == null) {
             return null;
         }
-        return BigDecimal.valueOf(Duration.between(from, to).toMinutes());
+        // 防脏数据负值拉低均值
+        return BigDecimal.valueOf(Math.max(0, Duration.between(from, to).toMinutes()));
     }
 
     private BigDecimal confirmedCost(Long eventId) {

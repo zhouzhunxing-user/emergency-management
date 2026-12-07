@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.evaluation.entity.EvalCostItem;
 import com.jtzn.emergency.evaluation.entity.EvalLossItem;
+import com.jtzn.emergency.evaluation.entity.EvalLossLog;
 import com.jtzn.emergency.evaluation.entity.EvalLossStandard;
 import com.jtzn.emergency.evaluation.entity.EvalReward;
 import com.jtzn.emergency.evaluation.entity.EvalRewardLog;
@@ -13,6 +14,7 @@ import com.jtzn.emergency.evaluation.entity.EvalSetting;
 import com.jtzn.emergency.evaluation.entity.EvalTask;
 import com.jtzn.emergency.evaluation.mapper.EvalCostItemMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalLossItemMapper;
+import com.jtzn.emergency.evaluation.mapper.EvalLossLogMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalLossStandardMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalRewardLogMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalRewardMapper;
@@ -42,6 +44,7 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -58,6 +61,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class EvalLossService {
 
+    /** 业务时区：统一按北京时间记录核定与日志时间 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
+
     private static final Set<String> COST_CATEGORIES = Set.of("MATERIAL", "EQUIPMENT", "LABOR", "VEHICLE", "OTHER");
     private static final Set<String> LOSS_CATEGORIES = Set.of("CASUALTY", "ROAD_PROPERTY", "VEHICLE", "TOLL",
             "ENVIRONMENT", "SOCIAL");
@@ -66,6 +72,7 @@ public class EvalLossService {
     private static final Set<String> TARGET_TYPES = Set.of("UNIT", "PERSON");
 
     private final EvalTaskMapper taskMapper;
+    private final EvalLossLogMapper lossLogMapper;
     private final EvalCostItemMapper costMapper;
     private final EvalLossItemMapper lossMapper;
     private final EvalLossStandardMapper standardMapper;
@@ -143,7 +150,83 @@ public class EvalLossService {
                 LinkedHashMap::new,
                 Collectors.reducing(BigDecimal.ZERO, item -> nvl(item.getAmount()), BigDecimal::add))));
         result.put("editable", editable(task));
+        // 直接损失口径与 EventOutcome.directLoss 一一对应：路产 + 车辆 + 伤亡，不含通行费/环境/社会
+        BigDecimal directLoss = lossItems.stream()
+                .filter(item -> Set.of("ROAD_PROPERTY", "VEHICLE", "CASUALTY").contains(item.getCategory()))
+                .map(EvalLossItem::getAmount).filter(Objects::nonNull)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal tollLoss = lossItems.stream()
+                .filter(item -> "TOLL".equals(item.getCategory()))
+                .map(EvalLossItem::getAmount).filter(Objects::nonNull)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        result.put("directLossAmount", directLoss.setScale(2, RoundingMode.HALF_UP));
+        result.put("tollLossAmount", tollLoss.setScale(2, RoundingMode.HALF_UP));
+        // 与 requireRewardWritable 口径 100% 一致，解决 CONFIRMED 任务前端无法维护奖励的矛盾
+        result.put("rewardEditable", !bizScope.includeChildren()
+                && Objects.equals(bizScope.currentOrgId(), task.getOrgId())
+                && Set.of("DRAFT", "CONFIRMED").contains(task.getStatus()));
         return result;
+    }
+
+    /**
+     * 成本/损失操作日志查询：按机构范围校验后倒序返回。
+     *
+     * @param taskId  任务ID
+     * @param bizType 可选，COST/LOSS
+     * @return 日志列表
+     */
+    public List<EvalLossLog> lossLogs(Long taskId, String bizType) {
+        requireLossTask(taskId);
+        return lossLogMapper.selectList(new LambdaQueryWrapper<EvalLossLog>()
+                .eq(EvalLossLog::getTaskId, taskId)
+                .eq(StringUtils.hasText(bizType), EvalLossLog::getBizType, bizType)
+                .orderByDesc(EvalLossLog::getLogTime)
+                .orderByDesc(EvalLossLog::getLogId));
+    }
+
+    /**
+     * 写入成本/损失操作日志，说明截断至 500 字。
+     *
+     * @param task   任务
+     * @param bizType COST/LOSS
+     * @param action  SAVE/CONFIRM/REVOKE
+     * @param from    原状态
+     * @param to      新状态
+     * @param note    操作说明
+     */
+    private void writeLossLog(EvalTask task, String bizType, String action, String from, String to, String note) {
+        EvalLossLog log = new EvalLossLog();
+        log.setTaskId(task.getTaskId());
+        log.setOrgId(task.getOrgId());
+        log.setBizType(bizType);
+        log.setAction(action);
+        log.setStatusFrom(from);
+        log.setStatusTo(to);
+        log.setNote(trimTo(note, 500));
+        log.setOperatorId(bizScope.userId());
+        SysUser operator = bizScope.userId() == null ? null : userMapper.selectById(bizScope.userId());
+        log.setOperator(operator == null || !StringUtils.hasText(operator.getNickName())
+                ? String.valueOf(bizScope.userId()) : operator.getNickName());
+        log.setLogTime(LocalDateTime.now(BUSINESS_ZONE));
+        lossLogMapper.insert(log);
+    }
+
+    /**
+     * 截断到指定长度，防 varchar 溢出。
+     *
+     * @param text 原文
+     * @param max  最大长度
+     * @return 截断后的文本
+     */
+    private String safeName(String name) {
+        return name == null ? "" : name;
+    }
+
+    private String trimTo(String text, int max) {
+        if (text == null) {
+            return null;
+        }
+        return text.length() <= max ? text : text.substring(0, max);
     }
 
     public List<EvalLossStandard> standards(String category, String keyword) {
@@ -263,10 +346,11 @@ public class EvalLossService {
     @Transactional(rollbackFor = Exception.class)
     public List<EvalCostItem> saveCost(Long taskId, CostRequest request) {
         EvalTask task = requireWritableTask(taskId);
-        boolean confirmed = "CONFIRMED".equals(task.getCostStatus());
-        if (confirmed && !StringUtils.hasText(request.reason())) {
-            throw new ServiceException("成本已核定，修改明细必须填写修改说明");
+        if ("CONFIRMED".equals(task.getCostStatus())) {
+            // 已核定彻底锁定，严禁凭 eval:cost:edit + reason 越权覆盖
+            throw new ServiceException("处置成本已核定，请先由核定人员撤销核定后再修改");
         }
+        String statusFrom = task.getCostStatus();
         Map<Long, EvalCostItem> existing = costItems(taskId).stream()
                 .collect(Collectors.toMap(EvalCostItem::getCostItemId, item -> item, (a, b) -> a, HashMap::new));
         List<CostInput> inputs = request.items() == null ? List.of() : request.items();
@@ -278,6 +362,15 @@ public class EvalLossService {
             }
         }
         for (CostInput input : inputs) {
+            if (input.quantity() != null && input.quantity().signum() < 0
+                    || input.unitPrice() != null && input.unitPrice().signum() < 0) {
+                throw new ServiceException("数量与单价不能小于0");
+            }
+            if (input.quantity() != null && input.quantity().signum() > 0
+                    && input.unitPrice() != null && input.unitPrice().signum() == 0
+                    && !StringUtils.hasText(input.note())) {
+                throw new ServiceException("单价为 0 元的成本明细请在备注中说明原因（如无偿支援/内部调用）");
+            }
             if (!COST_CATEGORIES.contains(input.category())) {
                 throw new ServiceException("成本类别不支持");
             }
@@ -312,8 +405,11 @@ public class EvalLossService {
             }
         }
         long count = costMapper.selectCount(new LambdaQueryWrapper<EvalCostItem>().eq(EvalCostItem::getTaskId, taskId));
-        task.setCostStatus(count == 0 ? "NONE" : "PENDING");
+        String statusTo = count == 0 ? "NONE" : "PENDING";
+        task.setCostStatus(statusTo);
         taskMapper.updateById(task);
+        // 保存留痕：修改说明不再静默丢弃
+        writeLossLog(task, "COST", "SAVE", statusFrom, statusTo, request.reason());
         return costItems(taskId);
     }
 
@@ -327,8 +423,19 @@ public class EvalLossService {
         if (!"PENDING".equals(task.getCostStatus())) {
             throw new ServiceException("当前成本不需要重复核定");
         }
+        // 核定前逐行复检 0 元单价，漏填备注不允许核定
+        for (EvalCostItem item : costMapper.selectList(new LambdaQueryWrapper<EvalCostItem>()
+                .eq(EvalCostItem::getTaskId, taskId))) {
+            if (item.getQuantity() != null && item.getQuantity().signum() > 0
+                    && item.getUnitPrice() != null && item.getUnitPrice().signum() == 0
+                    && !StringUtils.hasText(item.getNote())) {
+                throw new ServiceException("成本明细「" + safeName(item.getItemName())
+                        + "」单价为 0 元且未备注原因，请补充说明后再核定");
+            }
+        }
         task.setCostStatus("CONFIRMED");
         taskMapper.updateById(task);
+        writeLossLog(task, "COST", "CONFIRM", "PENDING", "CONFIRMED", null);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -342,16 +449,18 @@ public class EvalLossService {
         }
         task.setCostStatus("PENDING");
         taskMapper.updateById(task);
+        writeLossLog(task, "COST", "REVOKE", "CONFIRMED", "PENDING", reason);
     }
 
     // ------------------------------------------------------------------ 灾害损失
     @Transactional(rollbackFor = Exception.class)
     public List<EvalLossItem> saveLoss(Long taskId, LossRequest request) {
         EvalTask task = requireWritableTask(taskId);
-        boolean confirmed = "CONFIRMED".equals(task.getLossStatus());
-        if (confirmed && !StringUtils.hasText(request.reason())) {
-            throw new ServiceException("损失已核定，修改明细必须填写修改说明");
+        if ("CONFIRMED".equals(task.getLossStatus())) {
+            // 已核定彻底锁定，严禁凭 eval:loss:edit + reason 越权覆盖
+            throw new ServiceException("灾害损失已核定，请先由核定人员撤销核定后再修改");
         }
+        String statusFrom = task.getLossStatus();
         Map<Long, EvalLossItem> existing = lossItems(taskId).stream()
                 .collect(Collectors.toMap(EvalLossItem::getLossItemId, item -> item, (a, b) -> a, HashMap::new));
         List<LossInput> inputs = request.items() == null ? List.of() : request.items();
@@ -363,6 +472,13 @@ public class EvalLossService {
             }
         }
         for (LossInput input : inputs) {
+            if (input.quantity() != null && input.quantity().signum() < 0
+                    || input.amount() != null && input.amount().signum() < 0) {
+                throw new ServiceException("数量与金额不能小于0");
+            }
+            if (input.standardId() != null && standardMapper.selectById(input.standardId()) == null) {
+                throw new ServiceException("所选参考标准不存在");
+            }
             if (!LOSS_CATEGORIES.contains(input.category())) {
                 throw new ServiceException("损失类别不支持");
             }
@@ -395,8 +511,10 @@ public class EvalLossService {
             }
         }
         long count = lossMapper.selectCount(new LambdaQueryWrapper<EvalLossItem>().eq(EvalLossItem::getTaskId, taskId));
-        task.setLossStatus(count == 0 ? "NONE" : "PENDING");
+        String statusTo = count == 0 ? "NONE" : "PENDING";
+        task.setLossStatus(statusTo);
         taskMapper.updateById(task);
+        writeLossLog(task, "LOSS", "SAVE", statusFrom, statusTo, request.reason());
         return lossItems(taskId);
     }
 
@@ -412,6 +530,7 @@ public class EvalLossService {
         }
         task.setLossStatus("CONFIRMED");
         taskMapper.updateById(task);
+        writeLossLog(task, "LOSS", "CONFIRM", "PENDING", "CONFIRMED", null);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -425,6 +544,7 @@ public class EvalLossService {
         }
         task.setLossStatus("PENDING");
         taskMapper.updateById(task);
+        writeLossLog(task, "LOSS", "REVOKE", "CONFIRMED", "PENDING", reason);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -504,12 +624,12 @@ public class EvalLossService {
     public void confirmReward(Long rewardId, String note) {
         EvalReward reward = requireReward(rewardId);
         requireRewardWritable(reward.getTaskId());
-        if (!"PENDING".equals(reward.getStatus())) {
-            throw new ServiceException("只有待确认的建议可以确认");
+        if (!Set.of("PENDING", "ADJUSTED").contains(reward.getStatus())) {
+            throw new ServiceException("只有待确认或已调整的建议可以确认");
         }
         reward.setStatus("CONFIRMED");
         reward.setReviewedBy(bizScope.userId());
-        reward.setReviewedAt(LocalDateTime.now());
+        reward.setReviewedAt(LocalDateTime.now(BUSINESS_ZONE));
         rewardMapper.updateById(reward);
         writeLog(reward, "CONFIRM", "PENDING", "CONFIRMED", note);
     }
@@ -518,7 +638,7 @@ public class EvalLossService {
     public void adjustReward(Long rewardId, RewardAdjustRequest request) {
         EvalReward reward = requireReward(rewardId);
         requireRewardWritable(reward.getTaskId());
-        if (!Set.of("PENDING", "CONFIRMED").contains(reward.getStatus())) {
+        if (!Set.of("PENDING", "CONFIRMED", "ADJUSTED").contains(reward.getStatus())) {
             throw new ServiceException("当前状态不能调整");
         }
         if (!StringUtils.hasText(request.measure())) {
@@ -532,7 +652,7 @@ public class EvalLossService {
         reward.setBasis(request.basis().strip());
         reward.setStatus("ADJUSTED");
         reward.setReviewedBy(bizScope.userId());
-        reward.setReviewedAt(LocalDateTime.now());
+        reward.setReviewedAt(LocalDateTime.now(BUSINESS_ZONE));
         rewardMapper.updateById(reward);
         writeLog(reward, "ADJUST", from, "ADJUSTED", request.note());
     }
@@ -541,7 +661,7 @@ public class EvalLossService {
     public void revokeReward(Long rewardId, String note) {
         EvalReward reward = requireReward(rewardId);
         requireRewardWritable(reward.getTaskId());
-        if (!Set.of("PENDING", "CONFIRMED").contains(reward.getStatus())) {
+        if (!Set.of("PENDING", "CONFIRMED", "ADJUSTED").contains(reward.getStatus())) {
             throw new ServiceException("当前状态不能撤销");
         }
         if (!StringUtils.hasText(note)) {
@@ -550,7 +670,7 @@ public class EvalLossService {
         String from = reward.getStatus();
         reward.setStatus("REVOKED");
         reward.setReviewedBy(bizScope.userId());
-        reward.setReviewedAt(LocalDateTime.now());
+        reward.setReviewedAt(LocalDateTime.now(BUSINESS_ZONE));
         rewardMapper.updateById(reward);
         writeLog(reward, "REVOKE", from, "REVOKED", note);
     }
@@ -722,7 +842,7 @@ public class EvalLossService {
         log.setNote(trim(note, 500, true));
         log.setOperator(userName());
         log.setOperatorId(bizScope.userId());
-        log.setLogTime(LocalDateTime.now());
+        log.setLogTime(LocalDateTime.now(BUSINESS_ZONE));
         rewardLogMapper.insert(log);
     }
 

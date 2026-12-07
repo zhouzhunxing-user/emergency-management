@@ -367,7 +367,7 @@ public class ReportService {
                 ? request.getChangeNote().strip() : "编辑报告");
         version.setEditorId(bizScope.userId());
         version.setEditorName(userName());
-        version.setEditedAt(LocalDateTime.now());
+        version.setEditedAt(LocalDateTime.now(BUSINESS_ZONE));
         versionMapper.insert(version);
         // 显式 set 保证清空摘要/正文时能真正落库
         reportMapper.update(null, new LambdaUpdateWrapper<Report>()
@@ -499,7 +499,7 @@ public class ReportService {
      */
     public Report printData(Long reportId) {
         Report report = get(reportId);
-        report.setPrintedAt(LocalDateTime.now().format(MINUTE));
+        report.setPrintedAt(LocalDateTime.now(BUSINESS_ZONE).format(MINUTE));
         return report;
     }
 
@@ -625,7 +625,7 @@ public class ReportService {
         version.setChangeNote(note);
         version.setEditorId(bizScope.userId());
         version.setEditorName(userName());
-        version.setEditedAt(LocalDateTime.now());
+        version.setEditedAt(LocalDateTime.now(BUSINESS_ZONE));
         versionMapper.insert(version);
     }
 

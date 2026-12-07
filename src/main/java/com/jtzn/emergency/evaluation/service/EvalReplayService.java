@@ -81,6 +81,8 @@ public class EvalReplayService {
     private final EventOutcomeMapper outcomeMapper;
     private final BizScope bizScope;
     private final ReportService reportService;
+    /** 节点附件级联清理；单向依赖，无循环引用。 */
+    private final com.jtzn.emergency.common.attachment.service.AttachmentService attachmentService;
 
     public record NodeRequest(Long taskId, String stage,
                               @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8") LocalDateTime nodeTime,
@@ -104,7 +106,10 @@ public class EvalReplayService {
         result.put("event", event);
         result.put("replay", replay);
         result.put("nodes", replay == null ? List.of() : nodesOf(replay.getReplayId()));
-        result.put("editable", editable(task));
+        boolean locked = hasLockedTask(task.getEventId());
+        result.put("editable", editable(task) && !locked);
+        // 供前端提示锁定原因
+        result.put("lockedByTask", locked);
         return result;
     }
 
@@ -117,7 +122,35 @@ public class EvalReplayService {
      */
     public List<EvalReplayNode> extract(Long taskId) {
         EvalTask task = requireEditableTask(taskId);
+        assertReplayMutable(task.getEventId());
         return extractNodes(task.getEventId(), task.getOrgId());
+    }
+
+    /**
+     * 统一写前校验：同事件任一任务已确认/出报告/归档即锁定，再现已确认必须先重新打开。
+     *
+     * @param eventId 事件ID
+     */
+    private void assertReplayMutable(Long eventId) {
+        if (hasLockedTask(eventId)) {
+            throw new ServiceException("同事件已有已确认或归档的评估任务，共享过程再现已锁定，请先撤回对应任务");
+        }
+        EvalReplay existing = findByEvent(eventId);
+        if (existing != null && "CONFIRMED".equals(existing.getStatus())) {
+            throw new ServiceException("过程再现已确认，如需重新提取请先点击「重新打开」");
+        }
+    }
+
+    /**
+     * 同事件是否存在已确认/已出报告/已归档的评估任务（共享再现的锁定判定）。
+     *
+     * @param eventId 事件ID
+     * @return 是否锁定
+     */
+    private boolean hasLockedTask(Long eventId) {
+        return taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                .eq(EvalTask::getEventId, eventId)
+                .in(EvalTask::getStatus, List.of("CONFIRMED", "REPORTED", "ARCHIVED"))) > 0;
     }
 
     /**
@@ -129,6 +162,7 @@ public class EvalReplayService {
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> confirmExtract(Long taskId) {
         EvalTask task = requireEditableTask(taskId);
+        assertReplayMutable(task.getEventId());
         List<EvalReplayNode> extracted = extractNodes(task.getEventId(), task.getOrgId());
         EvalReplay replay = findByEvent(task.getEventId());
         if (replay == null) {
@@ -139,6 +173,13 @@ public class EvalReplayService {
             replay.setStatus("EXTRACTED");
             replayMapper.insert(replay);
         } else {
+            // 重提前先级联清理旧自动节点已挂接的附件，再删节点
+            List<EvalReplayNode> oldAuto = nodeMapper.selectList(new LambdaQueryWrapper<EvalReplayNode>()
+                    .eq(EvalReplayNode::getReplayId, replay.getReplayId())
+                    .eq(EvalReplayNode::getSourceType, "AUTO"));
+            for (EvalReplayNode old : oldAuto) {
+                attachmentService.deleteByBiz("EVAL_REPLAY", old.getNodeId());
+            }
             nodeMapper.delete(new LambdaQueryWrapper<EvalReplayNode>()
                     .eq(EvalReplayNode::getReplayId, replay.getReplayId())
                     .eq(EvalReplayNode::getSourceType, "AUTO"));
@@ -172,7 +213,13 @@ public class EvalReplayService {
             throw new ServiceException("请指定评估任务");
         }
         EvalTask task = requireEditableTask(request.taskId());
+        if (hasLockedTask(task.getEventId())) {
+            throw new ServiceException("同事件已有已确认或归档的评估任务，共享过程再现已锁定，请先撤回对应任务");
+        }
         EvalReplay replay = findByEvent(task.getEventId());
+        if (replay != null && "CONFIRMED".equals(replay.getStatus())) {
+            throw new ServiceException("过程再现已确认，请先重新打开后再新增节点");
+        }
         if (replay == null) {
             replay = new EvalReplay();
             replay.setEventId(task.getEventId());
@@ -231,6 +278,8 @@ public class EvalReplayService {
         if (!"MANUAL".equals(node.getSourceType())) {
             throw new ServiceException("自动提取的节点不能删除，可重新提取覆盖");
         }
+        // 删除节点前级联清理其已挂接的附件，避免附件表与磁盘留孤儿
+        attachmentService.deleteByBiz("EVAL_REPLAY", nodeId);
         nodeMapper.deleteById(nodeId);
         resort(replay.getReplayId());
     }
@@ -273,6 +322,9 @@ public class EvalReplayService {
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> reopen(Long taskId) {
         EvalTask task = requireEditableTask(taskId);
+        if (hasLockedTask(task.getEventId())) {
+            throw new ServiceException("同事件已有已确认或归档的评估任务，无法重新打开共享过程再现，请先撤回对应任务");
+        }
         EvalReplay replay = requireReplay(task.getEventId());
         if (!"CONFIRMED".equals(replay.getStatus())) {
             throw new ServiceException("当前再现尚未完成，无需重新打开");
@@ -366,9 +418,13 @@ public class EvalReplayService {
                         .eq(PlanReview::getEventId, eventId)
                         .orderByAsc(PlanReview::getReviewDate)).stream()
                 .filter(review -> review.getReviewDate() != null)
-                .forEach(review -> add(nodes, "DISPOSE", review.getReviewDate().atStartOfDay(),
-                        "专家评价" + (StringUtils.hasText(review.getExpertName()) ? "：" + review.getExpertName() : ""),
-                        review.getOpinion(), review.getExpertName(), 0, null));
+                .forEach(review -> {
+                    // reviewDate 是纯日期，直接 atStartOfDay 会以 00:00 抢到事件上报之前并篡改全程耗时
+                    LocalDateTime reviewTime = reviewTimeOf(review.getReviewDate(), event);
+                    add(nodes, "DISPOSE", reviewTime,
+                            "专家评价" + (StringUtils.hasText(review.getExpertName()) ? "：" + review.getExpertName() : ""),
+                            review.getOpinion(), review.getExpertName(), 0, null);
+                });
 
         EventOutcome outcome = outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
                 .eq(EventOutcome::getEventId, eventId).last("LIMIT 1"));
@@ -390,6 +446,29 @@ public class EvalReplayService {
             previous = node.getNodeTime();
         }
         return nodes;
+    }
+
+    /**
+     * 专家评价节点时间：同事件结束日取结束时刻 +1 分钟（评价必然发生在收尾之后）；
+     * 早于上报日取当日 23:59（防御脏数据）；其余同日无结束时间取 23:59，非同日取 18:00。
+     *
+     * @param reviewDate 评价日期
+     * @param event      事件
+     * @return 排序用时间
+     */
+    private LocalDateTime reviewTimeOf(java.time.LocalDate reviewDate, PlanEvent event) {
+        LocalDateTime closedAt = event.getClosedAt();
+        if (closedAt != null && reviewDate.equals(closedAt.toLocalDate())) {
+            return closedAt.plusMinutes(1);
+        }
+        LocalDateTime reportedAt = event.getReportedAt() == null ? event.getOccurredAt() : event.getReportedAt();
+        if (reportedAt != null && reviewDate.isBefore(reportedAt.toLocalDate())) {
+            return reviewDate.atTime(23, 59, 0);
+        }
+        if (closedAt == null && reportedAt != null && reviewDate.equals(reportedAt.toLocalDate())) {
+            return reviewDate.atTime(23, 59, 0);
+        }
+        return reviewDate.atTime(18, 0, 0);
     }
 
     private void add(List<EvalReplayNode> nodes, String stage, LocalDateTime time, String title, String detail,
@@ -492,9 +571,10 @@ public class EvalReplayService {
     private void syncTaskStatus(Long eventId, String replayStatus) {
         EvalTask patch = new EvalTask();
         patch.setReplayStatus(replayStatus);
+        // 只同步草稿任务，绝不篡改已确认/已出报告/已归档任务的 replayStatus
         taskMapper.update(patch, new LambdaQueryWrapper<EvalTask>()
                 .eq(EvalTask::getEventId, eventId)
-                .ne(EvalTask::getStatus, "CANCELLED"));
+                .eq(EvalTask::getStatus, "DRAFT"));
     }
 
     private boolean editable(EvalTask task) {
@@ -537,11 +617,17 @@ public class EvalReplayService {
         if (!Objects.equals(bizScope.currentOrgId(), replay.getOrgId())) {
             throw new ServiceException("只能维护本机构的过程再现");
         }
+        if (hasLockedTask(replay.getEventId())) {
+            throw new ServiceException("同事件已有已确认或归档的评估任务，共享过程再现已锁定，请先撤回对应任务");
+        }
         List<EvalTask> tasks = taskMapper.selectList(new LambdaQueryWrapper<EvalTask>()
                 .eq(EvalTask::getEventId, replay.getEventId())
                 .ne(EvalTask::getStatus, "CANCELLED"));
         if (tasks.stream().noneMatch(task -> "DRAFT".equals(task.getStatus()))) {
             throw new ServiceException("评估任务已确认，不能修改过程再现");
+        }
+        if ("CONFIRMED".equals(replay.getStatus())) {
+            throw new ServiceException("过程再现已确认，请先重新打开后再编辑");
         }
     }
 

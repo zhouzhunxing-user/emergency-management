@@ -41,6 +41,7 @@ import com.jtzn.emergency.visualization.service.ReportService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -88,6 +89,8 @@ public class EvalTaskService {
     private final EvalTaskMapper taskMapper;
     private final org.springframework.transaction.PlatformTransactionManager transactionManager;
     private final EvalScoreMapper scoreMapper;
+    /** 佐证材料计数与必填校验回查统一附件表。 */
+    private final com.jtzn.emergency.common.attachment.mapper.AttachmentMapper attachmentMapper;
     private final EvalIndicatorMapper indicatorMapper;
     private final EvalIndicatorSystemMapper systemMapper;
     private final EvalSettingMapper settingMapper;
@@ -139,7 +142,7 @@ public class EvalTaskService {
                 .orderByDesc(EvalTask::getCreateTime);
         if (Boolean.TRUE.equals(request.overdue())) {
             wrapper.lt(EvalTask::getDeadline, LocalDateTime.now(BUSINESS_ZONE))
-                    .in(EvalTask::getStatus, List.of("DRAFT", "CONFIRMED"));
+                    .eq(EvalTask::getStatus, "DRAFT");
         }
         IPage<EvalTask> page = taskMapper.selectPage(
                 PageUtils.createPage(PageUtils.normalizePageNum(request.page()),
@@ -265,14 +268,43 @@ public class EvalTaskService {
             row.put("children", children);
             dimensionsView.add(row);
         }
+        // 佐证材料计数：供前端按钮展示「佐证材料（n）」
+        Map<Long, Long> evidenceCounts = evidenceCounts(scores);
+        for (EvalScore score : scores) {
+            score.setEvidenceCount(evidenceCounts.getOrDefault(score.getScoreId(), 0L).intValue());
+        }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("task", task);
         result.put("dimensions", dimensionsView);
         result.put("scores", scores);
+        // 处置效果评估附处置结果，供预判对比预填展示
+        if ("EFFECT".equals(task.getEvalType()) && task.getEventId() != null) {
+            result.put("outcome", outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
+                    .eq(EventOutcome::getEventId, task.getEventId()).last("LIMIT 1")));
+        }
         // 只读视图（含下级）与跨机构一律不可编辑
         result.put("editable", "DRAFT".equals(task.getStatus()) && !bizScope.includeChildren()
                 && Objects.equals(bizScope.currentOrgId(), task.getOrgId()));
         return result;
+    }
+
+    /**
+     * 批量统计评分的佐证材料数量。
+     *
+     * @param scores 评分列表
+     * @return scoreId -> 附件数
+     */
+    private Map<Long, Long> evidenceCounts(List<EvalScore> scores) {
+        List<Long> scoreIds = scores.stream().map(EvalScore::getScoreId).filter(Objects::nonNull).toList();
+        if (scoreIds.isEmpty()) {
+            return Map.of();
+        }
+        List<com.jtzn.emergency.common.attachment.entity.Attachment> rows =
+                attachmentMapper.selectList(new LambdaQueryWrapper<com.jtzn.emergency.common.attachment.entity.Attachment>()
+                        .eq(com.jtzn.emergency.common.attachment.entity.Attachment::getBizType, "EVAL_EVIDENCE")
+                        .in(com.jtzn.emergency.common.attachment.entity.Attachment::getBizId, scoreIds));
+        return rows.stream().collect(Collectors.groupingBy(
+                com.jtzn.emergency.common.attachment.entity.Attachment::getBizId, Collectors.counting()));
     }
 
     public Map<String, Object> previous(Long taskId) {
@@ -467,7 +499,7 @@ public class EvalTaskService {
      */
     private void runIndependent(String type, Long eventId, Runnable action) {
         TransactionTemplate template = new TransactionTemplate(transactionManager);
-        template.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         try {
             template.executeWithoutResult(status -> action.run());
         } catch (RuntimeException ex) {
@@ -597,7 +629,8 @@ public class EvalTaskService {
                                 result.hasData() ? scoreEngine.normalizeScore(result.score()) : null));
             }
         }
-        recalculate(task, dimensions, byIndicator);
+        // 直接改库未同步内存对象，必须传 null 重读最新分，否则总分用旧值
+        recalculate(task, dimensions, null);
         return detail(taskId);
     }
 
@@ -744,6 +777,49 @@ public class EvalTaskService {
         if (dimensions.isEmpty() && scores.isEmpty() && !"LOSS".equals(task.getEvalType())) {
             throw new ServiceException("评估任务还没有评分");
         }
+        // 拦截「全部不适用」：至少保留一项有效计分指标，否则总分与等级无意义
+        if (!"LOSS".equals(task.getEvalType()) && !dimensions.isEmpty()) {
+            long scored = dimensions.stream()
+                    .filter(dimension -> dimension.getWeight() == null
+                            || dimension.getWeight().signum() > 0)
+                    .flatMap(dimension -> safeChildren(dimension).stream())
+                    .filter(indicator -> indicator.getWeight() != null && indicator.getWeight().signum() > 0)
+                    .filter(indicator -> {
+                        EvalScore score = scores.stream()
+                                .filter(item -> indicator.getIndicatorId().equals(item.getIndicatorId()))
+                                .findFirst().orElse(null);
+                        return score != null && !Integer.valueOf(1).equals(score.getNotApplicable())
+                                && score.getScore() != null;
+                    })
+                    .count();
+            if (scored == 0) {
+                throw new ServiceException("至少需要保留一项有效计分指标，不能全部标记为不适用");
+            }
+        }
+        // 拦截缺必填佐证：evidenceRequired = 1 且未标记不适用时必须已有附件
+        for (EvalIndicator dimension : dimensions) {
+            for (EvalIndicator indicator : safeChildren(dimension)) {
+                if (!Integer.valueOf(1).equals(indicator.getEvidenceRequired())) {
+                    continue;
+                }
+                EvalScore score = scores.stream()
+                        .filter(item -> indicator.getIndicatorId().equals(item.getIndicatorId()))
+                        .findFirst().orElse(null);
+                if (score == null || Integer.valueOf(1).equals(score.getNotApplicable())) {
+                    continue;
+                }
+                Long count = attachmentMapper.selectCount(
+                        new LambdaQueryWrapper<com.jtzn.emergency.common.attachment.entity.Attachment>()
+                                .eq(com.jtzn.emergency.common.attachment.entity.Attachment::getBizType,
+                                        "EVAL_EVIDENCE")
+                                .eq(com.jtzn.emergency.common.attachment.entity.Attachment::getBizId,
+                                        score.getScoreId()));
+                if (count == 0) {
+                    throw new ServiceException("指标「" + indicator.getIndicatorName()
+                            + "」要求上传佐证材料，请上传后再确认");
+                }
+            }
+        }
         if (!StringUtils.hasText(task.getConclusion())) {
             throw new ServiceException("请填写评估结论后再确认");
         }
@@ -880,7 +956,6 @@ public class EvalTaskService {
      *
      * @return 新建任务数
      */
-    @Transactional(rollbackFor = Exception.class)
     public int createPeriodicTasks() {
         int count = 0;
         List<SysOrg> orgs = orgMapper.selectList(new LambdaQueryWrapper<SysOrg>().eq(SysOrg::getStatus, 1));
@@ -897,15 +972,45 @@ public class EvalTaskService {
                 if (exists > 0) {
                     continue;
                 }
-                EvalTask task = newTask(type, org.getOrgId(), "ORG", org.getOrgId(), org.getOrgName(),
-                        period, null, null, null, setting);
-                task.setPrevTaskId(findPrevTaskId(task));
-                taskMapper.insert(task);
-                initializeScores(task);
-                count++;
+                // 每个 (机构, 类型) 独立事务：单机构缺指标体系不连坐其他机构
+                boolean created = runPeriodicTask(type, org, period, setting);
+                if (created) {
+                    count++;
+                }
             }
         }
         return count;
+    }
+
+    /**
+     * 在独立事务中创建单个周期任务，失败只记日志。
+     *
+     * @param type    评估类型
+     * @param org     机构
+     * @param period  期间
+     * @param setting 评估配置
+     * @return 是否创建成功
+     */
+    private boolean runPeriodicTask(String type, SysOrg org, String period, EvalSetting setting) {
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        try {
+            Boolean created = template.execute(status -> {
+                LocalDateTime deadline = LocalDateTime.now(BUSINESS_ZONE)
+                        .plusDays(setting.getEvalDeadlineDays() == null ? 30 : setting.getEvalDeadlineDays());
+                EvalTask task = newTask(type, org.getOrgId(), "ORG", org.getOrgId(), org.getOrgName(),
+                        period, null, null, deadline, setting);
+                task.setPrevTaskId(findPrevTaskId(task));
+                taskMapper.insert(task);
+                initializeScores(task);
+                notifyCreated(task);
+                return Boolean.TRUE;
+            });
+            return Boolean.TRUE.equals(created);
+        } catch (RuntimeException ex) {
+            log.error("周期评估任务创建失败：type={}，orgId={}", type, org.getOrgId(), ex);
+            return false;
+        }
     }
 
     /**
@@ -921,24 +1026,37 @@ public class EvalTaskService {
                 .isNotNull(EvalTask::getDeadline));
         int count = 0;
         for (EvalTask task : tasks) {
-            long days = java.time.Duration.between(now, task.getDeadline()).toDays();
-            String scene;
-            String dateKey;
-            if (days >= 0 && days <= 7) {
-                scene = "EVAL_TASK_DUE";
-                dateKey = "DUE:" + task.getTaskNo();
-            } else if (days < 0 && (Math.abs(days) == 1 || Math.abs(days) % 7 == 0)) {
-                scene = "EVAL_TASK_OVERDUE";
-                dateKey = "OVERDUE:" + task.getTaskNo() + ":" + Math.abs(days);
-            } else {
+            if (Integer.valueOf(1).equals(task.getIsHistory())) {
                 continue;
+            }
+            String scene;
+            String dedupKey;
+            if (task.getDeadline().isBefore(now)) {
+                // 逾期天数按日历日计算，逾期首日即为 1 天，杜绝 0 天误判
+                long overdueDays = Math.max(1, java.time.temporal.ChronoUnit.DAYS.between(
+                        task.getDeadline().toLocalDate(), now.toLocalDate()));
+                if (!(overdueDays == 1 || overdueDays % 7 == 0)) {
+                    continue;
+                }
+                scene = "EVAL_TASK_OVERDUE";
+                dedupKey = "EVAL_TASK_OVERDUE:" + task.getTaskNo() + ":" + overdueDays;
+            } else {
+                long remainDays = java.time.temporal.ChronoUnit.DAYS.between(
+                        now.toLocalDate(), task.getDeadline().toLocalDate());
+                if (remainDays > 7) {
+                    continue;
+                }
+                scene = "EVAL_TASK_DUE";
+                dedupKey = "EVAL_TASK_DUE:" + task.getTaskNo();
             }
             Map<String, String> vars = new LinkedHashMap<>();
             SysOrg org = orgMapper.selectById(task.getOrgId());
             vars.put("orgName", org == null ? "" : org.getOrgName());
             vars.put("taskTitle", task.getTitle());
             vars.put("deadline", task.getDeadline().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
-            push(task.getOrgId(), scene, task, taskPath(task), scene + ":" + dateKey, vars, "eval:task:score");
+            // 跳真实子页并定位任务
+            push(task.getOrgId(), scene, task, taskPath(task) + "?taskId=" + task.getTaskId(),
+                    dedupKey, vars, "eval:task:score");
             count++;
         }
         return count;
@@ -1193,8 +1311,9 @@ public class EvalTaskService {
     }
 
     private boolean isOverdue(EvalTask task) {
+        // 与工作台、定时扫描口径一致：只有草稿任务才判逾期
         return task.getDeadline() != null && task.getDeadline().isBefore(LocalDateTime.now(BUSINESS_ZONE))
-                && Set.of("DRAFT", "CONFIRMED").contains(task.getStatus());
+                && "DRAFT".equals(task.getStatus());
     }
 
     private Map<String, Object> node(EvalIndicator indicator) {
@@ -1265,7 +1384,10 @@ public class EvalTaskService {
                     .bizPath(path)
                     .title(title)
                     .content(templateService.content(task.getOrgId(), "EVAL_PLAN_LOW_SCORE", vars))
-                    .dedupKey("EVAL_PLAN_LOW_SCORE:" + task.getTaskNo() + ":" + userId)
+                    // 撤回重评后 confirmedAt 变化即可再次提醒
+                    .dedupKey("EVAL_PLAN_LOW_SCORE:" + task.getTaskNo() + ":" + userId + ":"
+                            + (task.getConfirmedAt() == null ? ""
+                            : task.getConfirmedAt().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))))
                     .receiverIds(List.of(userId))
                     .build());
         }
