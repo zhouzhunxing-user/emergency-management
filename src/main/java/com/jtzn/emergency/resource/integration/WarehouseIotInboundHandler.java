@@ -53,7 +53,7 @@ public class WarehouseIotInboundHandler implements InboundHandler<WarehouseIotRe
         for (WarehouseIotRecord record : records) {
             index++;
             try {
-                materialService.applyIotStock(context.orgId(), record);
+                materialService.applyIotStock(context.orgId(), record, context.source());
                 result.markSuccess();
             } catch (Exception ex) {
                 result.markFail("第 " + index + " 条：" + ex.getMessage());

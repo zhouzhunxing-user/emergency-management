@@ -1,5 +1,6 @@
 package com.jtzn.emergency.system.service;
 
+import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.mapper.SysUserRoleMapper;
 import lombok.RequiredArgsConstructor;
@@ -79,13 +80,16 @@ public class OrgDataScope {
     }
 
     /**
-     * 校验机构可写：非平台管理员只能维护当前机构。
+     * 校验机构可写：非平台管理员只能维护当前机构，且含下级汇总视图一律只读。
      *
      * @param orgId 机构ID
      */
     public void assertWritable(Long orgId) {
         if (isPlatformAdmin()) {
             return;
+        }
+        if (includeChildren()) {
+            throw new ServiceException("含下级汇总视图为只读，请切换到本级后再操作");
         }
         if (orgId == null || !currentOrgId().equals(orgId)) {
             throw new AccessDeniedException("只能维护当前机构的数据");

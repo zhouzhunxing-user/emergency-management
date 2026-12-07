@@ -33,6 +33,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,6 +47,8 @@ import java.util.List;
 public class IntegrationImportService {
 
     private static final int MAX_ROWS = 500;
+    /** 业务时区：北京时间 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final int MAX_FILE_SIZE = 512 * 1024;
     private static final int MAX_EXCEL_SIZE = 2 * 1024 * 1024;
     private static final DateTimeFormatter BATCH_TIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
@@ -87,7 +90,7 @@ public class IntegrationImportService {
             throw new ServiceException("能力「" + capability.getCapabilityName() + "」暂不支持手工导入");
         }
         bizScope.assertLocalWrite();
-        String batchNo = "IMP-" + capability.name() + "-" + LocalDateTime.now().format(BATCH_TIME);
+        String batchNo = "IMP-" + capability.name() + "-" + LocalDateTime.now(BUSINESS_ZONE).format(BATCH_TIME);
         return switch (capability) {
             case ATTENDANCE -> importAttendance(file, batchNo);
             case WAREHOUSE_IOT -> importWarehouse(file, batchNo);
@@ -109,7 +112,7 @@ public class IntegrationImportService {
         }
         if (capability == ExternalCapability.EVENT_PUSH) {
             byte[] content = ExcelWriter.write("历史事件导入模板", HistoricalEventImportService.TEMPLATE_HEADERS,
-                    List.of());
+                    List.of(HistoricalEventImportService.TEMPLATE_SAMPLE_ROW));
             return new TemplateFile(content, "EVENT_PUSH-template.xlsx",
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         }
@@ -135,10 +138,8 @@ public class IntegrationImportService {
         } catch (IOException ex) {
             throw new ServiceException("无法读取文件，请使用下载的 Excel 模板");
         }
-        for (String column : HistoricalEventImportService.TEMPLATE_HEADERS) {
-            if (!header.contains(column)) {
-                throw new ServiceException("导入表头不正确，请先下载模板");
-            }
+        if (!HistoricalEventImportService.acceptsHeader(header)) {
+            throw new ServiceException("导入表头不正确，请先下载最新模板（金额列已注明万元/元）");
         }
         List<HistoricalEventImportService.ExcelRow> rows;
         try (var input = file.getInputStream()) {
@@ -158,7 +159,8 @@ public class IntegrationImportService {
         String status = failures.isEmpty() ? "SUCCESS" : success == 0 ? "FAILED" : "PARTIAL";
         String message = failures.isEmpty() ? "全部成功" : "成功 " + success + " 条，失败 " + failures.size() + " 条";
         syncLogService.record(ExternalCapability.EVENT_PUSH, batchNo, rows.size(), success, failures.size(),
-                status, failures.isEmpty() ? null : message, null);
+                status, failures.isEmpty() ? null : failureSummary(failures), null,
+                bizScope.currentOrgId(), IntegrationSyncLogService.SOURCE_IMPORT);
         log.info("历史事件导入：batchNo={}，total={}，success={}", batchNo, rows.size(), success);
         IntegrationPushResultVO result = new IntegrationPushResultVO();
         result.setBatchNo(batchNo);
@@ -199,7 +201,8 @@ public class IntegrationImportService {
         AttendancePushResultVO vo = attendanceService.ingest(request, "IMPORT", bizScope.currentOrgId());
         String status = vo.getFailed() == 0 ? "SUCCESS" : vo.getSuccess() == 0 ? "FAILED" : "PARTIAL";
         syncLogService.record(ExternalCapability.ATTENDANCE, batchNo, vo.getTotal(), vo.getSuccess(), vo.getFailed(),
-                status, "全部成功".equals(vo.getMessage()) ? null : vo.getMessage(), null);
+                status, "全部成功".equals(vo.getMessage()) ? null : vo.getMessage(), null,
+                bizScope.currentOrgId(), IntegrationSyncLogService.SOURCE_IMPORT);
         log.info("考勤手工导入：batchNo={}，total={}，success={}", batchNo, vo.getTotal(), vo.getSuccess());
         IntegrationPushResultVO result = new IntegrationPushResultVO();
         result.setBatchNo(batchNo);
@@ -227,9 +230,11 @@ public class IntegrationImportService {
             record.setOccurredAt(dateTime(cells.get(4), line, "采集时间"));
             records.add(record);
         }
-        IngestResult ingest = warehouseHandler.handle(records, new InboundContext(bizScope.currentOrgId(), batchNo));
+        IngestResult ingest = warehouseHandler.handle(records,
+                new InboundContext(bizScope.currentOrgId(), batchNo, InboundContext.SOURCE_IMPORT));
         syncLogService.record(ExternalCapability.WAREHOUSE_IOT, batchNo, ingest.getTotal(), ingest.getSuccess(),
-                ingest.getFailed(), ingest.status(), ingest.errorMessage(), null);
+                ingest.getFailed(), ingest.status(), ingest.errorMessage(), null,
+                bizScope.currentOrgId(), IntegrationSyncLogService.SOURCE_IMPORT);
         log.info("仓储库存手工导入：batchNo={}，total={}，success={}", batchNo, ingest.getTotal(), ingest.getSuccess());
         IntegrationPushResultVO result = new IntegrationPushResultVO();
         result.setBatchNo(batchNo);
@@ -283,6 +288,26 @@ public class IntegrationImportService {
         } catch (IOException | IORuntimeException ex) {
             throw new ServiceException("无法读取文件，请使用 UTF-8 编码的 CSV 模板");
         }
+    }
+
+    /**
+     * 行级失败摘要：拼成「第N行：原因」并按 1000 字截断，避免撑爆日志列。
+     *
+     * @param failures 失败明细
+     * @return 摘要文本
+     */
+    private String failureSummary(List<ImportFailureVO> failures) {
+        StringBuilder builder = new StringBuilder();
+        for (ImportFailureVO failure : failures) {
+            if (builder.length() > 0) {
+                builder.append("；");
+            }
+            builder.append("第 ").append(failure.getRow()).append(" 行：").append(failure.getReason());
+            if (builder.length() >= 1000) {
+                break;
+            }
+        }
+        return builder.length() <= 1000 ? builder.toString() : builder.substring(0, 1000);
     }
 
     private String required(String text, long line, String label) {

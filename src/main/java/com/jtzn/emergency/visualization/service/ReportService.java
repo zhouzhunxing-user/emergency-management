@@ -37,6 +37,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -84,6 +85,7 @@ public class ReportService {
         if ("CANCELLED".equals(task.getStatus())) {
             throw new ServiceException("已取消的任务不能生成报告");
         }
+        rejectHistory(task);
         if (!REPORTABLE.contains(task.getStatus())) {
             throw new ServiceException("请先确认评估结果再生成报告");
         }
@@ -138,20 +140,72 @@ public class ReportService {
         if (!"DRAFT".equals(report.getStatus())) {
             throw new ServiceException("只有草稿报告可以重同步");
         }
-        if (!"EVAL_TASK".equals(report.getRelatedType()) || report.getRelatedId() == null) {
+        if (report.getRelatedId() == null) {
+            throw new ServiceException("该报告未关联评估任务或事件，无法重同步");
+        }
+        if ("EVAL_REPLAY".equals(report.getRelatedType())) {
+            resyncReplayDraft(report);
+            return;
+        }
+        if (!"EVAL_TASK".equals(report.getRelatedType())) {
             throw new ServiceException("只有评估任务报告可以重同步");
         }
         EvalTask task = taskMapper.selectById(report.getRelatedId());
         if (task == null || !Objects.equals(task.getOrgId(), report.getOrgId())) {
             throw new ServiceException("关联评估任务不存在或不属于本机构");
         }
+        rejectHistory(task);
         if (!REPORTABLE.contains(task.getStatus())) {
             throw new ServiceException("评估任务尚未确认，无法重同步报告");
         }
         ReportDraftBuilder.Draft draft = draftBuilder.forTask(task);
+        applyDraft(report, draft, "按最新评估结果重同步草稿");
+        if ("CONFIRMED".equals(task.getStatus())) {
+            taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
+                    .eq(EvalTask::getTaskId, task.getTaskId())
+                    .eq(EvalTask::getStatus, "CONFIRMED")
+                    .set(EvalTask::getStatus, "REPORTED")
+                    .set(EvalTask::getReportId, reportId));
+        }
+    }
+
+    /**
+     * 过程再现草稿重同步：回查关联事件的最新评估任务与再现节点，重写正文并递增版本。
+     *
+     * @param report 报告
+     */
+    private void resyncReplayDraft(Report report) {
+        EvalReplay replay = replayMapper.selectById(report.getRelatedId());
+        if (replay == null || !Objects.equals(replay.getReportId(), report.getReportId())) {
+            throw new ServiceException("关联的事件过程再现不存在或已解绑");
+        }
+        if (!"CONFIRMED".equals(replay.getStatus())) {
+            throw new ServiceException("事件过程再现尚未确认，无法重同步报告");
+        }
+        EvalTask task = latestTaskOfEvent(replay.getEventId());
+        if (task == null) {
+            throw new ServiceException("事件缺少评估任务，无法重同步再现报告");
+        }
+        rejectHistory(task);
+        List<EvalReplayNode> nodes = nodeMapper.selectList(new LambdaQueryWrapper<EvalReplayNode>()
+                .eq(EvalReplayNode::getReplayId, replay.getReplayId())
+                .orderByAsc(EvalReplayNode::getNodeTime)
+                .orderByAsc(EvalReplayNode::getNodeId));
+        ReportDraftBuilder.Draft draft = draftBuilder.forReplay(task, replay, nodes);
+        applyDraft(report, draft, "按最新事件过程再现重同步草稿");
+    }
+
+    /**
+     * 用草稿内容覆盖报告并留痕新版本（CAS 校验仍为草稿）。
+     *
+     * @param report 报告
+     * @param draft  草稿内容
+     * @param note   版本说明
+     */
+    private void applyDraft(Report report, ReportDraftBuilder.Draft draft, String note) {
         int nextVersion = (report.getVersionNo() == null ? 1 : report.getVersionNo()) + 1;
         int updated = reportMapper.update(null, new LambdaUpdateWrapper<Report>()
-                .eq(Report::getReportId, reportId)
+                .eq(Report::getReportId, report.getReportId())
                 .eq(Report::getStatus, "DRAFT")
                 .set(Report::getTitle, draft.title())
                 .set(Report::getSummary, draft.summary())
@@ -166,14 +220,7 @@ public class ReportService {
         report.setSummary(draft.summary());
         report.setContentJson(draft.contentJson());
         report.setVersionNo(nextVersion);
-        insertVersion(report, nextVersion, "按最新评估结果重同步草稿");
-        if ("CONFIRMED".equals(task.getStatus())) {
-            taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
-                    .eq(EvalTask::getTaskId, task.getTaskId())
-                    .eq(EvalTask::getStatus, "CONFIRMED")
-                    .set(EvalTask::getStatus, "REPORTED")
-                    .set(EvalTask::getReportId, reportId));
-        }
+        insertVersion(report, nextVersion, note);
     }
 
     /**
@@ -195,6 +242,10 @@ public class ReportService {
         }
         versionMapper.delete(new LambdaQueryWrapper<ReportVersion>()
                 .eq(ReportVersion::getReportId, reportId));
+        // 外部上传报告的原件与普通附件随草稿一并清理，避免留下无主文件
+        if (report.getFileAttachmentId() != null || "UPLOADED".equals(report.getSource())) {
+            attachmentService.deleteByBiz("REPORT", reportId);
+        }
         if ("EVAL_TASK".equals(report.getRelatedType()) && report.getRelatedId() != null) {
             EvalTask task = taskMapper.selectById(report.getRelatedId());
             if (task != null) {
@@ -227,6 +278,7 @@ public class ReportService {
         if ("CANCELLED".equals(task.getStatus())) {
             throw new ServiceException("已取消的任务不能生成再现报告");
         }
+        rejectHistory(task);
         bizScope.assertReadable(task.getOrgId());
         requireLocalOrg(task.getOrgId(), "只能为本机构的事件生成再现报告");
         EvalReplay replay = replayMapper.selectOne(new LambdaQueryWrapper<EvalReplay>()
@@ -235,7 +287,16 @@ public class ReportService {
             throw new ServiceException("请先完成事件过程再现");
         }
         if (replay.getReportId() != null) {
+            Report existing = reportMapper.selectById(replay.getReportId());
+            if (existing != null && "DRAFT".equals(existing.getStatus())) {
+                // 草稿允许按最新再现节点重同步，与 createForTask 行为一致
+                resyncDraft(existing.getReportId());
+            }
             return replay.getReportId();
+        }
+        // 生成前锁机构行，防并发双生与报告号撞号
+        if (orgMapper.lockDutyConfiguration(task.getOrgId()) == null) {
+            throw new ServiceException("评估任务归属机构不存在");
         }
         List<EvalReplayNode> nodes = nodeMapper.selectList(new LambdaQueryWrapper<EvalReplayNode>()
                 .eq(EvalReplayNode::getReplayId, replay.getReplayId())
@@ -265,6 +326,7 @@ public class ReportService {
         if (task == null) {
             throw new ServiceException("评估任务不存在");
         }
+        rejectHistory(task);
         String expected = draftBuilder.reportTypeOf(task.getEvalType());
         String type = StringUtils.hasText(request.getReportType()) ? request.getReportType().strip() : expected;
         boolean existed;
@@ -337,6 +399,7 @@ public class ReportService {
                 .orderByDesc(ReportVersion::getVersionNo)));
         report.setAttachments(attachmentService.list("REPORT", reportId));
         decorateOrg(report);
+        report.setRelatedLabel(relatedLabel(report));
         return report;
     }
 
@@ -355,7 +418,13 @@ public class ReportService {
         if (request == null || !StringUtils.hasText(request.getTitle())) {
             throw new ServiceException("报告标题不能为空");
         }
-        String contentJson = writeContent(request.getContent());
+        ReportContent content = request.getContent() == null ? new ReportContent() : request.getContent();
+        if ("GENERATED".equals(report.getSource()) && (content.getTables() == null || content.getTables().isEmpty())) {
+            // 系统生成报告的数据表由后端产出，前端未回传时保留原表，避免编辑正文把数据表清空
+            ReportContent original = parseContent(report);
+            content.setTables(original.getTables() == null ? new ArrayList<>() : original.getTables());
+        }
+        String contentJson = writeContent(content);
         int nextVersion = (report.getVersionNo() == null ? 1 : report.getVersionNo()) + 1;
         ReportVersion version = new ReportVersion();
         version.setReportId(reportId);
@@ -369,13 +438,17 @@ public class ReportService {
         version.setEditorName(userName());
         version.setEditedAt(LocalDateTime.now(BUSINESS_ZONE));
         versionMapper.insert(version);
-        // 显式 set 保证清空摘要/正文时能真正落库
-        reportMapper.update(null, new LambdaUpdateWrapper<Report>()
+        // 显式 set 保证清空摘要/正文时能真正落库；CAS 校验仍为草稿，防并发覆盖已确认内容
+        int updated = reportMapper.update(null, new LambdaUpdateWrapper<Report>()
                 .eq(Report::getReportId, reportId)
+                .eq(Report::getStatus, "DRAFT")
                 .set(Report::getTitle, request.getTitle().strip())
                 .set(Report::getSummary, request.getSummary())
                 .set(Report::getContentJson, contentJson)
                 .set(Report::getVersionNo, nextVersion));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
     }
 
     /**
@@ -473,9 +546,14 @@ public class ReportService {
         if (file == null || file.isEmpty()) {
             throw new ServiceException("请选择报告文件");
         }
+        Long orgId = bizScope.currentOrgId();
+        // 生成报告号前锁机构行，防并发上传撞号
+        if (orgMapper.lockDutyConfiguration(orgId) == null) {
+            throw new ServiceException("当前机构不存在");
+        }
         Report report = new Report();
         report.setReportNo(nextReportNo());
-        report.setOrgId(bizScope.currentOrgId());
+        report.setOrgId(orgId);
         report.setReportType("EXTERNAL");
         report.setTitle(title.strip());
         report.setStatus("DRAFT");
@@ -533,16 +611,48 @@ public class ReportService {
         }
         if ("EVAL_TASK".equals(report.getRelatedType())) {
             EvalTask task = taskMapper.selectById(report.getRelatedId());
-            return task == null ? "评估任务" : task.getTitle();
+            return task == null ? "评估任务" : joinLabel(task.getTaskNo(), task.getTitle());
         }
         if ("EVAL_REPLAY".equals(report.getRelatedType())) {
-            return "事件流程再现";
+            EvalReplay replay = replayMapper.selectById(report.getRelatedId());
+            EvalTask task = replay == null ? null : latestTaskOfEvent(replay.getEventId());
+            return joinLabel("事件过程再现", task == null ? null : task.getObjectName());
         }
         return String.valueOf(report.getRelatedId());
     }
 
-    private Report requireEditable(Long reportId) {
-        Report report = reportMapper.selectById(reportId);
+    /**
+     * 事件最近一条评估任务，用于再现报告展示事件标题。
+     *
+     * @param eventId 事件ID
+     * @return 评估任务，无则 null
+     */
+    private EvalTask latestTaskOfEvent(Long eventId) {
+        if (eventId == null) {
+            return null;
+        }
+        return taskMapper.selectOne(new LambdaQueryWrapper<EvalTask>()
+                .eq(EvalTask::getEventId, eventId)
+                .orderByDesc(EvalTask::getTaskId)
+                .last("LIMIT 1"));
+    }
+
+    private String joinLabel(String prefix, String title) {
+        return StringUtils.hasText(title) ? prefix + " · " + title : prefix;
+    }
+
+    /**
+     * 历史导入记录只用于存量统计，不支持生成正式评估报告。
+     *
+     * @param task 评估任务
+     */
+    private void rejectHistory(EvalTask task) {
+        if (task != null && Integer.valueOf(1).equals(task.getIsHistory())) {
+            throw new ServiceException("历史导入记录不支持生成评估报告");
+        }
+    }
+
+    private Report requireEditable(Long reportId) {        Report report = reportMapper.selectById(reportId);
         if (report == null) {
             throw new ServiceException("报告不存在");
         }

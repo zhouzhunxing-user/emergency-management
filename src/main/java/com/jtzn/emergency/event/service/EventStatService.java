@@ -12,12 +12,15 @@ import com.jtzn.emergency.event.pojo.response.EventStatTrendVO;
 import com.jtzn.emergency.event.pojo.response.MetricCompareVO;
 import com.jtzn.emergency.visualization.service.VisualRegionService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.BeanUtils;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,6 +40,8 @@ public class EventStatService {
 
     private static final String REGION_OTHER = "其他";
     private static final int MAX_PAGE_SIZE = 200;
+    /** 业务时区：默认统计期间按北京时间计算 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
 
     private final EventStatMapper statMapper;
     private final VisualRegionService regionService;
@@ -233,9 +238,20 @@ public class EventStatService {
      * @return 可直接执行的查询条件
      */
     public EventStatQuery prepare(EventStatQuery query) {
-        EventStatQuery prepared = query == null ? new EventStatQuery() : query;
-        if (prepared.getOrgIds() == null || prepared.getOrgIds().isEmpty()) {
-            prepared.setOrgIds(bizScope.readableOrgIds());
+        // 克隆入参，绝不原地篡改调用方对象
+        EventStatQuery prepared = query == null ? new EventStatQuery() : copy(query);
+        List<Long> readable = bizScope.readableOrgIds() == null ? List.of() : bizScope.readableOrgIds();
+        List<Long> requested = prepared.getOrgIds();
+        if (requested == null || requested.isEmpty()) {
+            prepared.setOrgIds(readable);
+        } else {
+            // 只要存在任一越界机构即拒绝，避免跨机构 IDOR
+            for (Long orgId : requested) {
+                if (orgId == null || !readable.contains(orgId)) {
+                    throw new AccessDeniedException("无权访问指定机构的统计数据");
+                }
+            }
+            prepared.setOrgIds(new ArrayList<>(requested));
         }
         if (prepared.getIncludeHistory() == null) {
             prepared.setIncludeHistory(true);
@@ -245,11 +261,19 @@ public class EventStatService {
         prepared.setGroupBy(StringUtils.hasText(prepared.getGroupBy())
                 ? prepared.getGroupBy().strip().toUpperCase(Locale.ROOT) : "TYPE");
         if (prepared.getFrom() == null || prepared.getTo() == null) {
-            LocalDate today = LocalDate.now();
+            LocalDate today = LocalDate.now(BUSINESS_ZONE);
             prepared.setFrom(today.minusMonths(11).withDayOfMonth(1).atStartOfDay());
             prepared.setTo(today.atTime(23, 59, 59));
         }
         return prepared;
+    }
+
+    /** 深拷贝查询条件，保证 prepare() 不修改调用方入参。 */
+    private EventStatQuery copy(EventStatQuery source) {
+        EventStatQuery target = new EventStatQuery();
+        BeanUtils.copyProperties(source, target);
+        target.setOrgIds(source.getOrgIds() == null ? null : new ArrayList<>(source.getOrgIds()));
+        return target;
     }
 
     private MetricCompareVO compareMetric(String key, String label, String unit,

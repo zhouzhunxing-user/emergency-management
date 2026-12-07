@@ -20,6 +20,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -35,6 +36,8 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class StatReportService {
 
+    /** 业务时区：北京时间 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final List<String> DEFAULT_METRICS = List.of(
@@ -54,7 +57,7 @@ public class StatReportService {
      * @return 预览内容
      */
     public StatReportPreviewVO preview(StatReportRequest request) {
-        return build(request);
+        return build(request).preview();
     }
 
     /**
@@ -64,18 +67,43 @@ public class StatReportService {
      * @return xlsx 字节
      */
     public byte[] export(StatReportRequest request) {
-        StatReportPreviewVO preview = build(request);
-        List<List<Object>> rows = new ArrayList<>();
-        for (List<String> row : preview.getRows()) {
-            rows.add(new ArrayList<>(row));
+        Built built = build(request);
+        StatReportPreviewVO preview = built.preview();
+        // 数值列写真实数值对象，导出后可直接公式求和与排序
+        List<List<Object>> numericRows = new ArrayList<>();
+        for (int index = 0; index < built.groups().size(); index++) {
+            List<Object> row = new ArrayList<>();
+            row.add(built.groups().get(index).getGroup());
+            for (String metric : built.metrics()) {
+                row.add(groupValueObject(built.groups().get(index), metric));
+            }
+            numericRows.add(row);
         }
-        List<List<Object>> totals = List.of(new ArrayList<>(preview.getTotalRow()));
+        List<Object> totalRow = new ArrayList<>();
+        totalRow.add("合计");
+        for (String metric : built.metrics()) {
+            totalRow.add(summaryValueObject(built.summary(), metric));
+        }
+        String subtitle = preview.getTitle() + "（" + preview.getPeriod() + "）"
+                + (StringUtils.hasText(preview.getOrgName()) ? " · " + preview.getOrgName() : "")
+                + (StringUtils.hasText(preview.getCompiledAt()) ? " · 编制时间 " + preview.getCompiledAt() : "");
         return ExcelWriter.writeBook(List.of(new ExcelWriter.SheetData(
-                preview.getTitle(), preview.getTitle() + "（" + preview.getPeriod() + "）",
-                preview.getHeaders(), rows, totals)));
+                preview.getTitle(), subtitle, preview.getHeaders(), numericRows, List.of(totalRow))));
     }
 
-    private StatReportPreviewVO build(StatReportRequest request) {
+    /**
+     * 报表构建结果：预览内容与导出所需的原始数值。
+     *
+     * @param preview 预览内容
+     * @param metrics 指标编码
+     * @param groups  分组统计
+     * @param summary 汇总
+     */
+    private record Built(StatReportPreviewVO preview, List<String> metrics,
+                         List<EventStatGroupVO> groups, EventStatSummaryVO summary) {
+    }
+
+    private Built build(StatReportRequest request) {
         if (request == null) {
             throw new ServiceException("请选择报表模板");
         }
@@ -158,9 +186,14 @@ public class StatReportService {
         }
         preview.setTotalRow(totalRow);
         SysOrg org = orgMapper.selectById(bizScope.currentOrgId());
-        preview.setOrgName(org == null ? "" : org.getOrgName());
-        preview.setCompiledAt(LocalDateTime.now().format(DATE_TIME));
-        return preview;
+        String orgName = org == null ? "" : org.getOrgName();
+        // 含下级汇总视图必须在报表抬头标明，避免被当作本级数据
+        if (bizScope.includeChildren() && StringUtils.hasText(orgName)) {
+            orgName = orgName + "（含下级）";
+        }
+        preview.setOrgName(orgName);
+        preview.setCompiledAt(LocalDateTime.now(BUSINESS_ZONE).format(DATE_TIME));
+        return new Built(preview, metrics, groups, summary);
     }
 
     private List<String> resolveMetrics(List<String> metrics) {
@@ -212,6 +245,58 @@ public class StatReportService {
         return BigDecimal.valueOf(value).setScale(1, RoundingMode.HALF_UP).toPlainString();
     }
 
+    /**
+     * 分组数值单元格（导出用）：数值列为真实数值对象，缺失保持「—」。
+     *
+     * @param group  分组
+     * @param metric 指标
+     * @return 单元格值
+     */
+    private Object groupValueObject(EventStatGroupVO group, String metric) {
+        return switch (metric) {
+            case "eventCount" -> numberOrDash(group.getEventCount());
+            case "majorCount" -> numberOrDash(group.getMajorCount());
+            case "avgReportMinutes" -> doubleOrDash(group.getAvgReportMinutes());
+            case "avgDisposeMinutes" -> doubleOrDash(group.getAvgDisposeMinutes());
+            case "directLoss" -> decimalOrDash(group.getDirectLoss());
+            case "disposalCost" -> decimalOrDash(group.getDisposalCost());
+            case "casualtyCount" -> numberOrDash(group.getCasualtyCount());
+            default -> "";
+        };
+    }
+
+    /**
+     * 汇总数值单元格（导出用）。
+     *
+     * @param summary 汇总
+     * @param metric  指标
+     * @return 单元格值
+     */
+    private Object summaryValueObject(EventStatSummaryVO summary, String metric) {
+        return switch (metric) {
+            case "eventCount" -> numberOrDash(summary.getEventCount());
+            case "majorCount" -> numberOrDash(summary.getMajorCount());
+            case "avgReportMinutes" -> doubleOrDash(summary.getAvgReportMinutes());
+            case "avgDisposeMinutes" -> doubleOrDash(summary.getAvgDisposeMinutes());
+            case "directLoss" -> decimalOrDash(summary.getDirectLoss());
+            case "disposalCost" -> decimalOrDash(summary.getDisposalCost());
+            case "casualtyCount" -> numberOrDash(summary.getCasualtyCount());
+            default -> "";
+        };
+    }
+
+    private Object numberOrDash(Long value) {
+        return value == null ? "—" : value;
+    }
+
+    private Object doubleOrDash(Double value) {
+        return value == null ? "—" : BigDecimal.valueOf(value).setScale(1, RoundingMode.HALF_UP);
+    }
+
+    private Object decimalOrDash(BigDecimal value) {
+        return value == null ? "—" : value.setScale(2, RoundingMode.HALF_UP);
+    }
+
     private String amount(BigDecimal value) {
         if (value == null) {
             return "0.00";
@@ -223,7 +308,7 @@ public class StatReportService {
         try {
             return Integer.parseInt(period == null ? "" : period.strip());
         } catch (RuntimeException ex) {
-            return LocalDate.now().getYear();
+            return LocalDate.now(BUSINESS_ZONE).getYear();
         }
     }
 
@@ -231,7 +316,7 @@ public class StatReportService {
         try {
             return YearMonth.parse(period == null ? "" : period.strip());
         } catch (RuntimeException ex) {
-            return YearMonth.now();
+            return YearMonth.now(BUSINESS_ZONE);
         }
     }
 
@@ -239,10 +324,10 @@ public class StatReportService {
         LocalDateTime from = request.getFrom();
         LocalDateTime to = request.getTo();
         if (from == null) {
-            from = LocalDate.now().withDayOfMonth(1).withMonth(1).atStartOfDay();
+            from = LocalDate.now(BUSINESS_ZONE).withDayOfMonth(1).withMonth(1).atStartOfDay();
         }
         if (to == null) {
-            to = LocalDate.now().atTime(23, 59, 59);
+            to = LocalDate.now(BUSINESS_ZONE).atTime(23, 59, 59);
         }
         if (from.isAfter(to)) {
             throw new ServiceException("统计期间开始时间不能晚于结束时间");

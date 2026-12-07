@@ -17,6 +17,15 @@ public final class EvalPermissions {
     /** 评分与结论保存权限：体系/能力/预案评估、成本编辑、损失编辑任一即可 */
     public static final String WRITE_SCORE = "hasAnyAuthority('eval:task:score', 'eval:cost:edit', 'eval:loss:edit')";
 
+    /**
+     * 评估任务分页：额外放行仅配报告生成权的角色，便于其拉取可选评估任务列表。
+     */
+    public static final String READ_TASK_PAGE = "hasAnyAuthority('eval:task:view', "
+            + "'emg:evaluation:overview:list', 'emg:evaluation:system:list', "
+            + "'emg:evaluation:capability:list', 'emg:evaluation:plan:list', "
+            + "'emg:evaluation:effect:list', 'emg:evaluation:loss:list', "
+            + "'visual:report:generate')";
+
     private EvalPermissions() {
     }
 }

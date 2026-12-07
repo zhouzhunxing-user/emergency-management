@@ -23,6 +23,8 @@ import com.jtzn.emergency.event.entity.EventOutcome;
 import com.jtzn.emergency.event.mapper.EventOutcomeMapper;
 import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
+import com.jtzn.emergency.visualization.entity.Report;
+import com.jtzn.emergency.visualization.mapper.ReportMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.InputStreamResource;
@@ -66,8 +68,11 @@ public class AttachmentService {
     /** 过程再现附件需要回查节点与再现状态；单向依赖，无循环引用。 */
     private final EvalReplayNodeMapper evalReplayNodeMapper;
     private final EvalReplayMapper evalReplayMapper;
+    /** 报告附件需要回查报告归属与草稿状态；单向依赖，无循环引用。 */
+    private final ReportMapper reportMapper;
 
     private static final String KNOWLEDGE = "KNOWLEDGE";
+    private static final String REPORT = "REPORT";
     private static final String EVENT_OUTCOME = "EVENT_OUTCOME";
     private static final String EVAL_EVIDENCE = "EVAL_EVIDENCE";
     private static final String EVAL_REPLAY = "EVAL_REPLAY";
@@ -76,6 +81,15 @@ public class AttachmentService {
             "eval:task:view", "emg:evaluation:overview:list", "emg:evaluation:system:list",
             "emg:evaluation:capability:list", "emg:evaluation:plan:list",
             "emg:evaluation:effect:list", "emg:evaluation:loss:list");
+    /** 报告读权限：报告中心或任一评估页面均可查看报告附件 */
+    private static final List<String> REPORT_READ_PERMISSIONS = List.of(
+            "visual:report:list", "emg:visual:report:list", "eval:task:view",
+            "eval:report:generate", "emg:evaluation:overview:list", "emg:evaluation:system:list",
+            "emg:evaluation:capability:list", "emg:evaluation:plan:list",
+            "emg:evaluation:effect:list", "emg:evaluation:loss:list");
+    /** 报告写/删权限：报告编辑、原件上传或评估报告生成 */
+    private static final List<String> REPORT_WRITE_PERMISSIONS = List.of(
+            "visual:report:edit", "visual:report:upload", "eval:report:generate");
 
     /**
      * 查询某业务对象的附件。
@@ -100,6 +114,9 @@ public class AttachmentService {
         }
         if (EVAL_REPLAY.equals(type.name())) {
             assertEvalReplayReadable(bizId);
+        }
+        if (REPORT.equals(type.name())) {
+            assertReportReadable(bizId);
         }
         List<Attachment> rows = attachmentMapper.selectList(new LambdaQueryWrapper<Attachment>()
                 .eq(Attachment::getBizType, type.name())
@@ -146,6 +163,9 @@ public class AttachmentService {
         if (EVAL_REPLAY.equals(type.name())) {
             assertEvalReplayWritable(bizId);
         }
+        if (REPORT.equals(type.name())) {
+            assertReportWritable(bizId);
+        }
         Long orgId = bizScope.currentOrgId();
         FileStorageService.StoredFile stored = fileStorageService.store(file, type.name());
         Attachment attachment = new Attachment();
@@ -186,6 +206,8 @@ public class AttachmentService {
             assertEvalEvidenceReadable(attachment.getBizId());
         } else if (EVAL_REPLAY.equals(attachment.getBizType())) {
             assertEvalReplayReadable(attachment.getBizId());
+        } else if (REPORT.equals(attachment.getBizType())) {
+            assertReportReadable(attachment.getBizId());
         } else if (!bizScope.readableOrgIds().contains(attachment.getOrgId())) {
             throw new AccessDeniedException("附件不存在或不在当前范围");
         }
@@ -248,8 +270,14 @@ public class AttachmentService {
             if (!Objects.equals(bizScope.currentOrgId(), attachment.getOrgId())) {
                 throw new AccessDeniedException("只能删除本机构过程再现附件");
             }
-        } else if (!bizScope.isPlatformAdmin()
-                && !Objects.equals(bizScope.userId(), attachment.getUploadUserId())) {
+        } else if (REPORT.equals(attachment.getBizType())) {
+            // 报告附件按报告读写权限 + 本机构 + 草稿态判定，彻底移除平台管理员兜底
+            assertReportWritable(attachment.getBizId());
+            if (!Objects.equals(bizScope.currentOrgId(), attachment.getOrgId())) {
+                throw new AccessDeniedException("只能删除本机构报告的附件");
+            }
+        } else if (!Objects.equals(bizScope.userId(), attachment.getUploadUserId())) {
+            // 其它业务类型：仅限本人上传，业务管理员不再有跨用户兜底删除权
             throw new AccessDeniedException("只能删除本人上传的附件");
         }
         attachmentMapper.deleteById(attachmentId);
@@ -409,6 +437,58 @@ public class AttachmentService {
     /** 当前用户是否具备任一评估读权限。 */
     private boolean hasEvalReadPermission() {
         for (String permission : EVAL_READ_PERMISSIONS) {
+            if (SecurityUtils.hasAuthority(permission)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 报告附件可读：具备报告或评估读权限，且报告在当前会话可读机构内。
+     *
+     * @param reportId 报告ID
+     */
+    private void assertReportReadable(Long reportId) {
+        if (!hasAnyAuthority(REPORT_READ_PERMISSIONS)) {
+            throw new AccessDeniedException("没有查看报告附件的权限");
+        }
+        Report report = requireReport(reportId);
+        if (!bizScope.readableOrgIds().contains(report.getOrgId())) {
+            throw new AccessDeniedException("报告不存在或不在当前范围");
+        }
+    }
+
+    /**
+     * 报告附件可写：具备报告写权限，报告属本机构且仍为草稿（已确认/已归档严禁增删原件）。
+     *
+     * @param reportId 报告ID
+     */
+    private void assertReportWritable(Long reportId) {
+        if (!hasAnyAuthority(REPORT_WRITE_PERMISSIONS)) {
+            throw new AccessDeniedException("没有维护报告附件的权限");
+        }
+        Report report = requireReport(reportId);
+        if (!Objects.equals(bizScope.currentOrgId(), report.getOrgId())) {
+            throw new AccessDeniedException("只能维护本机构报告的附件");
+        }
+        if (!"DRAFT".equals(report.getStatus())) {
+            throw new ServiceException("报告已确认或已归档，不能增删附件，请先撤回为草稿");
+        }
+    }
+
+    /** 回查报告，不存在时抛业务异常。 */
+    private Report requireReport(Long reportId) {
+        Report report = reportId == null ? null : reportMapper.selectById(reportId);
+        if (report == null) {
+            throw new ServiceException("报告不存在或不在当前范围");
+        }
+        return report;
+    }
+
+    /** 当前用户是否具备给定权限中的任意一个。 */
+    private boolean hasAnyAuthority(List<String> permissions) {
+        for (String permission : permissions) {
             if (SecurityUtils.hasAuthority(permission)) {
                 return true;
             }

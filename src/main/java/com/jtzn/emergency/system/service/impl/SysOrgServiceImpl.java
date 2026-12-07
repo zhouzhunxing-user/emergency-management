@@ -94,6 +94,10 @@ public class SysOrgServiceImpl implements SysOrgService {
             throw new ServiceException("当前机构物化路径缺失，不能移动");
         }
         SysOrg parent = resolveParent(entity.getParentId());
+        if (parent != null) {
+            // 改上级即改写机构树归属，必须对新上级机构同样具备写权限，阻断跨机构挂靠
+            orgDataScope.assertWritable(parent.getOrgId());
+        }
         if (isSelfOrDescendant(entity, parent)) {
             throw new ServiceException("不能将机构移动到自身或其下级");
         }

@@ -74,10 +74,30 @@ public final class WordWriter implements AutoCloseable {
         paragraph.setSpacingAfter(100);
         paragraph.setFirstLineIndent(420);
         XWPFRun run = paragraph.createRun();
-        run.setText(text == null ? "" : text);
+        writeMultiline(run, text);
         run.setFontSize(11);
         setFont(run);
         return this;
+    }
+
+    /**
+     * 按换行拆分文本并插入软换行，避免多行摘要/条目在 Word 里粘成一行。
+     *
+     * @param run  文本片段
+     * @param text 原始文本
+     */
+    private void writeMultiline(XWPFRun run, String text) {
+        if (text == null) {
+            run.setText("");
+            return;
+        }
+        String[] lines = text.split("\\r?\\n", -1);
+        for (int index = 0; index < lines.length; index++) {
+            if (index > 0) {
+                run.addBreak();
+            }
+            run.setText(lines[index]);
+        }
     }
 
     /**

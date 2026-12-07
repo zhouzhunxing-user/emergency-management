@@ -42,7 +42,7 @@ public class EvalTaskController {
     }
 
     @PostMapping("/page")
-    @PreAuthorize(EvalPermissions.READ_ALL)
+    @PreAuthorize(EvalPermissions.READ_TASK_PAGE)
     public ApiResult<PageResult<EvalTask>> page(@RequestBody EvalTaskService.PageRequest request) {
         return ApiResult.ok(taskService.page(request));
     }

@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.EnumMap;
 import java.util.List;
@@ -27,6 +28,8 @@ import java.util.Map;
 public class IntegrationInboundService {
 
     private static final DateTimeFormatter BATCH_TIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+    /** 业务时区：北京时间 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
 
     private final Map<ExternalCapability, InboundHandler<?>> handlers = new EnumMap<>(ExternalCapability.class);
     private final IntegrationSyncLogService syncLogService;
@@ -75,16 +78,18 @@ public class IntegrationInboundService {
         try {
             records = handler.parse(payload);
         } catch (ServiceException ex) {
-            syncLogService.record(capability, batchNo, 0, 0, 0, "FAILED", ex.getMessage(), digest);
+            syncLogService.record(capability, batchNo, 0, 0, 0, "FAILED", ex.getMessage(), digest,
+                    orgId, IntegrationSyncLogService.SOURCE_PUSH);
             throw ex;
         }
         if (records.isEmpty()) {
-            syncLogService.record(capability, batchNo, 0, 0, 0, "FAILED", "推送记录不能为空", digest);
+            syncLogService.record(capability, batchNo, 0, 0, 0, "FAILED", "推送记录不能为空", digest,
+                    orgId, IntegrationSyncLogService.SOURCE_PUSH);
             throw new ServiceException("推送记录不能为空");
         }
-        IngestResult result = handle(handler, records, new InboundContext(orgId, batchNo));
+        IngestResult result = handle(handler, records, new InboundContext(orgId, batchNo, InboundContext.SOURCE_PUSH));
         syncLogService.record(capability, batchNo, result.getTotal(), result.getSuccess(), result.getFailed(),
-                result.status(), result.errorMessage(), digest);
+                result.status(), result.errorMessage(), digest, orgId, IntegrationSyncLogService.SOURCE_PUSH);
         log.info("外部推送完成：capability={}，app={}，batchNo={}，total={}，success={}，failed={}",
                 capability.name(), appName, batchNo, result.getTotal(), result.getSuccess(), result.getFailed());
         IntegrationPushResultVO vo = new IntegrationPushResultVO();
@@ -136,6 +141,6 @@ public class IntegrationInboundService {
         if (StringUtils.hasText(batchNo)) {
             return batchNo.strip();
         }
-        return "INT-" + capability.name() + "-" + LocalDateTime.now().format(BATCH_TIME);
+        return "INT-" + capability.name() + "-" + LocalDateTime.now(BUSINESS_ZONE).format(BATCH_TIME);
     }
 }

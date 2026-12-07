@@ -99,7 +99,10 @@ public class ReportDraftBuilder {
             tables.add(rewardTable(task));
         }
         List<Map<String, Object>> statuses = dataStatuses(task);
-        tables.add(statusTable(statuses));
+        if (!statuses.isEmpty()) {
+            // 体系/能力/预案评估没有核定状态行时不产出空表
+            tables.add(statusTable(statuses));
+        }
         Map<String, Object> content = new LinkedHashMap<>();
         content.put("conclusion", splitLines(task.getConclusion()));
         content.put("problems", splitLines(task.getProblems()));
@@ -260,6 +263,10 @@ public class ReportDraftBuilder {
                 safe(item.getUnit()),
                 amount(item.getAmount()),
                 safe(item.getBasis()))).collect(Collectors.toList());
+        // 末尾补合计行，便于直接读出损失总额
+        BigDecimal total = items.stream().map(EvalLossItem::getAmount)
+                .filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add);
+        rows.add(List.of("合计", "全部损失项目", "—", "—", amount(total), "—"));
         table.put("rows", rows);
         return table;
     }

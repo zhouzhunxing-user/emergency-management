@@ -112,6 +112,8 @@ public class SysUserServiceImpl implements SysUserService {
         SysUser before = getRequired(request.getUserId());
         checkWritableOrg(before.getOrgId());
         checkWritableOrg(request.getOrgId());
+        // 目标账号为系统管理员时，仅平台超管可编辑（不再局限于停用场景）
+        assertCanManageTarget(before);
         if (Integer.valueOf(0).equals(request.getStatus())) {
             checkProtectedTarget(before);
         }
@@ -149,6 +151,7 @@ public class SysUserServiceImpl implements SysUserService {
     public void delete(Long userId) {
         SysUser user = getRequired(userId);
         checkWritableOrg(user.getOrgId());
+        assertCanManageTarget(user);
         checkProtectedTarget(user);
         if (dutyRecordMapper.selectCount(new LambdaQueryWrapper<DutyRecord>()
                 .eq(DutyRecord::getOwnerId, userId).or().eq(DutyRecord::getAssigneeId, userId)
@@ -169,6 +172,7 @@ public class SysUserServiceImpl implements SysUserService {
     public void assignRoles(Long userId, List<Long> roleIds) {
         SysUser user = getRequired(userId);
         checkWritableOrg(user.getOrgId());
+        assertCanManageTarget(user);
         List<Long> checked = checkRoles(user.getOrgId(), roleIds);
         List<Long> before = userRoleMapper.selectRoleIdsByUserId(userId);
         log.info("分配角色前：userId={}，username={}，roleIds={}；分配后：{}",
@@ -181,6 +185,7 @@ public class SysUserServiceImpl implements SysUserService {
     public void resetPassword(Long userId, ResetPasswordRequest request) {
         SysUser user = getRequired(userId);
         checkWritableOrg(user.getOrgId());
+        assertCanManageTarget(user);
         checkPassword(request.getPassword());
         log.info("重置密码：userId={}，username={}，operator={}", userId, user.getUsername(),
                 SecurityUtils.getCurrentUserId().orElse(null));
@@ -195,6 +200,7 @@ public class SysUserServiceImpl implements SysUserService {
     public void changeStatus(Long userId, UserStatusRequest request) {
         SysUser user = getRequired(userId);
         checkWritableOrg(user.getOrgId());
+        assertCanManageTarget(user);
         checkStatus(request.getStatus());
         if (Integer.valueOf(0).equals(request.getStatus())) {
             checkProtectedTarget(user);
@@ -223,10 +229,30 @@ public class SysUserServiceImpl implements SysUserService {
         if (orgDataScope.isPlatformAdmin()) {
             return;
         }
+        if (orgDataScope.includeChildren()) {
+            throw new ServiceException("含下级汇总视图为只读，请切换到本级后再操作");
+        }
         Long currentOrgId = SecurityUtils.getCurrentOrgId()
                 .orElseThrow(() -> new AccessDeniedException("当前机构信息缺失"));
         if (!Objects.equals(currentOrgId, orgId)) {
             throw new AccessDeniedException("上级机构只能查看下级用户，不能编辑");
+        }
+    }
+
+    /**
+     * 系统管理员账号受保护：仅平台超管可编辑、分配角色、重置密码、启停。
+     *
+     * @param target 目标用户
+     */
+    private void assertCanManageTarget(SysUser target) {
+        if (target == null || target.getUserId() == null) {
+            return;
+        }
+        if (userRoleMapper.countActiveAdminRoles(target.getUserId()) <= 0) {
+            return;
+        }
+        if (!orgDataScope.isPlatformAdmin()) {
+            throw new ServiceException("无权修改系统管理员账号");
         }
     }
 

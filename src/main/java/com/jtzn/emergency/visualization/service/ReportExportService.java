@@ -1,6 +1,7 @@
 package com.jtzn.emergency.visualization.service;
 
 import com.jtzn.emergency.common.export.WordWriter;
+import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.visualization.entity.Report;
 import com.jtzn.emergency.visualization.pojo.ReportContent;
 import lombok.RequiredArgsConstructor;
@@ -30,15 +31,33 @@ public class ReportExportService {
      */
     public byte[] word(Long reportId) {
         Report report = reportService.get(reportId);
+        if ("UPLOADED".equals(report.getSource())) {
+            throw new ServiceException("外部上传报告请直接下载原始附件");
+        }
         ReportContent content = reportService.parseContent(report);
         try (WordWriter writer = new WordWriter()) {
-            writer.start(report.getTitle());
+            String title = report.getTitle();
+            if ("DRAFT".equals(report.getStatus())) {
+                title = "【草稿·未确认】" + title;
+            }
+            writer.start(title);
             List<List<String>> info = new ArrayList<>();
             info.add(List.of("报告编号", safe(report.getReportNo())));
             info.add(List.of("所属机构", safe(report.getOrgName())));
             info.add(List.of("关联对象", reportService.relatedLabel(report)));
+            info.add(List.of("报告类型", safe(report.getReportType())));
+            info.add(List.of("版本号", "V" + (report.getVersionNo() == null ? 1 : report.getVersionNo())));
+            info.add(List.of("统计周期", safe(report.getPeriod())));
+            info.add(List.of("报告状态", statusLabel(report.getStatus())));
             info.add(List.of("编制人", safe(report.getAuthorName())));
             info.add(List.of("编制时间", report.getCreateTime() == null ? "" : report.getCreateTime().format(DATE_TIME)));
+            if (report.getConfirmedAt() != null) {
+                info.add(List.of("确认时间", report.getConfirmedAt().format(DATE_TIME)));
+                info.add(List.of("确认意见", safe(report.getConfirmNote())));
+            }
+            if (report.getArchivedAt() != null) {
+                info.add(List.of("归档时间", report.getArchivedAt().format(DATE_TIME)));
+            }
             writer.table(List.of("项目", "内容"), info);
 
             int index = 0;
@@ -54,15 +73,37 @@ public class ReportExportService {
             writer.heading(section(index++) + "、工作建议");
             writeList(writer, content.getSuggestions());
 
-            for (ReportContent.Table table : content.getTables()) {
-                if (table == null || table.getHeaders() == null || table.getHeaders().isEmpty()) {
-                    continue;
+            List<ReportContent.Table> tables = content.getTables();
+            if (tables != null) {
+                for (ReportContent.Table table : tables) {
+                    if (table == null || table.getHeaders() == null || table.getHeaders().isEmpty()) {
+                        continue;
+                    }
+                    writer.heading(section(index++) + "、" + safe(table.getTitle()));
+                    writer.table(table.getHeaders(), table.getRows() == null ? List.of() : table.getRows());
                 }
-                writer.heading(section(index++) + "、" + safe(table.getTitle()));
-                writer.table(table.getHeaders(), table.getRows() == null ? List.of() : table.getRows());
             }
             return writer.toBytes();
         }
+    }
+
+    /**
+     * 报告状态中文说明。
+     *
+     * @param status 状态
+     * @return 中文说明
+     */
+    private String statusLabel(String status) {
+        if ("DRAFT".equals(status)) {
+            return "草稿（未确认）";
+        }
+        if ("CONFIRMED".equals(status)) {
+            return "已确认";
+        }
+        if ("ARCHIVED".equals(status)) {
+            return "已归档";
+        }
+        return safe(status);
     }
 
     private void writeList(WordWriter writer, List<String> items) {

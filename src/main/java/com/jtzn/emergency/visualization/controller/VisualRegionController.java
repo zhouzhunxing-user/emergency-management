@@ -27,7 +27,8 @@ public class VisualRegionController {
     private final VisualRegionService regionService;
 
     @GetMapping("/list")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAnyAuthority('emg:visual:map:list', 'emg:visual:dashboard:list', "
+            + "'emg:visual:query:list', 'emg:visual:analysis:list', 'visual:region:edit')")
     public ApiResult<List<VisualRegion>> list() {
         return ApiResult.ok(regionService.list());
     }

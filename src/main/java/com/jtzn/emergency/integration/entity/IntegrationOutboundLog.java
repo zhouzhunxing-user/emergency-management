@@ -24,6 +24,9 @@ public class IntegrationOutboundLog extends BaseEntity {
     @TableId(type = IdType.AUTO)
     private Long logId;
 
+    /** 归属机构ID（空表示平台级/调度线程） */
+    private Long orgId;
+
     /** 能力编码 */
     private String capability;
 

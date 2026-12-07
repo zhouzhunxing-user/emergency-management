@@ -26,6 +26,7 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -45,14 +46,25 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class HistoricalEventImportService {
 
-    /** 导入模板表头 */
+    /** 导入模板表头（金额列注明单位，避免 12.5 万元被误读为 12.5 元） */
     public static final List<String> TEMPLATE_HEADERS = List.of(
             "外部事件编号", "事件标题", "事件类别", "事件等级", "所属单位", "发生时间", "上报时间",
             "到场时间", "恢复通行时间", "结束时间", "路段", "方向", "区域", "位置", "死亡人数",
-            "受伤人数", "直接经济损失", "间接经济损失", "处置成本", "初判原因", "调查结论", "事件描述");
+            "受伤人数", "直接经济损失（万元）", "间接经济损失（万元）", "处置成本（元）",
+            "初判原因", "调查结论", "事件描述");
+
+    /** 模板示例行：给出带单位的明确数值示例 */
+    public static final List<Object> TEMPLATE_SAMPLE_ROW = List.of(
+            "HIST-DEMO-001", "示例：京石高速K100追尾事故", "交通事故", "Ⅲ级", "京石分公司",
+            "2026-01-15 08:30:00", "2026-01-15 08:35:00", "2026-01-15 08:55:00",
+            "2026-01-15 10:10:00", "2026-01-15 11:00:00", "京石高速", "北京方向", "K100-K102",
+            "K100+200 处", "0", "2", "12.5", "3.2", "35000",
+            "雨天路滑", "后车未保持安全车距", "示例行，导入前请删除");
 
     private static final Set<String> LEVELS = Set.of("Ⅰ级", "Ⅱ级", "Ⅲ级", "Ⅳ级");
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("yyyyMM");
+    /** 业务时区：北京时间 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
 
     private final PlanEventMapper eventMapper;
     private final PlanEventLogMapper logMapper;
@@ -64,12 +76,56 @@ public class HistoricalEventImportService {
     private final PlatformTransactionManager transactionManager;
 
     /**
-     * 导入一行 Excel 数据。
+     * 导入一行 Excel 数据。构造时归一化表头（去掉金额单位后缀），
+     * 使新旧模板（「直接经济损失」/「直接经济损失（万元）」）都能正确取值。
      *
-     * @param row 行号与单元格
-     * @return 事件ID
+     * @param rowNumber 行号
+     * @param values    表头 → 单元格文本
      */
     public record ExcelRow(int rowNumber, Map<String, String> values) {
+
+        public ExcelRow {
+            Map<String, String> normalized = new LinkedHashMap<>();
+            if (values != null) {
+                values.forEach((key, value) -> normalized.put(canonicalHeader(key), value));
+            }
+            values = normalized;
+        }
+    }
+
+    /**
+     * 归一化表头：去掉金额单位后缀与空白，兼容旧模板。
+     *
+     * @param header 原始表头
+     * @return 归一化表头
+     */
+    public static String canonicalHeader(String header) {
+        if (header == null) {
+            return "";
+        }
+        String value = header.strip();
+        for (String unit : List.of("（万元）", "(万元)", "（元）", "(元)")) {
+            if (value.endsWith(unit)) {
+                value = value.substring(0, value.length() - unit.length()).strip();
+            }
+        }
+        return value;
+    }
+
+    /**
+     * 校验导入文件表头是否包含模板全部列（兼容带单位与不带单位的写法）。
+     *
+     * @param header 文件实际表头
+     * @return 是否通过
+     */
+    public static boolean acceptsHeader(List<String> header) {
+        if (header == null || header.isEmpty()) {
+            return false;
+        }
+        List<String> actual = header.stream().map(HistoricalEventImportService::canonicalHeader).toList();
+        return TEMPLATE_HEADERS.stream()
+                .map(HistoricalEventImportService::canonicalHeader)
+                .allMatch(actual::contains);
     }
 
     /**
@@ -132,9 +188,11 @@ public class HistoricalEventImportService {
         BigDecimal indirectLoss = decimal(cells, "间接经济损失", rowNo);
         BigDecimal disposalCost = decimal(cells, "处置成本", rowNo);
 
-        LocalDateTime reportedFinal = reportedAt == null ? occurredAt : reportedAt;
+        // 上报时间缺失保持 null，不再用发生时间伪造（避免污染响应时效统计）
+        LocalDateTime reportedFinal = reportedAt;
         LocalDateTime closedFinal = closedAt != null ? closedAt
-                : recoveredAt != null ? recoveredAt : arrivedAt != null ? arrivedAt : reportedFinal;
+                : recoveredAt != null ? recoveredAt : arrivedAt != null ? arrivedAt
+                : reportedAt != null ? reportedAt : occurredAt;
 
         PlanEvent event = new PlanEvent();
         event.setOrgId(orgId);
@@ -181,7 +239,7 @@ public class HistoricalEventImportService {
         outcome.setDataSource("HISTORY_IMPORT");
         outcome.setConfirmed(1);
         outcome.setConfirmedBy(bizScope.userId());
-        outcome.setConfirmedAt(LocalDateTime.now());
+        outcome.setConfirmedAt(LocalDateTime.now(BUSINESS_ZONE));
         outcomeMapper.insert(outcome);
 
         PlanEventLog timeline = new PlanEventLog();
@@ -191,7 +249,7 @@ public class HistoricalEventImportService {
         timeline.setTitle("历史事件导入");
         timeline.setContent("外部事件编号：" + externalNo + "；来源：" + text(cells, "所属单位"));
         timeline.setOperator("历史导入");
-        timeline.setLogTime(LocalDateTime.now());
+        timeline.setLogTime(LocalDateTime.now(BUSINESS_ZONE));
         logMapper.insert(timeline);
 
         if (disposalCost != null && disposalCost.compareTo(BigDecimal.ZERO) > 0) {
@@ -221,9 +279,9 @@ public class HistoricalEventImportService {
         task.setCostStatus("CONFIRMED");
         task.setLossStatus("NONE");
         task.setEvaluatorId(bizScope.userId());
-        task.setEvaluatedAt(LocalDateTime.now());
+        task.setEvaluatedAt(LocalDateTime.now(BUSINESS_ZONE));
         task.setConfirmedBy(bizScope.userId());
-        task.setConfirmedAt(LocalDateTime.now());
+        task.setConfirmedAt(LocalDateTime.now(BUSINESS_ZONE));
         taskMapper.insert(task);
 
         EvalCostItem item = new EvalCostItem();
@@ -302,10 +360,17 @@ public class HistoricalEventImportService {
     }
 
     private String nextLossTaskNo() {
-        String prefix = "SS-" + LocalDate.now().format(MONTH) + "-";
-        long count = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
-                .likeRight(EvalTask::getTaskNo, prefix));
-        return prefix + String.format("%03d", count + 1);
+        String prefix = "SS-" + LocalDate.now(BUSINESS_ZONE).format(MONTH) + "-";
+        String maxNo = taskMapper.selectMaxTaskNo(prefix);
+        int next = 1;
+        if (StringUtils.hasText(maxNo) && maxNo.length() > prefix.length()) {
+            try {
+                next = Integer.parseInt(maxNo.substring(prefix.length())) + 1;
+            } catch (NumberFormatException ignored) {
+                // 非标准编号不参与序号计算
+            }
+        }
+        return prefix + String.format("%03d", next);
     }
 
     private ImportFailureVO failure(ExcelRow row, String reason) {

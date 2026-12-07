@@ -90,6 +90,8 @@ public class SysDeptServiceImpl implements SysDeptService {
             throw new ServiceException("部门ID不能为空");
         }
         SysDept before = getRequired(request.getDeptId());
+        // 先校验原机构可写，阻断 B 机构劫持 A 机构部门（IDOR）
+        orgDataScope.assertWritable(before.getOrgId());
         checkOrg(request.getOrgId());
         orgDataScope.assertWritable(request.getOrgId());
         checkStatus(request.getStatus());

@@ -24,6 +24,13 @@ public interface SysRoleMenuMapper extends BaseMapper<SysRoleMenu> {
     @Select("SELECT menu_id FROM sys_role_menu WHERE role_id = #{roleId} ORDER BY menu_id")
     List<Long> selectMenuIdsByRoleId(@Param("roleId") Long roleId);
 
+    /** 查询用户通过启用角色实际获授的菜单ID（用于越权分配拦截） */
+    @Select("SELECT DISTINCT rm.menu_id FROM sys_user_role ur " +
+            "JOIN sys_role r ON r.role_id = ur.role_id AND r.deleted = 0 AND r.status = 1 " +
+            "JOIN sys_role_menu rm ON rm.role_id = ur.role_id " +
+            "WHERE ur.user_id = #{userId} ORDER BY rm.menu_id")
+    List<Long> selectGrantedMenuIdsByUserId(@Param("userId") Long userId);
+
     /** 查询用户授权菜单，并始终附带无权限要求的顶级业务模块目录。 */
     @Select("SELECT * FROM (" +
             "SELECT DISTINCT m.* FROM sys_user_role ur " +

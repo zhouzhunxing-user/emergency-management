@@ -22,7 +22,7 @@ public class VisualAnalysisController {
     private final VisualAnalysisService analysisService;
 
     @PostMapping("/analyze")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAuthority('emg:visual:analysis:list')")
     public ApiResult<AnalysisResultVO> analyze(@RequestBody AnalysisRequest request) {
         return ApiResult.ok(analysisService.analyze(request));
     }

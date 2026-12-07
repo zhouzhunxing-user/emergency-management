@@ -29,7 +29,10 @@ public class IntegrationCapabilityVO {
     /** 模式 MOCK/LIVE/SELF */
     private String mode;
 
-    /** 状态 LIVE/MOCK/NOT_CONNECTED */
+    /** 接入类型 SELF=本系统自建 / INBOUND=外部推送 / OUTBOUND=本系统调用 / NONE=未接入 */
+    private String kind;
+
+    /** 状态 LIVE/MOCK/MANUAL_IMPORT/NOT_CONNECTED */
     private String status;
 
     /** 状态中文说明 */

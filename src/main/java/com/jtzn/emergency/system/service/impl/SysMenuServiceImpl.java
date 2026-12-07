@@ -36,18 +36,54 @@ public class SysMenuServiceImpl implements SysMenuService {
 
     /** 与前端 views 目录及系统管理页面契约保持一致的有效组件键。 */
     private static final List<String> COMPONENTS = List.of(
+            // 首页
             "dashboard/DashboardView",
+            // 值班值守
             "duty/DutyRecordList",
             "duty/ScheduleView",
             "duty/AttendanceView",
-            "placeholder/ModulePlaceholder",
+            "duty/AssuranceView",
+            "duty/CommunicationView",
+            "duty/HandoverView",
+            "duty/PatrolView",
+            // 应急资源
+            "resource/ResourceOverviewView",
+            "resource/ResourceLedgerView",
+            "resource/ResourceMaterialsView",
+            "resource/ResourceKnowledgeView",
+            "resource/ResourceShareView",
+            // 应急预案
+            "plan/PlanLibraryView",
+            "plan/PlanEditorView",
+            "plan/PlanGenerateView",
+            "plan/PlanTemplateView",
+            "plan/PlanTraceView",
+            // 评估复盘
+            "evaluation/EvaluationOverviewView",
+            "evaluation/EvaluationSystemView",
+            "evaluation/EvaluationCapabilityView",
+            "evaluation/EvaluationPlanView",
+            "evaluation/EvaluationEffectView",
+            "evaluation/EvaluationLossView",
+            // 可视化
+            "visualization/VisualDashboardView",
+            "visualization/VisualQueryView",
+            "visualization/VisualAnalysisView",
+            "visualization/VisualMapView",
+            "visualization/ReportView",
+            "visualization/ReportPrintView",
+            // 配置中心
             "config/BusinessConfigView",
+            // 系统管理
             "system/UserManagementView",
             "system/OrgManagementView",
             "system/DeptManagementView",
             "system/RoleManagementView",
             "system/MenuManagementView",
-            "system/DictManagementView"
+            "system/DictManagementView",
+            "system/AuditLogView",
+            // 兜底占位
+            "placeholder/ModulePlaceholder"
     );
 
     private static final List<String> ICONS = List.of(

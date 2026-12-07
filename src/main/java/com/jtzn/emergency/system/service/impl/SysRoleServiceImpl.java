@@ -22,8 +22,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -79,6 +81,10 @@ public class SysRoleServiceImpl implements SysRoleService {
         }
         SysRole before = getRequired(request.getRoleId());
         if (ADMIN_ROLE_CODE.equals(before.getRoleCode())) {
+            // 封死非超管篡改内置角色的 dataScope / 状态 / 编码
+            if (!orgDataScope.isPlatformAdmin()) {
+                throw new ServiceException("只有系统管理员可以修改 SYS_ADMIN 角色");
+            }
             if (!ADMIN_ROLE_CODE.equals(request.getRoleCode())) {
                 throw new ServiceException("内置 SYS_ADMIN 角色编码不能修改");
             }
@@ -142,6 +148,7 @@ public class SysRoleServiceImpl implements SysRoleService {
             }
         }
         List<Long> ids = menuIds.stream().filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        assertWithinOwnMenus(ids);
         List<SysMenu> menus = ids.isEmpty() ? List.of() : menuMapper.selectBatchIds(ids);
         if (menus.size() != ids.size()) {
             throw new ServiceException("菜单不存在或已被删除");
@@ -161,10 +168,29 @@ public class SysRoleServiceImpl implements SysRoleService {
     }
 
     /**
+     * 非平台超管分配菜单时，禁止分配自身未获授的菜单（防止权限自提权）。
+     *
+     * @param menuIds 待分配菜单ID
+     */
+    private void assertWithinOwnMenus(List<Long> menuIds) {
+        if (menuIds == null || menuIds.isEmpty() || orgDataScope.isPlatformAdmin()) {
+            return;
+        }
+        Long currentUserId = SecurityUtils.getCurrentUserId().orElse(null);
+        if (currentUserId == null) {
+            throw new ServiceException("不能分配超出自身权限范围的菜单");
+        }
+        Set<Long> granted = new HashSet<>(roleMenuMapper.selectGrantedMenuIdsByUserId(currentUserId));
+        boolean overflow = menuIds.stream().anyMatch(menuId -> !granted.contains(menuId));
+        if (overflow) {
+            throw new ServiceException("不能分配超出自身权限范围的菜单");
+        }
+    }
+
+    /**
      * 获取角色。
      */
-    private SysRole getRequired(Long roleId) {
-        SysRole role = roleMapper.selectById(roleId);
+    private SysRole getRequired(Long roleId) {        SysRole role = roleMapper.selectById(roleId);
         if (role == null) {
             throw new ServiceException("角色不存在或已被删除");
         }

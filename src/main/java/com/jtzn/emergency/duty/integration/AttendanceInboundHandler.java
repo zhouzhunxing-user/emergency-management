@@ -54,7 +54,8 @@ public class AttendanceInboundHandler
         AttendancePushRequest request = new AttendancePushRequest();
         request.setBatchNo(context.batchNo());
         request.setRecords(records);
-        AttendancePushResultVO vo = attendanceService.ingest(request, "EXTERNAL");
+        // 外部应用只能推送到自身绑定机构的员工考勤，严格限定 allowedOrgId
+        AttendancePushResultVO vo = attendanceService.ingest(request, "EXTERNAL", context.orgId());
         IngestResult result = new IngestResult(vo.getTotal());
         result.setSuccess(vo.getSuccess());
         if (vo.getFailed() > 0) {

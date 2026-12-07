@@ -1,10 +1,12 @@
 package com.jtzn.emergency.integration.controller;
 
 import com.jtzn.emergency.common.ApiResult;
+import com.jtzn.emergency.integration.entity.IntegrationOutboundLog;
 import com.jtzn.emergency.integration.entity.IntegrationSyncLog;
 import com.jtzn.emergency.integration.pojo.IntegrationCapabilityVO;
 import com.jtzn.emergency.integration.pojo.IntegrationPushResultVO;
 import com.jtzn.emergency.integration.service.IntegrationImportService;
+import com.jtzn.emergency.integration.service.IntegrationOutboundLogService;
 import com.jtzn.emergency.integration.service.IntegrationStatusService;
 import com.jtzn.emergency.integration.service.IntegrationSyncLogService;
 import lombok.RequiredArgsConstructor;
@@ -32,6 +34,7 @@ public class IntegrationStatusController {
 
     private final IntegrationStatusService statusService;
     private final IntegrationSyncLogService syncLogService;
+    private final IntegrationOutboundLogService outboundLogService;
     private final IntegrationImportService importService;
 
     /**
@@ -58,6 +61,21 @@ public class IntegrationStatusController {
             @RequestParam(required = false) String capability,
             @RequestParam(required = false) Integer limit) {
         return ApiResult.ok(syncLogService.list(capability, limit));
+    }
+
+    /**
+     * 出站调用记录。
+     *
+     * @param capability 能力编码，可空
+     * @param limit      条数
+     * @return 出站日志
+     */
+    @GetMapping("/outbound-logs")
+    @PreAuthorize("hasAuthority('emg:config:integration:log')")
+    public ApiResult<List<IntegrationOutboundLog>> outboundLogs(
+            @RequestParam(required = false) String capability,
+            @RequestParam(required = false) Integer limit) {
+        return ApiResult.ok(outboundLogService.list(capability, limit));
     }
 
     /**

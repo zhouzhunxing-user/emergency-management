@@ -28,6 +28,7 @@ import com.jtzn.emergency.resource.mapper.ResourceStockMoveMapper;
 import com.jtzn.emergency.resource.mapper.ResourceTransferLogMapper;
 import com.jtzn.emergency.resource.mapper.ResourceTransferMapper;
 import com.jtzn.emergency.resource.mapper.ResourceWarehouseMapper;
+import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysOrg;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import lombok.RequiredArgsConstructor;
@@ -201,14 +202,32 @@ public class ResourceMaterialService {
      */
     @Transactional(rollbackFor = Exception.class)
     public void applyIotStock(Long orgId, WarehouseIotRecord record) {
+        applyIotStock(orgId, record, "PUSH");
+    }
+
+    /**
+     * 应用仓储库存变更，区分外部实时推送与手工表格导入。
+     * <p>
+     * 手工导入（source=IMPORT）只落库存与流水，绝不把仓库标成物联在线、也不把物资数据来源改成 IOT，
+     * 避免手工补录冒充已接入物联中台。
+     *
+     * @param orgId  数据归属机构
+     * @param record 库存记录
+     * @param source 来源 PUSH / IMPORT
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void applyIotStock(Long orgId, WarehouseIotRecord record, String source) {
         if (orgId == null || record == null) {
             throw new ServiceException("物联库存记录不能为空");
         }
+        boolean manual = "IMPORT".equalsIgnoreCase(source);
         ResourceWarehouse warehouse = resolveIotWarehouse(orgId, record);
         if (warehouse == null) {
             throw new ServiceException("仓库未匹配，请先在仓库台账中维护");
         }
-        warehouse.setIotStatus("ONLINE");
+        if (!manual) {
+            warehouse.setIotStatus("ONLINE");
+        }
         warehouse.setLastSync(LocalDateTime.now(BUSINESS_ZONE).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
         warehouseMapper.updateById(warehouse);
         boolean hasMaterial = record.getMaterialId() != null || StringUtils.hasText(record.getMaterialName());
@@ -231,22 +250,34 @@ public class ResourceMaterialService {
         if (StringUtils.hasText(record.getBatchNo())) {
             material.setBatchNo(record.getBatchNo());
         }
-        material.setDataSource("IOT");
+        if (!manual) {
+            material.setDataSource("IOT");
+        }
         materialMapper.updateById(material);
         ResourceStockMove move = new ResourceStockMove();
         move.setOrgId(orgId);
-        move.setMoveNo(nextMoveNo(orgId, "IOT-"));
+        move.setMoveNo(nextMoveNo(orgId, manual ? "IMP-" : "IOT-"));
         move.setMoveType(after.compareTo(before) > 0 ? "IN" : "OUT");
         move.setMaterialId(material.getMaterialId());
         move.setQuantity(after.subtract(before).abs());
         move.setBatchNo(record.getBatchNo());
         move.setWarehouseId(warehouse.getWarehouseId());
-        move.setOperator("物联中台");
+        move.setOperator(manual ? currentOperator() : "物联中台");
         move.setMoveTime(record.getOccurredAt() == null ? LocalDateTime.now(BUSINESS_ZONE) : record.getOccurredAt());
         move.setStatus("ACCEPTED");
-        move.setDataSource("IOT");
-        move.setNote("物联库存同步：原库存 " + before.stripTrailingZeros().toPlainString() + material.getUnit());
+        move.setDataSource(manual ? "IMPORT" : "IOT");
+        move.setNote((manual ? "手工导表库存更新：原库存 " : "物联库存同步：原库存 ")
+                + before.stripTrailingZeros().toPlainString() + material.getUnit());
         moveMapper.insert(move);
+    }
+
+    /**
+     * 手工导入操作人：优先当前登录人，定时/无会话场景记为「手工导入」。
+     *
+     * @return 操作人展示名
+     */
+    private String currentOperator() {
+        return SecurityUtils.getCurrentUserId().map(String::valueOf).orElse("手工导入");
     }
 
     private ResourceWarehouse resolveIotWarehouse(Long orgId, WarehouseIotRecord record) {

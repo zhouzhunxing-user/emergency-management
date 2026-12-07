@@ -18,4 +18,22 @@ public class ImportFailureVO {
     private String externalNo;
     /** 失败原因 */
     private String reason;
+
+    /**
+     * 行号别名，前端统一用 rowNumber 展示。
+     *
+     * @return 行号
+     */
+    public Integer getRowNumber() {
+        return row;
+    }
+
+    /**
+     * 失败原因别名，前端统一用 message 展示。
+     *
+     * @return 失败原因
+     */
+    public String getMessage() {
+        return reason;
+    }
 }

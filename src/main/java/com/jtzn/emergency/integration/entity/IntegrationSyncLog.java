@@ -24,8 +24,14 @@ public class IntegrationSyncLog extends BaseEntity {
     @TableId(type = IdType.AUTO)
     private Long logId;
 
+    /** 归属机构ID（空表示平台级） */
+    private Long orgId;
+
     /** 能力编码 */
     private String capability;
+
+    /** 来源 PUSH=外部实时推送 / IMPORT=手工表格导入 */
+    private String source;
 
     /** 外部批次号 */
     private String batchNo;

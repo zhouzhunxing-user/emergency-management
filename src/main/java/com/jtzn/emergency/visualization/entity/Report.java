@@ -57,6 +57,10 @@ public class Report extends BaseEntity {
     @TableField(exist = false)
     private String orgName;
 
+    /** 关联对象中文说明，如「EV-20260115-001 · 京石高速追尾事故」 */
+    @TableField(exist = false)
+    private String relatedLabel;
+
     @TableField(exist = false)
     private List<AttachmentVO> attachments;
 

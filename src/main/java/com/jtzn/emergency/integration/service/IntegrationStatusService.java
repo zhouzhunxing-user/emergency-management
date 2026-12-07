@@ -24,6 +24,8 @@ public class IntegrationStatusService {
     public static final String STATUS_LIVE = "LIVE";
     /** 模拟 */
     public static final String STATUS_MOCK = "MOCK";
+    /** 仅手工导入，未接入外部自动推送 */
+    public static final String STATUS_MANUAL_IMPORT = "MANUAL_IMPORT";
     /** 未接入 */
     public static final String STATUS_NOT_CONNECTED = "NOT_CONNECTED";
 
@@ -47,7 +49,9 @@ public class IntegrationStatusService {
             IntegrationCapabilityVO vo = base(capability);
             switch (capability.getKind()) {
                 case SELF -> fillSelf(vo);
-                case INBOUND -> fillInbound(vo, capability, syncLogs.get(capability.name()));
+                case INBOUND -> fillInbound(vo, capability,
+                        IntegrationSyncLogService.latestOf(syncLogs, capability, IntegrationSyncLogService.SOURCE_PUSH),
+                        IntegrationSyncLogService.latestOf(syncLogs, capability, IntegrationSyncLogService.SOURCE_IMPORT));
                 case OUTBOUND -> fillOutbound(vo, capability, outboundLogs.get(capability.name()));
                 default -> fillNotConnected(vo, capability);
             }
@@ -63,6 +67,7 @@ public class IntegrationStatusService {
         vo.setProvider(capability.getProvider());
         vo.setAccessMode(capability.getAccessMode());
         vo.setUsage(capability.getUsage());
+        vo.setKind(capability.getKind().name());
         vo.setImportable(capability.isImportSupported());
         vo.setImportFormat(capability.getImportFormat() == null ? null : capability.getImportFormat().name());
         vo.setDemoEnabled(capability == ExternalCapability.ATTENDANCE && demoEnabled);
@@ -76,23 +81,53 @@ public class IntegrationStatusService {
         vo.setNote("本系统自建，不依赖外部平台");
     }
 
-    private void fillInbound(IntegrationCapabilityVO vo, ExternalCapability capability, IntegrationSyncLog log) {
+    /**
+     * 入站能力状态：真实推送与手工导入严格分离，手工导入不得显示为「已接入」。
+     *
+     * @param vo         状态行
+     * @param capability 能力
+     * @param pushLog    最新一条外部推送日志
+     * @param importLog  最新一条手工导入日志
+     */
+    private void fillInbound(IntegrationCapabilityVO vo, ExternalCapability capability,
+                             IntegrationSyncLog pushLog, IntegrationSyncLog importLog) {
         vo.setMode("PUSH");
-        if (log == null) {
-            vo.setStatus(STATUS_NOT_CONNECTED);
-            vo.setStatusText("未接入");
-            vo.setNote("尚未收到外部推送，推送地址 /open/integration/" + capability.name() + "/push");
+        boolean pushOk = pushLog != null && !"FAILED".equals(pushLog.getStatus());
+        if (pushOk) {
+            vo.setLastSyncTime(pushLog.getReceivedAt());
+            vo.setLastResult(pushLog.getStatus());
+            vo.setLastMessage(pushLog.getErrorMsg());
+            vo.setStatus(STATUS_LIVE);
+            vo.setStatusText("已接入");
             return;
         }
-        vo.setLastSyncTime(log.getReceivedAt());
-        vo.setLastResult(log.getStatus());
-        vo.setLastMessage(log.getErrorMsg());
-        boolean failed = "FAILED".equals(log.getStatus());
-        vo.setStatus(failed ? STATUS_NOT_CONNECTED : STATUS_LIVE);
-        vo.setStatusText(failed ? "未接入" : "已接入");
-        if (failed) {
-            vo.setNote("最近一次推送全部失败");
+        boolean importOk = importLog != null && !"FAILED".equals(importLog.getStatus());
+        if (importOk) {
+            vo.setLastSyncTime(importLog.getReceivedAt());
+            vo.setLastResult(importLog.getStatus());
+            vo.setLastMessage(importLog.getErrorMsg());
+            vo.setStatus(STATUS_MANUAL_IMPORT);
+            vo.setStatusText("手工导入");
+            vo.setNote("当前通过手工导表录入，尚未接入外部自动推送");
+            return;
         }
+        if (pushLog != null) {
+            vo.setLastSyncTime(pushLog.getReceivedAt());
+            vo.setLastResult(pushLog.getStatus());
+            vo.setLastMessage(pushLog.getErrorMsg());
+            vo.setStatus(STATUS_NOT_CONNECTED);
+            vo.setStatusText("未接入");
+            vo.setNote("最近一次推送全部失败");
+            return;
+        }
+        if (importLog != null) {
+            vo.setLastSyncTime(importLog.getReceivedAt());
+            vo.setLastResult(importLog.getStatus());
+            vo.setLastMessage(importLog.getErrorMsg());
+        }
+        vo.setStatus(STATUS_NOT_CONNECTED);
+        vo.setStatusText("未接入");
+        vo.setNote("尚未收到外部推送，推送地址 /open/integration/" + capability.name() + "/push");
     }
 
     private void fillOutbound(IntegrationCapabilityVO vo, ExternalCapability capability, IntegrationOutboundLog log) {

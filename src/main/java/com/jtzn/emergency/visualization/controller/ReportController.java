@@ -44,13 +44,13 @@ public class ReportController {
     private final StatReportService statReportService;
 
     @PostMapping("/page")
-    @PreAuthorize("hasAnyAuthority('visual:report:list', 'eval:task:view', 'eval:report:generate', 'emg:evaluation:overview:list', 'emg:evaluation:system:list', 'emg:evaluation:capability:list', 'emg:evaluation:plan:list', 'emg:evaluation:effect:list', 'emg:evaluation:loss:list')")
+    @PreAuthorize("hasAnyAuthority('visual:report:list', 'emg:visual:report:list', 'eval:task:view', 'eval:report:generate', 'emg:evaluation:overview:list', 'emg:evaluation:system:list', 'emg:evaluation:capability:list', 'emg:evaluation:plan:list', 'emg:evaluation:effect:list', 'emg:evaluation:loss:list')")
     public ApiResult<PageResult<Report>> page(@RequestBody(required = false) ReportPageQuery request) {
         return ApiResult.ok(reportService.page(request));
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('visual:report:list', 'eval:task:view', 'eval:report:generate', 'emg:evaluation:overview:list', 'emg:evaluation:system:list', 'emg:evaluation:capability:list', 'emg:evaluation:plan:list', 'emg:evaluation:effect:list', 'emg:evaluation:loss:list')")
+    @PreAuthorize("hasAnyAuthority('visual:report:list', 'emg:visual:report:list', 'eval:task:view', 'eval:report:generate', 'emg:evaluation:overview:list', 'emg:evaluation:system:list', 'emg:evaluation:capability:list', 'emg:evaluation:plan:list', 'emg:evaluation:effect:list', 'emg:evaluation:loss:list')")
     public ApiResult<Report> detail(@PathVariable Long id) {
         return ApiResult.ok(reportService.get(id));
     }
@@ -128,13 +128,13 @@ public class ReportController {
     }
 
     @PostMapping("/stat/preview")
-    @PreAuthorize("hasAuthority('visual:report:list')")
+    @PreAuthorize("hasAnyAuthority('visual:report:list', 'emg:visual:report:list')")
     public ApiResult<StatReportPreviewVO> statPreview(@RequestBody StatReportRequest request) {
         return ApiResult.ok(statReportService.preview(request));
     }
 
     @PostMapping("/stat/export")
-    @PreAuthorize("hasAuthority('visual:export')")
+    @PreAuthorize("hasAnyAuthority('visual:export', 'visual:report:export')")
     public ResponseEntity<byte[]> statExport(@RequestBody StatReportRequest request) {
         byte[] content = statReportService.export(request);
         return ResponseEntity.ok()

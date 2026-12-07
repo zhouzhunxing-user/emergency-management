@@ -41,7 +41,9 @@ public class VisualStatController {
     private final VisualStatExportService exportService;
 
     @GetMapping("/options")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAnyAuthority('emg:visual:dashboard:list', 'emg:visual:query:list', "
+            + "'emg:visual:analysis:list', 'emg:visual:map:list', 'emg:visual:report:list', "
+            + "'visual:report:list')")
     public ApiResult<VisualStatOptionsVO> options() {
         VisualStatOptionsVO vo = new VisualStatOptionsVO();
         vo.setCategories(statService.categories());
@@ -51,31 +53,41 @@ public class VisualStatController {
     }
 
     @PostMapping("/summary")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAnyAuthority('emg:visual:dashboard:list', 'emg:visual:query:list', "
+            + "'emg:visual:analysis:list', 'emg:visual:map:list', 'emg:visual:report:list', "
+            + "'visual:report:list')")
     public ApiResult<EventStatSummaryVO> summary(@RequestBody(required = false) EventStatQuery query) {
         return ApiResult.ok(statService.summary(query));
     }
 
     @PostMapping("/trend")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAnyAuthority('emg:visual:dashboard:list', 'emg:visual:query:list', "
+            + "'emg:visual:analysis:list', 'emg:visual:map:list', 'emg:visual:report:list', "
+            + "'visual:report:list')")
     public ApiResult<List<EventStatTrendVO>> trend(@RequestBody(required = false) EventStatQuery query) {
         return ApiResult.ok(statService.trend(query));
     }
 
     @PostMapping("/group")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAnyAuthority('emg:visual:dashboard:list', 'emg:visual:query:list', "
+            + "'emg:visual:analysis:list', 'emg:visual:map:list', 'emg:visual:report:list', "
+            + "'visual:report:list')")
     public ApiResult<List<EventStatGroupVO>> group(@RequestBody(required = false) EventStatQuery query) {
         return ApiResult.ok(statService.groupBy(query));
     }
 
     @PostMapping("/region-risk")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAnyAuthority('emg:visual:dashboard:list', 'emg:visual:query:list', "
+            + "'emg:visual:analysis:list', 'emg:visual:map:list', 'emg:visual:report:list', "
+            + "'visual:report:list')")
     public ApiResult<List<EventStatRegionVO>> regionRisk(@RequestBody(required = false) EventStatQuery query) {
         return ApiResult.ok(statService.regionRisk(query));
     }
 
     @PostMapping("/events/page")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAnyAuthority('emg:visual:dashboard:list', 'emg:visual:query:list', "
+            + "'emg:visual:analysis:list', 'emg:visual:map:list', 'emg:visual:report:list', "
+            + "'visual:report:list')")
     public ApiResult<PageResult<EventStatRowVO>> events(@RequestBody(required = false) EventStatQuery query,
                                                         @RequestParam(defaultValue = "1") int pageNum,
                                                         @RequestParam(defaultValue = "20") int pageSize) {
