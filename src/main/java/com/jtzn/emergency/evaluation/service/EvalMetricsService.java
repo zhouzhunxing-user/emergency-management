@@ -711,9 +711,11 @@ public class EvalMetricsService {
         if (text.contains("下半年")) {
             return new DateRange(LocalDate.of(y, 7, 1), LocalDate.of(y, 12, 31));
         }
+        // 前端文案为“第一季度”，与后端“一季度”按同一季度下标并存匹配
         String[] quarters = {"一季度", "二季度", "三季度", "四季度"};
+        String[] quarterAliases = {"第一季度", "第二季度", "第三季度", "第四季度"};
         for (int i = 0; i < quarters.length; i++) {
-            if (text.contains(quarters[i])) {
+            if (text.contains(quarters[i]) || text.contains(quarterAliases[i])) {
                 int startMonth = i * 3 + 1;
                 LocalDate start = LocalDate.of(y, startMonth, 1);
                 return new DateRange(start, start.plusMonths(3).minusDays(1));

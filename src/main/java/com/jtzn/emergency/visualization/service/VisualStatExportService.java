@@ -100,8 +100,8 @@ public class VisualStatExportService {
         row.add(summary.getMajorCount());
         row.add(summary.getDirectLoss());
         row.add(summary.getDisposalCost());
-        row.add(summary.getAvgReportMinutes() == null ? BigDecimal.ZERO : summary.getAvgReportMinutes());
-        row.add(summary.getAvgDisposeMinutes() == null ? BigDecimal.ZERO : summary.getAvgDisposeMinutes());
+        row.add(summary.getAvgReportMinutes() == null ? "—" : summary.getAvgReportMinutes());
+        row.add(summary.getAvgDisposeMinutes() == null ? "—" : summary.getAvgDisposeMinutes());
         row.add(summary.getCasualtyCount());
         return List.of(row);
     }

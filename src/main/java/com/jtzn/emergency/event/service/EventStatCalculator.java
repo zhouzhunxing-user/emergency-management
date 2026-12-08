@@ -21,7 +21,11 @@ public final class EventStatCalculator {
     }
 
     /**
-     * 区域风险指数：事件数 × 7 + 较大及以上 × 18 + 直接损失 ÷ 8，最高 100。
+     * 区域风险指数：平滑渐近映射，{@code 100 × raw / (raw + 80)}，
+     * 其中 {@code raw = 7 × 事件数 + 18 × 较大及以上 + 直接损失 ÷ 8}。
+     * <p>
+     * 采用渐近曲线而非线性截断，避免十余起普通事件就全部顶格 100，
+     * 同时保留 45 / 70 阈值区间的区分度。
      *
      * @param eventCount 事件数
      * @param majorCount 较大及以上数量
@@ -29,11 +33,17 @@ public final class EventStatCalculator {
      * @return 风险指数，保留一位小数
      */
     public static BigDecimal riskIndex(long eventCount, long majorCount, BigDecimal directLoss) {
-        BigDecimal loss = directLoss == null ? BigDecimal.ZERO : directLoss;
-        BigDecimal value = BigDecimal.valueOf(eventCount).multiply(BigDecimal.valueOf(7))
+        BigDecimal loss = directLoss == null || directLoss.compareTo(BigDecimal.ZERO) < 0
+                ? BigDecimal.ZERO : directLoss;
+        BigDecimal raw = BigDecimal.valueOf(eventCount).multiply(BigDecimal.valueOf(7))
                 .add(BigDecimal.valueOf(majorCount).multiply(BigDecimal.valueOf(18)))
                 .add(loss.divide(BigDecimal.valueOf(8), 2, RoundingMode.HALF_UP));
-        return value.min(RISK_CAP).setScale(1, RoundingMode.HALF_UP);
+        if (raw.compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ZERO.setScale(1, RoundingMode.HALF_UP);
+        }
+        return raw.multiply(RISK_CAP)
+                .divide(raw.add(BigDecimal.valueOf(80)), 1, RoundingMode.HALF_UP)
+                .min(RISK_CAP);
     }
 
     /**

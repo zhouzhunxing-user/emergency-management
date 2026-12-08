@@ -2,10 +2,13 @@ package com.jtzn.emergency.visualization.algorithm;
 
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 趋势分析算法：一次指数平滑、同月季节因子与最小二乘线性回归。
@@ -54,8 +57,9 @@ public final class TrendAnalyzer {
             double value = values.get(index) == null ? 0 : values.get(index);
             level = alpha * value + (1 - alpha) * level;
         }
-        Map<Integer, Double> factors = values.size() >= SEASONAL_MIN_MONTHS
-                ? seasonalFactors(months, values) : Map.of();
+        // 仅当真实跨度足够长且非零观测横跨至少 2 个年份时才启用季节因子
+        Map<Integer, Double> factors = seasonalEligible(months, values)
+                ? seasonalFactors(months, values) : Collections.emptyMap();
         YearMonth last = lastMonth(months);
         for (int step = 1; step <= periods; step++) {
             double forecast = level;
@@ -69,6 +73,34 @@ public final class TrendAnalyzer {
     }
 
     /**
+     * 是否启用季节因子：月份数达到 24 且非零观测覆盖至少 2 个不同年份。
+     * <p>
+     * 纯前导补 0 凑满 24 个月不应触发季节性，否则会把 0 值当成真实季节波动。
+     *
+     * @param months 月份标识，格式 yyyy-MM
+     * @param values 按月的事件数
+     * @return 满足条件返回 true
+     */
+    public static boolean seasonalEligible(List<String> months, List<Double> values) {
+        if (months == null || values == null || months.size() != values.size()
+                || values.size() < SEASONAL_MIN_MONTHS) {
+            return false;
+        }
+        Set<Integer> years = new HashSet<>();
+        for (int index = 0; index < values.size(); index++) {
+            Double value = values.get(index);
+            if (value == null || value <= 0) {
+                continue;
+            }
+            YearMonth month = parseMonth(months.get(index));
+            if (month != null) {
+                years.add(month.getYear());
+            }
+        }
+        return years.size() >= 2;
+    }
+
+    /**
      * 同月季节因子：各月平均值除以整体平均值。
      *
      * @param months 月份标识，格式 yyyy-MM
@@ -77,7 +109,7 @@ public final class TrendAnalyzer {
      */
     public static Map<Integer, Double> seasonalFactors(List<String> months, List<Double> values) {
         if (months == null || values == null || months.size() != values.size() || values.isEmpty()) {
-            return Map.of();
+            return Collections.emptyMap();
         }
         Map<Integer, double[]> buckets = new LinkedHashMap<>();
         double total = 0;
@@ -93,11 +125,11 @@ public final class TrendAnalyzer {
             total += value;
         }
         if (buckets.isEmpty()) {
-            return Map.of();
+            return Collections.emptyMap();
         }
         double overall = total / values.size();
         if (overall <= 0) {
-            return Map.of();
+            return Collections.emptyMap();
         }
         Map<Integer, Double> factors = new HashMap<>();
         for (Map.Entry<Integer, double[]> entry : buckets.entrySet()) {

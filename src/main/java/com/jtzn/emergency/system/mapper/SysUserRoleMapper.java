@@ -30,6 +30,12 @@ public interface SysUserRoleMapper extends BaseMapper<SysUserRole> {
             "WHERE ur.user_id = #{userId} AND r.status = 1 ORDER BY r.role_code")
     List<String> selectRoleCodesByUserId(@Param("userId") Long userId);
 
+    /** 查询用户启用的角色名称，供前端直接展示真实角色 */
+    @Select("SELECT DISTINCT r.role_name FROM sys_user_role ur " +
+            "JOIN sys_role r ON r.role_id = ur.role_id AND r.deleted = 0 " +
+            "WHERE ur.user_id = #{userId} AND r.status = 1 ORDER BY r.role_id")
+    List<String> selectRoleNamesByUserId(@Param("userId") Long userId);
+
     /** 查询用户已拥有的角色数量 */
     @Select("SELECT COUNT(*) FROM sys_user_role WHERE user_id = #{userId}")
     int countByUserId(@Param("userId") Long userId);

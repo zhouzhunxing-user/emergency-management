@@ -27,6 +27,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -119,7 +120,7 @@ public class EvalImprovementService {
                 .orderByDesc(EvalImprovement::getImprovementId));
         List<Long> taskIds = rows.stream().map(EvalImprovement::getAssuranceTaskId)
                 .filter(Objects::nonNull).toList();
-        Map<Long, DutyAssuranceTask> tasks = taskIds.isEmpty() ? Map.of()
+        Map<Long, DutyAssuranceTask> tasks = taskIds.isEmpty() ? Collections.emptyMap()
                 : assuranceTaskMapper.selectBatchIds(taskIds).stream()
                 .collect(Collectors.toMap(DutyAssuranceTask::getTaskId, item -> item, (a, b) -> a));
         List<Map<String, Object>> result = new ArrayList<>();
@@ -150,7 +151,7 @@ public class EvalImprovementService {
                 .eq(EvalImprovement::getTaskId, taskId));
         List<Long> assuranceIds = rows.stream().map(EvalImprovement::getAssuranceTaskId)
                 .filter(Objects::nonNull).toList();
-        Map<Long, DutyAssuranceTask> tasks = assuranceIds.isEmpty() ? Map.of()
+        Map<Long, DutyAssuranceTask> tasks = assuranceIds.isEmpty() ? Collections.emptyMap()
                 : assuranceTaskMapper.selectBatchIds(assuranceIds).stream()
                 .collect(Collectors.toMap(DutyAssuranceTask::getTaskId, item -> item, (a, b) -> a));
         return rows.stream()

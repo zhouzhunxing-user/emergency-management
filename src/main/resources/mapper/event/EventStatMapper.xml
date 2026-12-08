@@ -12,9 +12,34 @@
         </if>
         <if test="q.from != null">AND e.occurred_at &gt;= #{q.from}</if>
         <if test="q.to != null">AND e.occurred_at &lt;= #{q.to}</if>
-        <if test="q.category != null and q.category != ''">AND e.category = #{q.category}</if>
-        <if test="q.level != null and q.level != ''">AND e.level = #{q.level}</if>
-        <if test="q.region != null and q.region != ''">AND e.region = #{q.region}</if>
+        <if test="q.category != null and q.category != ''">
+            <choose>
+                <when test="q.category == '__EMPTY__'">AND (e.category IS NULL OR TRIM(e.category) = '')</when>
+                <otherwise>AND TRIM(e.category) = #{q.category}</otherwise>
+            </choose>
+        </if>
+        <if test="q.level != null and q.level != ''">
+            <choose>
+                <when test="q.level == '__UNGRADED__' or q.level == '未定级'">
+                    AND (e.level IS NULL OR TRIM(e.level) = '')
+                </when>
+                <otherwise>AND TRIM(e.level) = #{q.level}</otherwise>
+            </choose>
+        </if>
+        <if test="q.region != null and q.region != ''">
+            <choose>
+                <when test="q.region == '__EMPTY__'">AND (e.region IS NULL OR TRIM(e.region) = '')</when>
+                <when test="q.region == '__OTHER__'">
+                    <if test="q.knownRegions != null and q.knownRegions.size() > 0">
+                        AND (e.region IS NULL OR TRIM(e.region) = '' OR TRIM(e.region) NOT IN
+                        <foreach collection="q.knownRegions" item="knownRegion" open="(" separator="," close=")">
+                            #{knownRegion}
+                        </foreach>)
+                    </if>
+                </when>
+                <otherwise>AND TRIM(e.region) = #{q.region}</otherwise>
+            </choose>
+        </if>
         <if test="q.lossBand != null and q.lossBand != ''">
             AND CASE
                 WHEN COALESCE(o.direct_loss, 0) &gt;= 50 THEN '重大'
@@ -26,6 +51,7 @@
         </if>
         <if test="q.road != null and q.road != ''">AND e.road = #{q.road}</if>
         <if test="q.includeHistory != null and q.includeHistory == false">AND e.is_history = 0</if>
+        <if test="q.majorOnly != null and q.majorOnly">AND e.level IN ('Ⅰ级', 'Ⅱ级', 'Ⅲ级')</if>
     </sql>
 
     <!-- 时间粒度表达式 -->
@@ -52,7 +78,7 @@
             SELECT ci.event_id AS event_id, SUM(ci.amount) AS cost
             FROM emg_eval_cost_item ci
             INNER JOIN emg_eval_task t ON t.task_id = ci.task_id AND t.deleted = 0
-                AND t.cost_status = 'CONFIRMED'
+                AND t.cost_status = 'CONFIRMED' AND t.status &lt;&gt; 'CANCELLED'
             WHERE ci.deleted = 0 AND ci.event_id IS NOT NULL
             GROUP BY ci.event_id
         ) c ON c.event_id = e.event_id
@@ -63,14 +89,25 @@
             COUNT(*) AS eventCount,
             COUNT(CASE WHEN e.level IN ('Ⅰ级', 'Ⅱ级', 'Ⅲ级') THEN 1 END) AS majorCount,
             COUNT(o.outcome_id) AS outcomeSampleCount,
-            COUNT(CASE WHEN e.reported_at IS NOT NULL AND e.occurred_at IS NOT NULL THEN 1 END) AS reportSampleCount,
-            AVG(CASE WHEN e.reported_at IS NOT NULL AND e.occurred_at IS NOT NULL
-                THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, e.reported_at) END) AS avgReportMinutes,
-            COUNT(o.arrived_at) AS arriveSampleCount,
+            COUNT(CASE WHEN e.occurred_at IS NOT NULL AND COALESCE(e.reported_at, o.reported_at) IS NOT NULL
+                AND TIMESTAMPDIFF(MINUTE, e.occurred_at, COALESCE(e.reported_at, o.reported_at)) &gt;= 0
+                THEN 1 END) AS reportSampleCount,
+            AVG(CASE WHEN e.occurred_at IS NOT NULL AND COALESCE(e.reported_at, o.reported_at) IS NOT NULL
+                AND TIMESTAMPDIFF(MINUTE, e.occurred_at, COALESCE(e.reported_at, o.reported_at)) &gt;= 0
+                THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, COALESCE(e.reported_at, o.reported_at)) END) AS avgReportMinutes,
+            COUNT(CASE WHEN o.arrived_at IS NOT NULL
+                AND COALESCE(e.reported_at, o.reported_at, e.occurred_at) IS NOT NULL
+                AND TIMESTAMPDIFF(MINUTE, COALESCE(e.reported_at, o.reported_at, e.occurred_at), o.arrived_at) &gt;= 0
+                THEN 1 END) AS arriveSampleCount,
             AVG(CASE WHEN o.arrived_at IS NOT NULL
-                THEN TIMESTAMPDIFF(MINUTE, COALESCE(e.reported_at, e.occurred_at), o.arrived_at) END) AS avgArriveMinutes,
-            COUNT(CASE WHEN o.recovered_at IS NOT NULL AND e.occurred_at IS NOT NULL THEN 1 END) AS disposeSampleCount,
-            AVG(CASE WHEN o.recovered_at IS NOT NULL
+                AND COALESCE(e.reported_at, o.reported_at, e.occurred_at) IS NOT NULL
+                AND TIMESTAMPDIFF(MINUTE, COALESCE(e.reported_at, o.reported_at, e.occurred_at), o.arrived_at) &gt;= 0
+                THEN TIMESTAMPDIFF(MINUTE, COALESCE(e.reported_at, o.reported_at, e.occurred_at), o.arrived_at) END) AS avgArriveMinutes,
+            COUNT(CASE WHEN e.occurred_at IS NOT NULL AND o.recovered_at IS NOT NULL
+                AND TIMESTAMPDIFF(MINUTE, e.occurred_at, o.recovered_at) &gt;= 0
+                THEN 1 END) AS disposeSampleCount,
+            AVG(CASE WHEN e.occurred_at IS NOT NULL AND o.recovered_at IS NOT NULL
+                AND TIMESTAMPDIFF(MINUTE, e.occurred_at, o.recovered_at) &gt;= 0
                 THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, o.recovered_at) END) AS avgDisposeMinutes,
             COUNT(o.direct_loss) AS lossSampleCount,
             COALESCE(SUM(o.direct_loss), 0) AS directLoss,
@@ -87,9 +124,11 @@
             <include refid="periodExpr"/> AS period,
             COUNT(*) AS eventCount,
             COUNT(CASE WHEN e.level IN ('Ⅰ级', 'Ⅱ级', 'Ⅲ级') THEN 1 END) AS majorCount,
-            AVG(CASE WHEN e.reported_at IS NOT NULL AND e.occurred_at IS NOT NULL
-                THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, e.reported_at) END) AS avgReportMinutes,
-            AVG(CASE WHEN o.recovered_at IS NOT NULL AND e.occurred_at IS NOT NULL
+            AVG(CASE WHEN e.occurred_at IS NOT NULL AND COALESCE(e.reported_at, o.reported_at) IS NOT NULL
+                AND TIMESTAMPDIFF(MINUTE, e.occurred_at, COALESCE(e.reported_at, o.reported_at)) &gt;= 0
+                THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, COALESCE(e.reported_at, o.reported_at)) END) AS avgReportMinutes,
+            AVG(CASE WHEN e.occurred_at IS NOT NULL AND o.recovered_at IS NOT NULL
+                AND TIMESTAMPDIFF(MINUTE, e.occurred_at, o.recovered_at) &gt;= 0
                 THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, o.recovered_at) END) AS avgDisposeMinutes
         <include refid="eventFromSimple"/>
         WHERE <include refid="eventFilter"/>
@@ -103,10 +142,11 @@
             <when test="q.groupBy == 'TIME'"><include refid="periodExpr"/> AS groupName, NULL AS subGroup</when>
             <when test="q.groupBy == 'REGION'">COALESCE(NULLIF(TRIM(e.region), ''), '') AS groupName, NULL AS subGroup</when>
             <when test="q.groupBy == 'LEVEL'">COALESCE(NULLIF(TRIM(e.level), ''), '未定级') AS groupName, NULL AS subGroup</when>
-            <when test="q.groupBy == 'TIME_TYPE'"><include refid="periodExpr"/> AS groupName, e.category AS subGroup</when>
+            <when test="q.groupBy == 'TIME_TYPE'"><include refid="periodExpr"/> AS groupName,
+                COALESCE(NULLIF(TRIM(e.category), ''), '') AS subGroup</when>
             <when test="q.groupBy == 'REGION_LEVEL'">COALESCE(NULLIF(TRIM(e.region), ''), '') AS groupName,
                 COALESCE(NULLIF(TRIM(e.level), ''), '未定级') AS subGroup</when>
-            <when test="q.groupBy == 'TYPE_LOSS'">e.category AS groupName,
+            <when test="q.groupBy == 'TYPE_LOSS'">COALESCE(NULLIF(TRIM(e.category), ''), '') AS groupName,
                 CASE
                     WHEN COALESCE(o.direct_loss, 0) &gt;= 50 THEN '重大'
                     WHEN COALESCE(o.direct_loss, 0) &gt;= 20 THEN '较大'
@@ -114,15 +154,17 @@
                     WHEN COALESCE(o.direct_loss, 0) &gt; 0 THEN '轻微'
                     ELSE '无损失'
                 END AS subGroup</when>
-            <otherwise>e.category AS groupName, NULL AS subGroup</otherwise>
+            <otherwise>COALESCE(NULLIF(TRIM(e.category), ''), '') AS groupName, NULL AS subGroup</otherwise>
         </choose>,
             COUNT(*) AS eventCount,
             COUNT(CASE WHEN e.level IN ('Ⅰ级', 'Ⅱ级', 'Ⅲ级') THEN 1 END) AS majorCount,
             COALESCE(SUM(o.direct_loss), 0) AS directLoss,
             COALESCE(SUM(c.cost), 0) AS disposalCost,
-            AVG(CASE WHEN e.reported_at IS NOT NULL AND e.occurred_at IS NOT NULL
-                THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, e.reported_at) END) AS avgReportMinutes,
-            AVG(CASE WHEN o.recovered_at IS NOT NULL AND e.occurred_at IS NOT NULL
+            AVG(CASE WHEN e.occurred_at IS NOT NULL AND COALESCE(e.reported_at, o.reported_at) IS NOT NULL
+                AND TIMESTAMPDIFF(MINUTE, e.occurred_at, COALESCE(e.reported_at, o.reported_at)) &gt;= 0
+                THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, COALESCE(e.reported_at, o.reported_at)) END) AS avgReportMinutes,
+            AVG(CASE WHEN e.occurred_at IS NOT NULL AND o.recovered_at IS NOT NULL
+                AND TIMESTAMPDIFF(MINUTE, e.occurred_at, o.recovered_at) &gt;= 0
                 THEN TIMESTAMPDIFF(MINUTE, e.occurred_at, o.recovered_at) END) AS avgDisposeMinutes,
             COALESCE(SUM(o.death_count), 0) + COALESCE(SUM(o.injury_count), 0) AS casualtyCount
         <include refid="eventFrom"/>
@@ -150,7 +192,7 @@
     <select id="selectRegionCategoryCounts" resultType="java.util.LinkedHashMap">
         SELECT
             COALESCE(NULLIF(TRIM(e.region), ''), '') AS regionName,
-            e.category AS category,
+            COALESCE(NULLIF(TRIM(e.category), ''), '') AS category,
             COUNT(*) AS categoryCount
         <include refid="eventFromSimple"/>
         WHERE <include refid="eventFilter"/>
@@ -193,9 +235,10 @@
     <select id="countEffectTasks" resultType="long">
         SELECT COUNT(DISTINCT t.event_id)
         FROM emg_plan_event e
-        LEFT JOIN emg_event_outcome o ON o.event_id = e.event_id AND o.deleted = 0 AND o.confirmed = 1
+        INNER JOIN emg_event_outcome o ON o.event_id = e.event_id AND o.deleted = 0 AND o.confirmed = 1
         INNER JOIN emg_eval_task t ON t.event_id = e.event_id AND t.deleted = 0
             AND t.eval_type = 'EFFECT' AND t.status IN ('CONFIRMED', 'REPORTED', 'ARCHIVED')
+            AND t.is_history = 0
         WHERE <include refid="eventFilter"/>
     </select>
 

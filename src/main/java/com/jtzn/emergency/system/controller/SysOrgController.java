@@ -30,7 +30,7 @@ public class SysOrgController {
 
     /** 机构树 */
     @GetMapping("/tree")
-    @PreAuthorize("hasAuthority('sys:org:list')")
+    @PreAuthorize("hasAnyAuthority('sys:org:list', 'sys:user:list', 'sys:dept:list', 'sys:role:list')")
     public ApiResult<List<SysOrg>> tree() {
         return ApiResult.ok(orgService.tree());
     }

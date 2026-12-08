@@ -7,6 +7,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 
 /** 自动归档不依赖用户会话，不删除记录；每个批次独立提交。 */
 @Slf4j
@@ -30,7 +31,7 @@ public class OperationLogArchiveJob {
             fixedDelayString = "${emergency.audit.archive.poll-ms:3600000}")
     public void run() {
         if (!policy.enabled()) return;
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(ZoneId.of("Asia/Shanghai"));
         LocalDateTime cutoff = now.minusDays(policy.keepDays());
         int total = 0;
         for (int i = 0; i < MAX_BATCHES; i++) {

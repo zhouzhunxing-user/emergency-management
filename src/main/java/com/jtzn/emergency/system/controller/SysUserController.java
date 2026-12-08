@@ -34,14 +34,14 @@ public class SysUserController {
 
     /** 用户列表 */
     @GetMapping("/list")
-    @PreAuthorize("hasAuthority('sys:user:list')")
+    @PreAuthorize("hasAnyAuthority('sys:user:list', 'sys:dept:list')")
     public ApiResult<List<SysUserVO>> list() {
         return ApiResult.ok(userService.list());
     }
 
     /** 用户选项 */
     @GetMapping("/options")
-    @PreAuthorize("hasAuthority('sys:user:list')")
+    @PreAuthorize("hasAnyAuthority('sys:user:list', 'sys:dept:list', 'emg:config:view')")
     public ApiResult<List<UserOption>> options() {
         return ApiResult.ok(userService.options());
     }

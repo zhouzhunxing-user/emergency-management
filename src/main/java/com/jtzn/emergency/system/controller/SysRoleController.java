@@ -31,7 +31,7 @@ public class SysRoleController {
 
     /** 角色列表 */
     @GetMapping("/list")
-    @PreAuthorize("hasAuthority('sys:role:list')")
+    @PreAuthorize("hasAnyAuthority('sys:role:list', 'sys:user:list', 'emg:config:view')")
     public ApiResult<List<SysRole>> list() {
         return ApiResult.ok(roleService.list());
     }

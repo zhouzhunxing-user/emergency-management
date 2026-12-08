@@ -2,6 +2,7 @@ package com.jtzn.emergency.event.service;
 
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.common.scope.BizScope;
+import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.event.mapper.EventStatMapper;
 import com.jtzn.emergency.event.pojo.request.EventStatQuery;
 import com.jtzn.emergency.event.pojo.response.EventStatGroupVO;
@@ -204,12 +205,13 @@ public class EventStatService {
         List<MetricCompareVO> result = new ArrayList<>();
         result.add(compareMetric("eventCount", "事件总数", "起", number(now.getEventCount()), number(base.getEventCount())));
         result.add(compareMetric("majorCount", "较大及以上", "起", number(now.getMajorCount()), number(base.getMajorCount())));
+        // 耗时类指标允许为空，保留 null 语义，不强转 0（否则“无样本”会被算成 0 分钟）
         result.add(compareMetric("avgReportMinutes", "平均上报时长", "分钟",
-                number(now.getAvgReportMinutes()), number(base.getAvgReportMinutes())));
+                decimal(now.getAvgReportMinutes()), decimal(base.getAvgReportMinutes())));
         result.add(compareMetric("avgArriveMinutes", "平均到场时长", "分钟",
-                number(now.getAvgArriveMinutes()), number(base.getAvgArriveMinutes())));
+                decimal(now.getAvgArriveMinutes()), decimal(base.getAvgArriveMinutes())));
         result.add(compareMetric("avgDisposeMinutes", "平均处置时长", "分钟",
-                number(now.getAvgDisposeMinutes()), number(base.getAvgDisposeMinutes())));
+                decimal(now.getAvgDisposeMinutes()), decimal(base.getAvgDisposeMinutes())));
         result.add(compareMetric("directLoss", "直接经济损失", "万元", now.getDirectLoss(), base.getDirectLoss()));
         result.add(compareMetric("indirectLoss", "间接经济损失", "万元", now.getIndirectLoss(), base.getIndirectLoss()));
         result.add(compareMetric("disposalCost", "处置成本", "万元", now.getDisposalCost(), base.getDisposalCost()));
@@ -223,11 +225,16 @@ public class EventStatService {
      * @return 类别列表
      */
     public List<String> categories() {
-        EventStatQuery query = prepare(new EventStatQuery());
+        // 类别下拉需要覆盖全部历史事件，不能套用默认近 12 个月窗口
+        EventStatQuery query = new EventStatQuery();
+        query.setOrgIds(bizScope.readableOrgIds());
+        query.setIncludeHistory(true);
         query.setCategory(null);
         query.setLevel(null);
         query.setRegion(null);
         query.setLossBand(null);
+        query.setFrom(null);
+        query.setTo(null);
         return statMapper.selectDistinctCategories(query);
     }
 
@@ -260,10 +267,22 @@ public class EventStatService {
                 ? prepared.getGranularity().strip().toUpperCase(Locale.ROOT) : "MONTH");
         prepared.setGroupBy(StringUtils.hasText(prepared.getGroupBy())
                 ? prepared.getGroupBy().strip().toUpperCase(Locale.ROOT) : "TYPE");
-        if (prepared.getFrom() == null || prepared.getTo() == null) {
-            LocalDate today = LocalDate.now(BUSINESS_ZONE);
+        // 只补缺失的一端，不覆盖调用方显式传入的单边条件
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
+        if (prepared.getFrom() == null) {
             prepared.setFrom(today.minusMonths(11).withDayOfMonth(1).atStartOfDay());
+        }
+        if (prepared.getTo() == null) {
             prepared.setTo(today.atTime(23, 59, 59));
+        }
+        if (prepared.getFrom().isAfter(prepared.getTo())) {
+            throw new ServiceException("开始时间不能晚于结束时间");
+        }
+        // knownRegions 只允许服务端注入，先清空前端传入值，防外部篡改
+        prepared.setKnownRegions(null);
+        if ("__OTHER__".equals(prepared.getRegion())) {
+            Set<String> known = regionService.knownRegionNames();
+            prepared.setKnownRegions(known == null ? List.of() : new ArrayList<>(known));
         }
         return prepared;
     }
@@ -273,6 +292,9 @@ public class EventStatService {
         EventStatQuery target = new EventStatQuery();
         BeanUtils.copyProperties(source, target);
         target.setOrgIds(source.getOrgIds() == null ? null : new ArrayList<>(source.getOrgIds()));
+        target.setMajorOnly(source.getMajorOnly());
+        // knownRegions 属于服务端内部字段，克隆时一律丢弃
+        target.setKnownRegions(null);
         return target;
     }
 
@@ -282,16 +304,21 @@ public class EventStatService {
         vo.setKey(key);
         vo.setLabel(label);
         vo.setUnit(unit);
-        BigDecimal now = current == null ? BigDecimal.ZERO : current;
-        BigDecimal base = baseline == null ? BigDecimal.ZERO : baseline;
-        vo.setCurrentValue(now);
-        vo.setBaselineValue(base);
-        vo.setDiff(now.subtract(base).setScale(2, RoundingMode.HALF_UP));
-        if (base.compareTo(BigDecimal.ZERO) == 0) {
-            vo.setNewAdded(now.compareTo(BigDecimal.ZERO) != 0);
+        vo.setCurrentValue(current);
+        vo.setBaselineValue(baseline);
+        if (current == null || baseline == null) {
+            // 任一期无样本：差值与变化率保持 null，前端显示“—”，不伪装成 0
+            vo.setDiff(null);
+            vo.setChangeRate(null);
+            vo.setNewAdded(false);
+            return vo;
+        }
+        vo.setDiff(current.subtract(baseline).setScale(2, RoundingMode.HALF_UP));
+        if (baseline.compareTo(BigDecimal.ZERO) == 0) {
+            vo.setNewAdded(current.compareTo(BigDecimal.ZERO) > 0);
         } else {
-            vo.setChangeRate(now.subtract(base).multiply(BigDecimal.valueOf(100))
-                    .divide(base, 1, RoundingMode.HALF_UP));
+            vo.setChangeRate(current.subtract(baseline).multiply(BigDecimal.valueOf(100))
+                    .divide(baseline, 1, RoundingMode.HALF_UP));
         }
         return vo;
     }
@@ -310,6 +337,11 @@ public class EventStatService {
 
     private String blankToNull(String value) {
         return StringUtils.hasText(value) ? value.strip() : null;
+    }
+
+    /** 可空时长转 BigDecimal，保留 null 语义 */
+    private BigDecimal decimal(Double value) {
+        return value == null ? null : BigDecimal.valueOf(value);
     }
 
     private BigDecimal number(Number value) {

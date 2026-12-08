@@ -49,6 +49,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -540,7 +541,7 @@ public class ResourceMaterialService {
                 .orderByDesc(ResourceStockMove::getCreateTime));
         Set<Long> materialIds = list.stream().map(ResourceStockMove::getMaterialId)
                 .filter(Objects::nonNull).collect(Collectors.toSet());
-        Map<Long, ResourceMaterial> materials = materialIds.isEmpty() ? Map.of()
+        Map<Long, ResourceMaterial> materials = materialIds.isEmpty() ? Collections.emptyMap()
                 : materialMapper.selectBatchIds(materialIds).stream()
                 .collect(Collectors.toMap(ResourceMaterial::getMaterialId, item -> item, (a, b) -> a));
         Map<Long, String> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
@@ -702,13 +703,13 @@ public class ResourceMaterialService {
         Set<Long> materialIds = list.stream().map(ResourceTransfer::getMaterialId)
                 .filter(Objects::nonNull).collect(Collectors.toSet());
         // 按调拨结果集批量查物资，跨机构调入方也能看到调出方物资名称、单位和可归还标记
-        Map<Long, ResourceMaterial> materials = materialIds.isEmpty() ? Map.of()
+        Map<Long, ResourceMaterial> materials = materialIds.isEmpty() ? Collections.emptyMap()
                 : materialMapper.selectBatchIds(materialIds).stream()
                 .collect(Collectors.toMap(ResourceMaterial::getMaterialId, item -> item, (a, b) -> a));
         Map<Long, PlanEvent> events = eventMap(list.stream().map(ResourceTransfer::getEventId).toList());
         Set<Long> receiveWarehouseIds = list.stream().map(ResourceTransfer::getReceiveWarehouseId)
                 .filter(Objects::nonNull).collect(Collectors.toSet());
-        Map<Long, String> receiveWarehouses = receiveWarehouseIds.isEmpty() ? Map.of()
+        Map<Long, String> receiveWarehouses = receiveWarehouseIds.isEmpty() ? Collections.emptyMap()
                 : warehouseMapper.selectBatchIds(receiveWarehouseIds).stream()
                 .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, ResourceWarehouse::getWarehouseName, (a, b) -> a));
         String key = keyword == null ? "" : keyword.strip();
@@ -1170,7 +1171,7 @@ public class ResourceMaterialService {
         if (items.isEmpty()) {
             throw new ServiceException("盘点明细为空，无法提交");
         }
-        Map<Long, BigDecimal> realMap = request.items() == null ? Map.of()
+        Map<Long, BigDecimal> realMap = request.items() == null ? Collections.emptyMap()
                 : request.items().stream().filter(item -> item.materialId() != null && item.realQty() != null)
                 .collect(Collectors.toMap(CheckItem::materialId, CheckItem::realQty, (a, b) -> a));
         Map<Long, ResourceMaterial> currentMaterials = materialMapper.selectBatchIds(
@@ -1225,7 +1226,7 @@ public class ResourceMaterialService {
         if (materials.isEmpty()) {
             throw new ServiceException("该仓库暂无物资，无法盘点");
         }
-        Map<Long, BigDecimal> realMap = request.items() == null ? Map.of()
+        Map<Long, BigDecimal> realMap = request.items() == null ? Collections.emptyMap()
                 : request.items().stream().filter(item -> item.materialId() != null && item.realQty() != null)
                 .collect(Collectors.toMap(CheckItem::materialId, CheckItem::realQty, (a, b) -> a));
         String method = StringUtils.hasText(request.checkMethod()) ? request.checkMethod() : "FULL";
@@ -1832,7 +1833,7 @@ public class ResourceMaterialService {
     private Map<Long, PlanEvent> eventMap(List<Long> eventIds) {
         Set<Long> ids = eventIds.stream().filter(Objects::nonNull).collect(Collectors.toSet());
         if (ids.isEmpty()) {
-            return Map.of();
+            return Collections.emptyMap();
         }
         return planEventMapper.selectBatchIds(ids).stream()
                 .collect(Collectors.toMap(PlanEvent::getEventId, Function.identity(), (a, b) -> a));

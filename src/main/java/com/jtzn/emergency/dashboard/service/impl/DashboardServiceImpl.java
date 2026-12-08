@@ -456,14 +456,16 @@ public class DashboardServiceImpl implements DashboardService {
             // 允许自审后，自己提交的事项也计入待复核
             addTodo(vo, "record-review", "待复核事项", "处理完毕待你验收", count, "/duty/records?scope=review");
         }
-        if (authorities.contains("emg:duty:handover:review")) {
+        if (authorities.contains("emg:duty:handover:review")
+                && authorities.contains("emg:duty:handover:list")) {
             long count = handoverMapper.selectCount(new LambdaQueryWrapper<DutyHandover>()
                     .eq(DutyHandover::getOrgId, orgId)
                     .eq(DutyHandover::getHandoverStatus, STATUS_REVIEW));
             addTodo(vo, "handover-review", "交接待审核", "交班已提交，等待主管审核", count,
                     "/duty/handovers");
         }
-        if (authorities.contains("emg:duty:handover:sign")) {
+        if (authorities.contains("emg:duty:handover:sign")
+                && authorities.contains("emg:duty:handover:list")) {
             long incomingReview = handoverMapper.selectCount(new LambdaQueryWrapper<DutyHandover>()
                     .eq(DutyHandover::getOrgId, orgId)
                     .eq(DutyHandover::getHandoverStatus, STATUS_REVIEW)
@@ -476,7 +478,8 @@ public class DashboardServiceImpl implements DashboardService {
                     .eq(DutyHandover::getIncomingLeaderId, userId));
             addTodo(vo, "handover-sign", "交接待签字", "逐项核对后签字归档", count, "/duty/handovers");
         }
-        if (authorities.contains("emg:duty:handover:create")) {
+        if (authorities.contains("emg:duty:handover:create")
+                && authorities.contains("emg:duty:handover:list")) {
             long count = handoverMapper.selectCount(new LambdaQueryWrapper<DutyHandover>()
                     .eq(DutyHandover::getOrgId, orgId)
                     .eq(DutyHandover::getHandoverStatus, STATUS_RETURNED)
@@ -484,14 +487,16 @@ public class DashboardServiceImpl implements DashboardService {
             addTodo(vo, "handover-revise", "交接退回补正", "按退回意见补充后重新提交", count,
                     "/duty/handovers");
         }
-        if (authorities.contains("emg:duty:attendance:approve")) {
+        if (authorities.contains("emg:duty:attendance:approve")
+                && authorities.contains("emg:duty:attendance:list")) {
             long count = applicationMapper.selectCount(new LambdaQueryWrapper<DutyAttendanceApplication>()
                     .eq(DutyAttendanceApplication::getOrgId, orgId)
                     .eq(DutyAttendanceApplication::getStatus, STATUS_PENDING));
             addTodo(vo, "attendance-approve", "考勤申请待审批", "请假、加班与异常申诉", count,
                     "/duty/attendance?applications=1&team=1");
         }
-        if (authorities.contains("emg:duty:patrol:review")) {
+        if (authorities.contains("emg:duty:patrol:review")
+                && authorities.contains("emg:duty:patrol:list")) {
             long count = patrolTaskMapper.selectCount(new LambdaQueryWrapper<DutyPatrolTask>()
                     .eq(DutyPatrolTask::getOrgId, orgId)
                     .eq(DutyPatrolTask::getPlanReviewStatus, STATUS_PENDING));
@@ -527,14 +532,16 @@ public class DashboardServiceImpl implements DashboardService {
             addTodo(vo, "transfer-work", "转接咨诉待办理", "按办理要求反馈承办结果", count,
                     "/duty/records?transfers=1&transferMine=1");
         }
-        if (authorities.contains("emg:duty:complaint:dispatch")) {
+        if (authorities.contains("emg:duty:complaint:dispatch")
+                && authorities.contains("emg:duty:comm:list")) {
             long count = complaintMapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
                     .eq(DutyComplaint::getOrgId, orgId)
                     .eq(DutyComplaint::getStatus, "ACCEPTED"));
             addTodo(vo, "complaint-dispatch", "投诉工单待分派", "受理后指派承办人并跟踪办理", count,
                     "/duty/communications?tab=COMPLAINTS");
         }
-        if (authorities.contains("emg:duty:complaint:work")) {
+        if (authorities.contains("emg:duty:complaint:work")
+                && authorities.contains("emg:duty:comm:list")) {
             long count = complaintMapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
                     .eq(DutyComplaint::getOrgId, orgId)
                     .eq(DutyComplaint::getAssigneeId, userId)
@@ -543,7 +550,8 @@ public class DashboardServiceImpl implements DashboardService {
             addTodo(vo, "complaint-work", "投诉工单待办理", "调查核实并反馈处理结果", count,
                     "/duty/communications?tab=COMPLAINTS");
         }
-        if (authorities.contains("emg:duty:assurance:work")) {
+        if (authorities.contains("emg:duty:assurance:work")
+                && authorities.contains("emg:duty:assurance:list")) {
             long count = assuranceTaskMapper.selectCount(new LambdaQueryWrapper<DutyAssuranceTask>()
                     .eq(DutyAssuranceTask::getOrgId, orgId)
                     .eq(DutyAssuranceTask::getOwnerId, userId)
@@ -551,7 +559,8 @@ public class DashboardServiceImpl implements DashboardService {
             addTodo(vo, "assurance-work", "保障任务待办理", "按任务要求推进并提交验收", count,
                     "/duty/assurance?scope=todo");
         }
-        if (authorities.contains("emg:duty:assurance:accept")) {
+        if (authorities.contains("emg:duty:assurance:accept")
+                && authorities.contains("emg:duty:assurance:list")) {
             long count = assuranceTaskMapper.selectCount(new LambdaQueryWrapper<DutyAssuranceTask>()
                     .eq(DutyAssuranceTask::getOrgId, orgId)
                     .eq(DutyAssuranceTask::getStatus, "PENDING_ACCEPT"));

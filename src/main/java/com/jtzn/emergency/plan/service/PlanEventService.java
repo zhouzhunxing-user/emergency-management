@@ -55,6 +55,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -1618,12 +1619,12 @@ public class PlanEventService {
         }
         Set<Long> materialIds = moves.stream().map(ResourceStockMove::getMaterialId)
                 .filter(Objects::nonNull).collect(java.util.stream.Collectors.toSet());
-        Map<Long, ResourceMaterial> materialMap = materialIds.isEmpty() ? Map.of()
+        Map<Long, ResourceMaterial> materialMap = materialIds.isEmpty() ? Collections.emptyMap()
                 : materialMapper.selectBatchIds(materialIds).stream()
                 .collect(java.util.stream.Collectors.toMap(ResourceMaterial::getMaterialId, m -> m, (a, b) -> a));
         Set<Long> warehouseIds = moves.stream().map(ResourceStockMove::getWarehouseId)
                 .filter(Objects::nonNull).collect(java.util.stream.Collectors.toSet());
-        Map<Long, String> warehouseMap = warehouseIds.isEmpty() ? Map.of()
+        Map<Long, String> warehouseMap = warehouseIds.isEmpty() ? Collections.emptyMap()
                 : warehouseMapper.selectBatchIds(warehouseIds).stream()
                 .collect(java.util.stream.Collectors.toMap(ResourceWarehouse::getWarehouseId,
                         ResourceWarehouse::getWarehouseName, (a, b) -> a));
@@ -1754,7 +1755,7 @@ public class PlanEventService {
                     needLookup.add(staffId);
                 }
             }
-            Map<Long, String> phones = needLookup.isEmpty() ? Map.of()
+            Map<Long, String> phones = needLookup.isEmpty() ? Collections.emptyMap()
                     : staffMapper.selectBatchIds(needLookup).stream()
                     .collect(java.util.stream.Collectors.toMap(RescueStaff::getStaffId,
                             s -> safe(s.getPhone()), (a, b) -> a));

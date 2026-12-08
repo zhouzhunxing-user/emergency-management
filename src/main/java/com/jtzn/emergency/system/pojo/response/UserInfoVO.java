@@ -29,6 +29,9 @@ public class UserInfoVO {
     /** 角色编码 */
     private List<String> roles = new ArrayList<>();
 
+    /** 角色名称，前端优先展示 */
+    private List<String> roleNames = new ArrayList<>();
+
     /** 动态菜单树 */
     private List<MenuVO> menus = new ArrayList<>();
 

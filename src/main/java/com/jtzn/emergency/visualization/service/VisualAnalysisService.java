@@ -16,7 +16,9 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -51,9 +53,19 @@ public class VisualAnalysisService {
         }
         LocalDateTime currentFrom = request.getCurrentFrom();
         LocalDateTime currentTo = request.getCurrentTo();
+        if (currentFrom.isAfter(currentTo)) {
+            throw new ServiceException("本期开始时间不能晚于结束时间");
+        }
         LocalDateTime baselineFrom = request.getBaselineFrom();
         LocalDateTime baselineTo = request.getBaselineTo();
-        if (baselineFrom == null || baselineTo == null) {
+        if ((baselineFrom == null) != (baselineTo == null)) {
+            // 只传一端视为残缺条件，直接拒绝，避免悄悄替换成自动推算区间
+            throw new ServiceException("请同时指定对比期开始与结束时间");
+        }
+        if (baselineFrom != null && baselineFrom.isAfter(baselineTo)) {
+            throw new ServiceException("对比期开始时间不能晚于结束时间");
+        }
+        if (baselineFrom == null) {
             long seconds = Math.max(Duration.between(currentFrom, currentTo).getSeconds(), 1);
             baselineTo = currentFrom.minusSeconds(1);
             baselineFrom = baselineTo.minusSeconds(seconds);
@@ -85,34 +97,68 @@ public class VisualAnalysisService {
 
     private void fillTrend(AnalysisResultVO result, LocalDateTime currentTo) {
         YearMonth endMonth = YearMonth.from(currentTo);
+        YearMonth todayMonth = YearMonth.from(LocalDate.now(ZoneId.of("Asia/Shanghai")));
+        boolean trimmed = false;
+        // 当月未走完时，残缺月会拉低指数平滑水平，拟合截止月退至上一个月
+        if (endMonth.equals(todayMonth)
+                && currentTo.toLocalDate().isBefore(todayMonth.atEndOfMonth())) {
+            endMonth = endMonth.minusMonths(1);
+            trimmed = true;
+        }
         YearMonth startMonth = endMonth.minusMonths(TrendAnalyzer.SEASONAL_MIN_MONTHS - 1);
-        EventStatQuery trendQuery = query(startMonth.atDay(1).atStartOfDay(), currentTo);
+        EventStatQuery trendQuery = query(startMonth.atDay(1).atStartOfDay(),
+                endMonth.atEndOfMonth().atTime(23, 59, 59));
         trendQuery.setGranularity("MONTH");
         Map<String, Double> counts = new LinkedHashMap<>();
         for (EventStatTrendVO point : statService.trend(trendQuery)) {
             counts.put(point.getPeriod(), point.getEventCount() == null ? 0 : point.getEventCount().doubleValue());
         }
-        TrendAnalyzer.MonthSeries series = TrendAnalyzer.monthlySeries(startMonth, endMonth, counts);
-        List<Double> forecasts = TrendAnalyzer.forecast(series.months(), series.values(),
+        // 从最早的非零月份起算：前导 0 会稀释平滑水平，也会误触发季节因子
+        YearMonth firstDataMonth = null;
+        YearMonth cursor = startMonth;
+        while (!cursor.isAfter(endMonth)) {
+            Double value = counts.get(cursor.toString());
+            if (value != null && value > 0) {
+                firstDataMonth = cursor;
+                break;
+            }
+            cursor = cursor.plusMonths(1);
+        }
+
+        List<String> months;
+        List<Double> values;
+        if (firstDataMonth == null) {
+            months = List.of();
+            values = List.of();
+        } else {
+            TrendAnalyzer.MonthSeries series = TrendAnalyzer.monthlySeries(firstDataMonth, endMonth, counts);
+            months = series.months();
+            values = series.values();
+        }
+        List<Double> forecasts = TrendAnalyzer.forecast(months, values,
                 TrendAnalyzer.DEFAULT_ALPHA, FORECAST_MONTHS);
+
         List<AnalysisResultVO.TrendPoint> trend = new ArrayList<>();
-        for (int index = 0; index < series.months().size(); index++) {
+        for (int index = 0; index < months.size(); index++) {
             AnalysisResultVO.TrendPoint point = new AnalysisResultVO.TrendPoint();
-            point.setPeriod(series.months().get(index));
-            point.setActual(round(series.values().get(index)));
+            point.setPeriod(months.get(index));
+            point.setActual(round(values.get(index)));
             trend.add(point);
         }
-        YearMonth cursor = endMonth;
+        YearMonth forecastCursor = endMonth;
         for (int index = 0; index < FORECAST_MONTHS; index++) {
-            cursor = cursor.plusMonths(1);
+            forecastCursor = forecastCursor.plusMonths(1);
             AnalysisResultVO.TrendPoint point = new AnalysisResultVO.TrendPoint();
-            point.setPeriod(cursor.toString());
+            point.setPeriod(forecastCursor.toString());
             point.setForecast(round(forecasts.get(index)));
             trend.add(point);
         }
         result.setTrend(trend);
-        result.setForecastMethod("一次指数平滑（α=0.3）"
-                + (series.months().size() >= TrendAnalyzer.SEASONAL_MIN_MONTHS ? "，叠加同月季节因子" : ""));
+        boolean seasonal = TrendAnalyzer.seasonalEligible(months, values);
+        String method = seasonal
+                ? "一次指数平滑（α=0.3），叠加同月季节因子"
+                : "一次指数平滑（α=0.3）";
+        result.setForecastMethod(trimmed ? method + "；已剔除未完结当月" : method);
     }
 
     private List<AnalysisResultVO.GroupCompare> groupCompare(List<EventStatGroupVO> current,

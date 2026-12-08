@@ -48,4 +48,10 @@ public class EventStatQuery {
 
     /** 分组方式：TYPE/TIME/REGION/LEVEL/TIME_TYPE/REGION_LEVEL/TYPE_LOSS */
     private String groupBy;
+
+    /** 仅统计较大及以上（Ⅰ/Ⅱ/Ⅲ级）事件 */
+    private Boolean majorOnly;
+
+    /** 已知区域名称，仅由服务端在 region=__OTHER__ 时注入，忽略前端传入 */
+    private List<String> knownRegions;
 }

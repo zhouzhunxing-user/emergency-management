@@ -94,6 +94,7 @@ public class AuthServiceImpl implements AuthService {
         vo.setIncludeChildren(principal.includeChildren() && hasChildren);
         vo.setReadOnly(principal.includeChildren() && hasChildren);
         vo.setRoles(userRoleMapper.selectRoleCodesByUserId(user.getUserId()));
+        vo.setRoleNames(userRoleMapper.selectRoleNamesByUserId(user.getUserId()));
 
         List<SysMenu> authorizedMenus = roleMenuMapper.selectMenusByUserId(user.getUserId());
         vo.setPermissions(authorizedMenus.stream()

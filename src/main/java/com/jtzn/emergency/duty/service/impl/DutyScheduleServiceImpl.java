@@ -68,6 +68,7 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -510,7 +511,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         Set<Long> shiftIdSet = new LinkedHashSet<>(shiftIds);
         List<DutyScheduleCell> adjacent = adjacentPublishedCells(orgId, yearMonth);
         adjacent.forEach(cell -> shiftIdSet.add(cell.getShiftId()));
-        Map<Long, DutyShift> shiftMap = shiftIdSet.isEmpty() ? Map.of()
+        Map<Long, DutyShift> shiftMap = shiftIdSet.isEmpty() ? Collections.emptyMap()
                 : shiftMapper.selectBatchIds(shiftIdSet).stream()
                 .filter(row -> Objects.equals(orgId, row.getOrgId()))
                 .collect(Collectors.toMap(DutyShift::getShiftId, Function.identity()));
@@ -1123,7 +1124,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
                         .in(DutyScheduleCell::getDutyDate, start.minusDays(1), next));
         Set<Long> ids = new HashSet<>(shiftIds);
         adjacent.forEach(row -> ids.add(row.getShiftId()));
-        Map<Long, DutyShift> shiftMap = ids.isEmpty() ? Map.of() : shiftMapper.selectBatchIds(ids).stream()
+        Map<Long, DutyShift> shiftMap = ids.isEmpty() ? Collections.emptyMap() : shiftMapper.selectBatchIds(ids).stream()
                 .filter(row -> Objects.equals(orgId, row.getOrgId()))
                 .collect(Collectors.toMap(DutyShift::getShiftId, Function.identity()));
         Set<Long> personIds = new HashSet<>();
@@ -1133,7 +1134,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
             if (group.getMemberIds() != null) personIds.addAll(group.getMemberIds());
             if (group.getLeaderId() != null) personIds.add(group.getLeaderId());
         }
-        Map<Long, SysUser> users = personIds.isEmpty() ? Map.of() : userMapper.selectBatchIds(personIds).stream()
+        Map<Long, SysUser> users = personIds.isEmpty() ? Collections.emptyMap() : userMapper.selectBatchIds(personIds).stream()
                 .filter(row -> Objects.equals(orgId, row.getOrgId()))
                 .collect(Collectors.toMap(SysUser::getUserId, Function.identity()));
         List<DutyAttendanceApplication> leave = personIds.isEmpty() ? List.of() : applicationMapper.selectList(

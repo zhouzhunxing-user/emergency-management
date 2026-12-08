@@ -39,7 +39,7 @@ public class SysDeptController {
 
     /** 部门选项 */
     @GetMapping("/options")
-    @PreAuthorize("hasAuthority('sys:dept:list')")
+    @PreAuthorize("hasAnyAuthority('sys:dept:list', 'sys:user:list')")
     public ApiResult<List<DeptOption>> options(@RequestParam Long orgId) {
         return ApiResult.ok(deptService.options(orgId));
     }

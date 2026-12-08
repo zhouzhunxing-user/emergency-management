@@ -31,7 +31,7 @@ public class SysMenuController {
 
     /** 全量菜单树 */
     @GetMapping("/tree")
-    @PreAuthorize("hasAuthority('sys:menu:list')")
+    @PreAuthorize("hasAnyAuthority('sys:menu:list', 'sys:role:list', 'sys:role:assign-menu')")
     public ApiResult<List<SysMenu>> tree() {
         return ApiResult.ok(menuService.tree());
     }

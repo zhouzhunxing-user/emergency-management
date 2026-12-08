@@ -10,8 +10,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -26,16 +30,54 @@ public class VisualRegionService {
     private final BizScope bizScope;
 
     /**
-     * 当前机构可见的区域坐标：全省通用记录加本机构记录。
+     * 当前机构可见的区域坐标：全省通用记录 + 本机构及下级机构记录。
+     * <p>
+     * 同名区域按“本机构 &gt; 下级机构（orgId 升序）&gt; 全省通用”优先级去重，
+     * 保证本机构自定义坐标真正覆盖全局坐标，含下级视图也能看到下级区域而不被误归“其他”。
      *
      * @return 区域坐标列表
      */
     public List<VisualRegion> list() {
-        Long orgId = bizScope.currentOrgId();
-        return regionMapper.selectList(new LambdaQueryWrapper<VisualRegion>()
-                .and(wrapper -> wrapper.eq(VisualRegion::getOrgId, 0L).or().eq(VisualRegion::getOrgId, orgId))
-                .orderByAsc(VisualRegion::getSortOrder)
-                .orderByAsc(VisualRegion::getRegionId));
+        Long currentOrgId = bizScope.currentOrgId();
+        List<Long> readable = bizScope.readableOrgIds();
+        Set<Long> orgIds = new LinkedHashSet<>();
+        orgIds.add(0L);
+        if (readable != null) {
+            for (Long id : readable) {
+                if (id != null) {
+                    orgIds.add(id);
+                }
+            }
+        }
+        List<VisualRegion> rows = regionMapper.selectList(new LambdaQueryWrapper<VisualRegion>()
+                .in(VisualRegion::getOrgId, orgIds));
+        rows.sort(Comparator
+                .comparingInt((VisualRegion region) -> priority(region.getOrgId(), currentOrgId))
+                .thenComparing(region -> region.getOrgId() == null ? Long.MAX_VALUE : region.getOrgId())
+                .thenComparing(region -> region.getRegionId() == null ? Long.MAX_VALUE : region.getRegionId()));
+        Map<String, VisualRegion> unique = new LinkedHashMap<>();
+        for (VisualRegion region : rows) {
+            String name = StringUtils.hasText(region.getRegionName()) ? region.getRegionName().strip() : "";
+            // 无名记录不参与同名合并，用 regionId 占位避免被丢弃
+            String key = name.isEmpty() ? "#" + region.getRegionId() : name;
+            unique.putIfAbsent(key, region);
+        }
+        List<VisualRegion> result = new ArrayList<>(unique.values());
+        result.sort(Comparator
+                .comparing((VisualRegion region) -> region.getSortOrder() == null ? Integer.MAX_VALUE : region.getSortOrder())
+                .thenComparing(region -> region.getRegionId() == null ? Long.MAX_VALUE : region.getRegionId()));
+        return result;
+    }
+
+    /** 同名坐标优先级：本机构 0，下级机构 1，全省通用 2 */
+    private int priority(Long orgId, Long currentOrgId) {
+        if (orgId == null) {
+            return 3;
+        }
+        if (orgId.equals(currentOrgId)) {
+            return 0;
+        }
+        return orgId == 0L ? 2 : 1;
     }
 
     /**
@@ -63,6 +105,7 @@ public class VisualRegionService {
     public Long create(VisualRegion region) {
         bizScope.assertLocalWrite();
         validate(region);
+        assertNameUnique(region.getRegionName(), bizScope.currentOrgId(), null);
         region.setRegionId(null);
         region.setOrgId(bizScope.currentOrgId());
         regionMapper.insert(region);
@@ -80,6 +123,7 @@ public class VisualRegionService {
         bizScope.assertLocalWrite();
         VisualRegion existing = requireEditable(regionId);
         validate(region);
+        assertNameUnique(region.getRegionName(), existing.getOrgId(), regionId);
         existing.setRegionName(region.getRegionName());
         existing.setRoad(region.getRoad());
         existing.setCityName(region.getCityName());
@@ -113,6 +157,18 @@ public class VisualRegionService {
             throw new ServiceException("全省通用区域坐标不可修改，请新增本机构记录");
         }
         return region;
+    }
+
+    /** 同机构下区域名称唯一，重名会让坐标覆盖与筛选下钻产生歧义 */
+    private void assertNameUnique(String regionName, Long orgId, Long excludeRegionId) {
+        VisualRegion exist = regionMapper.selectOne(new LambdaQueryWrapper<VisualRegion>()
+                .eq(VisualRegion::getOrgId, orgId)
+                .eq(VisualRegion::getRegionName, regionName)
+                .ne(excludeRegionId != null, VisualRegion::getRegionId, excludeRegionId)
+                .last("LIMIT 1"));
+        if (exist != null) {
+            throw new ServiceException("当前机构已存在同名区域坐标");
+        }
     }
 
     /**

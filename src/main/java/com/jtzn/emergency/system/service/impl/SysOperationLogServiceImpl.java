@@ -22,6 +22,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -62,7 +63,7 @@ public class SysOperationLogServiceImpl extends ServiceImpl<SysOperationLogMappe
 
     @Override
     public long countArchivable(int beforeDays) {
-        LocalDateTime cutoff = LocalDateTime.now().minusDays(Math.min(3650, Math.max(1, beforeDays)));
+        LocalDateTime cutoff = LocalDateTime.now(ZoneId.of("Asia/Shanghai")).minusDays(Math.min(3650, Math.max(1, beforeDays)));
         return this.count(scopeWrapper().lt(SysOperationLog::getCreateTime, cutoff)
                 .eq(SysOperationLog::getArchived, 0));
     }
@@ -72,7 +73,7 @@ public class SysOperationLogServiceImpl extends ServiceImpl<SysOperationLogMappe
         if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
             throw new org.springframework.security.access.AccessDeniedException("含下级监管视图只读，请切换为本级后再操作");
         }
-        LocalDateTime cutoff = LocalDateTime.now().minusDays(Math.min(3650, Math.max(1, beforeDays)));
+        LocalDateTime cutoff = LocalDateTime.now(ZoneId.of("Asia/Shanghai")).minusDays(Math.min(3650, Math.max(1, beforeDays)));
         LambdaQueryWrapper<SysOperationLog> scope = scopeWrapper()
                 .lt(SysOperationLog::getCreateTime, cutoff)
                 .eq(SysOperationLog::getArchived, 0);
@@ -82,7 +83,7 @@ public class SysOperationLogServiceImpl extends ServiceImpl<SysOperationLogMappe
         if (ids.isEmpty()) return 0;
         return getBaseMapper().update(null, new LambdaUpdateWrapper<SysOperationLog>()
                 .set(SysOperationLog::getArchived, 1)
-                .set(SysOperationLog::getArchivedAt, LocalDateTime.now())
+                .set(SysOperationLog::getArchivedAt, LocalDateTime.now(ZoneId.of("Asia/Shanghai")))
                 .set(SysOperationLog::getArchiveMode, "MANUAL")
                 .eq(SysOperationLog::getArchived, 0)
                 .in(SysOperationLog::getLogId, ids));
