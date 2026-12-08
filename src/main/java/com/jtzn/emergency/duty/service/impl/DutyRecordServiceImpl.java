@@ -121,6 +121,8 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private static final String PERM_ARCHIVE = "emg:duty:record:archive";
     /** 业务时区，所有业务时间统一按 Asia/Shanghai 计算 */
     private static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Shanghai");
+    /** 外部系统接入、无登录态时的操作人留痕名称 */
+    private static final String INBOUND_OPERATOR_NAME = "系统接入";
 
     private final SysUserRoleMapper userRoleMapper;
     private final SysUserMapper userMapper;
@@ -434,6 +436,54 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    public DutyRecordVO createFromInboundSource(Long orgId, Long actorId, DutyRecordSourceCommand command) {
+        // 外部推送（HMAC 验签）没有 JWT 登录态：机构只认入参，绝不回退到「当前登录机构」，
+        // 否则有会话跨机构调用时会把台账写到当前登录机构，形成跨机构信息记录。
+        if (orgId == null) {
+            throw new ServiceException("外部接入缺少目标机构");
+        }
+        LocalDateTime happenTime = command.getHappenTime() == null
+                ? LocalDateTime.now(BUSINESS_ZONE) : command.getHappenTime();
+        DutyRecord entity = new DutyRecord();
+        entity.setOrgId(orgId);
+        entity.setRecordTitle(command.getRecordTitle());
+        entity.setRecordType(command.getRecordType());
+        entity.setRecordContent(command.getRecordContent());
+        entity.setSource(command.getSource());
+        entity.setSourceNo(command.getSourceNo());
+        entity.setSourceSummary(command.getSourceSummary());
+        entity.setSourceRefId(command.getSourceRefId());
+        entity.setOwnerId(actorId);
+        entity.setOwnerName(actorId == null ? INBOUND_OPERATOR_NAME : currentUserName(actorId));
+        fillAssignee(entity, command.getAssigneeId());
+        fillShift(entity, null, happenTime);
+        entity.setRecordStatus(STATUS_PENDING);
+        entity.setFocusFlag(Boolean.TRUE.equals(command.getFocusFlag()));
+        entity.setHappenTime(happenTime);
+        entity.setLocation(command.getLocation());
+        entity.setInvolvedUnit(command.getInvolvedUnit());
+        entity.setContactName(command.getContactName());
+        entity.setContactPhone(command.getContactPhone());
+        entity.setExtraFields(writeExtraFields(command.getExtraFields()));
+        entity.setCorrectionDeadline(command.getCorrectionDeadline());
+        entity.setRecordNo(nextRecordNo(entity.getOrgId(), happenTime));
+        this.save(entity);
+        // 系统接入没有登录用户，日志操作人留空并如实标注，避免冒用任意值班员身份
+        DutyRecordLog log = new DutyRecordLog();
+        log.setRecordId(entity.getRecordId());
+        log.setAction("登记事项");
+        log.setOperatorId(actorId);
+        log.setOperatorName(actorId == null ? INBOUND_OPERATOR_NAME : currentUserName(actorId));
+        log.setRemark(abbreviate("来源：" + sourceName(command.getSource()) + " · 所属班次："
+                + entity.getShiftName() + " · 已同步至信息记录", 500));
+        log.setCreateTime(LocalDateTime.now(BUSINESS_ZONE));
+        recordLogMapper.insert(log);
+        // 外部接入不查详情：findById 带机构可读范围校验，系统接入场景会直接抛「无权访问」
+        return toVO(entity, false);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
     public DutyRecordVO createFromSource(DutyRecordSourceCommand command) {
         assertLocalView();
         Long userId = requireUserId();
@@ -451,8 +501,8 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         entity.setSourceRefId(command.getSourceRefId());
         entity.setOwnerId(userId);
         entity.setOwnerName(currentUserName(userId));
-        fillAssignee(entity, command.getAssigneeId());
         entity.setOrgId(requireCurrentOrgId());
+        fillAssignee(entity, command.getAssigneeId());
         fillShift(entity, null, happenTime);
         entity.setRecordStatus(STATUS_PENDING);
         entity.setFocusFlag(Boolean.TRUE.equals(command.getFocusFlag()));
@@ -847,7 +897,9 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
             return;
         }
         SysUser assignee = userMapper.selectById(assigneeId);
-        if (assignee == null || !Objects.equals(assignee.getOrgId(), requireCurrentOrgId())
+        // 以记录自身机构为准：外部接入没有登录态，责任人必须属于目标机构而不是当前会话机构
+        Long targetOrgId = entity.getOrgId() != null ? entity.getOrgId() : requireCurrentOrgId();
+        if (assignee == null || !Objects.equals(assignee.getOrgId(), targetOrgId)
                 || !Integer.valueOf(1).equals(assignee.getStatus())) {
             throw new ServiceException("责任人必须是当前单位的有效用户");
         }

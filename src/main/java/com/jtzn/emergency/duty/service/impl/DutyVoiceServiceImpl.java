@@ -42,6 +42,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 
@@ -112,21 +113,22 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
                 ? request.callerName().strip() : "模拟来电人";
         String number = StringUtils.hasText(request == null ? null : request.contactNumber())
                 ? request.contactNumber().strip() : simulatedNumber();
-        String reason = StringUtils.hasText(request == null ? null : request.reason())
-                ? request.reason().strip() : scenario[1];
+        // 调用方显式填了事由就按原意落库，不再强行拼随机场景前缀，避免「K142+300 追尾求助：窗口业务咨询」这种自相矛盾的摘要
+        String customReason = blankToNull(request == null ? null : request.reason());
+        String summary = customReason != null ? customReason : scenario[0] + "：" + scenario[1];
         DutyCall call = new DutyCall();
         call.setOrgId(currentOrg());
         call.setChannel("VOICE");
         call.setCallTime(LocalDateTime.now(BUSINESS_ZONE));
         call.setCallerName(callerName);
         call.setContactNumber(number);
-        call.setCallSummary(abbreviate(scenario[0] + "：" + reason, 500));
+        call.setCallSummary(abbreviate(summary, 500));
         call.setIntakeMode("SIMULATED");
         call.setCallStatus("WAITING");
         call.setCallDirection("INBOUND");
         call.setVoiceState("RINGING");
         call.setDurationSeconds(0);
-        call.setSourceRecordId("SIM-" + System.currentTimeMillis());
+        call.setSourceRecordId(simulatedSourceRecordId("INBOUND"));
         callMapper.insert(call);
         return toVO(call);
     }
@@ -181,7 +183,7 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
     public DutyCallVO answer(Long callId) {
         requireLocalWrite();
         requirePermission(CALL_PERMISSION);
-        DutyCall call = requireCall(callId);
+        DutyCall call = requireLocalVoiceCall(callId);
         if (!"RINGING".equals(call.getVoiceState())) {
             throw new ServiceException("只有响铃中的来电可以接听");
         }
@@ -201,8 +203,9 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
     public DutyCallVO hangup(Long callId) {
         requireLocalWrite();
         requirePermission(CALL_PERMISSION);
-        DutyCall call = requireCall(callId);
-        if (!Set.of("RINGING", "ACTIVE").contains(call.getVoiceState())) {
+        DutyCall call = requireLocalVoiceCall(callId);
+        // voiceState 可能为空（历史数据/外部推送缺字段），用字面量比较避免 Set.of(...).contains(null) 直接 NPE
+        if (!"RINGING".equals(call.getVoiceState()) && !"ACTIVE".equals(call.getVoiceState())) {
             throw new ServiceException("当前通话已结束");
         }
         finishCall(call);
@@ -221,7 +224,7 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
         if (!CONTROL_ACTIONS.contains(action)) {
             throw new ServiceException("不支持的调度动作");
         }
-        DutyCall call = requireCall(callId);
+        DutyCall call = requireLocalVoiceCall(callId);
         if (!"ACTIVE".equals(call.getVoiceState())) {
             throw new ServiceException("只有通话中的电话可以监听、强插或强拆");
         }
@@ -258,9 +261,10 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
     public DutyVoiceDetailVO transcribe(Long callId) {
         requireLocalWrite();
         requirePermission(CALL_PERMISSION);
-        DutyCall call = requireCall(callId);
+        // 转写只针对语音通话：客服渠道记录没有录音，误触发会写入模拟录音与假转写
+        DutyCall call = requireLocalVoiceCall(callId);
         String audioRef = StringUtils.hasText(call.getRecordingRef())
-                ? call.getRecordingRef() : "sim://recording/" + callId;
+                ? call.getRecordingRef() : resolveRecordingRef(callId);
         AsrSummaryPort.AsrResult asr = asrSummaryPort.transcribeAndSummarize(callId, audioRef,
                 call.getCallerName(), call.getContactNumber(), call.getCallSummary());
         call.setRecordingRef(audioRef);
@@ -273,7 +277,8 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
 
     @Override
     public DutyVoiceDetailVO detail(Long callId) {
-        DutyCall call = requireCall(callId);
+        // 详情只读：上级在含下级监管视图下要能点开下级通话的录音与转写
+        DutyCall call = requireReadableCall(callId);
         DutyVoiceDetailVO vo = new DutyVoiceDetailVO();
         vo.setCall(toVO(call));
         vo.setParticipants(readParticipants(call));
@@ -292,6 +297,8 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
 
     private DutyCall createDispatcherCall(String direction, String voiceState, String summary,
                                           String contactNumber, String note) {
+        Long operatorId = currentUser();
+        SysUser operator = userMapper.selectById(operatorId);
         DutyCall call = new DutyCall();
         call.setOrgId(currentOrg());
         call.setChannel("VOICE");
@@ -299,14 +306,21 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
         call.setCallDirection(direction);
         call.setVoiceState(voiceState);
         call.setCallStatus("REGISTERED");
-        call.setIntakeMode("SIMULATED");
+        // 对接模式如实落库：真实网关才算 EXTERNAL，模拟演练一律 SIMULATED，绝不伪装成已接入
+        call.setIntakeMode(properties.isLive(ExternalCapability.FUSION_COMM) ? "EXTERNAL" : "SIMULATED");
         call.setContactNumber(blankToNull(contactNumber));
-        call.setCallerName(blankToNull(summary));
+        // emg_duty_call.caller_name 为 varchar(100)，会议/群呼主题最长 200 字，必须按列宽截断
+        call.setCallerName(abbreviate(blankToNull(summary), 100));
         call.setCallSummary(abbreviate(StringUtils.hasText(note) ? note : summary, 500));
+        call.setReceiverId(operatorId);
+        call.setReceiverName(operator == null ? null : operator.getNickName());
         call.setAnsweredAt(LocalDateTime.now(BUSINESS_ZONE));
         call.setDurationSeconds(0);
-        call.setSourceRecordId("SIM-" + direction + "-" + System.currentTimeMillis());
+        call.setSourceRecordId(simulatedSourceRecordId(direction));
         callMapper.insert(call);
+        // 录音地址由端口统一生成，避免各处硬编码 sim:// 造成死代码与模式不一致
+        call.setRecordingRef(resolveRecordingRef(call.getCallId()));
+        callMapper.updateById(call);
         return call;
     }
 
@@ -320,8 +334,30 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
                 ? (int) Math.max(1, java.time.Duration.between(call.getAnsweredAt(), now).getSeconds())
                 : 0);
         if (!StringUtils.hasText(call.getRecordingRef())) {
-            call.setRecordingRef("sim://recording/" + call.getCallId());
+            call.setRecordingRef(resolveRecordingRef(call.getCallId()));
         }
+    }
+
+    /** 模拟来源记录ID：毫秒级时间戳 + UUID 短后缀，避免同一毫秒内并发建单撞唯一键 uk_duty_call_source */
+    private String simulatedSourceRecordId(String direction) {
+        return "SIM-" + direction + "-" + System.currentTimeMillis() + "-"
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 8).toUpperCase(Locale.ROOT);
+    }
+
+    /**
+     * 录音地址：优先取融合通信端口返回值，真实网关不可用时留空由后续事件回填；
+     * 模拟模式明确返回 sim:// 演练音轨地址，绝不伪装成真实录音。
+     */
+    private String resolveRecordingRef(Long callId) {
+        try {
+            PortResult result = fusionCommPort.recordingUrl(callId);
+            if (result != null && !result.isFailed() && StringUtils.hasText(result.message())) {
+                return result.message();
+            }
+        } catch (RuntimeException ignored) {
+            // 真实网关未就绪不影响外呼主流程
+        }
+        return properties.isLive(ExternalCapability.FUSION_COMM) ? null : "sim://recording/" + callId;
     }
 
     private List<VoiceParticipant> requireParticipants(List<VoiceParticipant> participants) {
@@ -423,12 +459,25 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
         return vo;
     }
 
-    private DutyCall requireCall(Long callId) {
+    /** 只读场景：含下级监管视图可按 readableOrgIds 读取下级通话详情 */
+    private DutyCall requireReadableCall(Long callId) {
         DutyCall call = callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
-                .eq(DutyCall::getOrgId, currentOrg())
+                .in(DutyCall::getOrgId, readableOrgIds())
                 .eq(DutyCall::getCallId, callId));
         if (call == null) {
-            throw new ServiceException("本级通话不存在或已结束");
+            throw new ServiceException("通话不存在或不在当前查看范围");
+        }
+        return call;
+    }
+
+    /** 写场景：只允许本级语音通话，客服渠道记录不得接听、挂断、强插或转写 */
+    private DutyCall requireLocalVoiceCall(Long callId) {
+        DutyCall call = callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
+                .eq(DutyCall::getOrgId, currentOrg())
+                .eq(DutyCall::getChannel, "VOICE")
+                .eq(DutyCall::getCallId, callId));
+        if (call == null) {
+            throw new ServiceException("本级语音通话不存在或已结束");
         }
         return call;
     }
@@ -475,7 +524,11 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
         if (value == null) {
             return null;
         }
-        return value.length() <= maxLength ? value : value.substring(0, maxLength) + "…";
+        if (value.length() <= maxLength) {
+            return value;
+        }
+        // 省略号占一位，保证结果长度严格 <= maxLength，避免 MySQL 8.0 严格模式超列宽报错
+        return maxLength <= 1 ? value.substring(0, maxLength) : value.substring(0, maxLength - 1) + "…";
     }
 
     private String blankToNull(String value) {

@@ -14,6 +14,7 @@ import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -43,6 +44,12 @@ public class DutyCommIntakeService {
     public static final String SOURCE_MANUAL = "MANUAL";
     /** 来源渠道：手工导入 */
     public static final String SOURCE_IMPORT = "IMPORT";
+
+    /** 外部语音事件允许的通话方向 */
+    private static final java.util.Set<String> VOICE_DIRECTIONS =
+            java.util.Set.of("INBOUND", "OUTBOUND", "CONFERENCE", "GROUP_CALL");
+    /** 外部语音事件允许的通话状态 */
+    private static final java.util.Set<String> VOICE_STATES = java.util.Set.of("RINGING", "ACTIVE", "ENDED");
 
     private final DutyCallMapper callMapper;
     private final DutyRecordService recordService;
@@ -76,7 +83,15 @@ public class DutyCommIntakeService {
         }
         DutyCall call = createCall(orgId, "CUSTOMER", LocalDateTime.now(BUSINESS_ZONE),
                 blankToNull(callerName), blankToNull(contactNumber), orderNo, "MANUAL", "REGISTERED", null);
-        DutyRecordVO record = createRecord(call, orgId, title, content, "CUSTOMER",
+        // 用户填的详情说明必须落到来电摘要与分类上，否则投诉详情抽屉只显示 summary = null
+        String summary = StringUtils.hasText(content) ? content.strip()
+                : StringUtils.hasText(title) ? title.strip() : "投诉工单";
+        call.setCallSummary(abbreviate(summary, 500));
+        call.setEventCategory("COMPLAINT");
+        call.setReceiverId(actorId);
+        SysUser receiver = actorId == null ? null : userMapper.selectById(actorId);
+        call.setReceiverName(receiver == null ? null : receiver.getNickName());
+        DutyRecordVO record = createRecord(call, orgId, actorId, title, content, "CUSTOMER",
                 orderNo == null ? blankToNull(contactNumber) : orderNo,
                 "投诉工单手工登记", assigneeId, focusFlag);
         call.setRecordId(record.getRecordId());
@@ -128,7 +143,7 @@ public class DutyCommIntakeService {
                 blankToNull(callerName), blankToNull(contactNumber), workOrderNo, intakeMode, "REGISTERED", null);
         call.setCallSummary(abbreviate(summary, 500));
         callMapper.updateById(call);
-        DutyRecordVO record = createRecord(call, orgId, title, summary, "CUSTOMER", workOrderNo,
+        DutyRecordVO record = createRecord(call, orgId, actorId, title, summary, "CUSTOMER", workOrderNo,
                 "IMPORT".equals(intakeMode) ? "客服工单手工导入" : "外部客服系统推送工单", null, false);
         call.setRecordId(record.getRecordId());
         callMapper.updateById(call);
@@ -145,26 +160,57 @@ public class DutyCommIntakeService {
      */
     @Transactional(rollbackFor = Exception.class)
     public DutyCall ingestVoiceEvent(Long orgId, FusionVoiceEvent event) {
-        String sourceRecordId = event.sourceRecordId();
-        DutyCall existing = callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
-                .eq(DutyCall::getOrgId, orgId)
-                .eq(DutyCall::getChannel, "VOICE")
-                .eq(DutyCall::getSourceRecordId, sourceRecordId)
-                .last("LIMIT 1"));
+        String sourceRecordId = blankToNull(event.sourceRecordId());
+        if (sourceRecordId == null) {
+            throw new ServiceException("外部语音事件缺少网关侧记录ID");
+        }
+        DutyCall existing = findVoiceEvent(orgId, sourceRecordId);
         if (existing != null) {
             return existing;
         }
-        DutyCall call = createCall(orgId, "VOICE",
-                event.callTime() == null ? LocalDateTime.now(BUSINESS_ZONE) : event.callTime(),
-                blankToNull(event.callerName()), blankToNull(event.contactNumber()), null,
-                "EXTERNAL", "WAITING", sourceRecordId);
-        call.setCallDirection(StringUtils.hasText(event.direction()) ? event.direction() : "INBOUND");
-        call.setVoiceState(StringUtils.hasText(event.voiceState()) ? event.voiceState() : "ENDED");
+        // 外部报文不可信：方向与状态先标准化再白名单校验，非法值直接拒绝，绝不落库脏枚举
+        String direction = normalizeEnum(event.direction(), "INBOUND", "方向", VOICE_DIRECTIONS);
+        String voiceState = normalizeEnum(event.voiceState(), "ENDED", "通话状态", VOICE_STATES);
+        DutyCall call;
+        try {
+            call = createCall(orgId, "VOICE",
+                    event.callTime() == null ? LocalDateTime.now(BUSINESS_ZONE) : event.callTime(),
+                    blankToNull(event.callerName()), blankToNull(event.contactNumber()), null,
+                    "EXTERNAL", "WAITING", sourceRecordId);
+        } catch (DuplicateKeyException ex) {
+            // 同一网关事件并发推送时唯一键冲突，回查返回既有记录，保证幂等不报错
+            DutyCall concurrent = findVoiceEvent(orgId, sourceRecordId);
+            if (concurrent == null) {
+                throw new ServiceException("外部语音事件重复推送，请稍后重试");
+            }
+            return concurrent;
+        }
+        call.setCallDirection(direction);
+        call.setVoiceState(voiceState);
         call.setDurationSeconds(event.durationSeconds() == null ? 0 : Math.max(0, event.durationSeconds()));
         call.setRecordingRef(blankToNull(event.recordingRef()));
         call.setCallSummary(abbreviate(blankToNull(event.summary()) == null ? "外部语音网关推送来电" : event.summary(), 500));
         callMapper.updateById(call);
         return call;
+    }
+
+    private DutyCall findVoiceEvent(Long orgId, String sourceRecordId) {
+        return callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
+                .eq(DutyCall::getOrgId, orgId)
+                .eq(DutyCall::getChannel, "VOICE")
+                .eq(DutyCall::getSourceRecordId, sourceRecordId)
+                .last("LIMIT 1"));
+    }
+
+    private String normalizeEnum(String value, String fallback, String label, java.util.Set<String> whitelist) {
+        if (!StringUtils.hasText(value)) {
+            return fallback;
+        }
+        String normalized = value.strip().toUpperCase(Locale.ROOT);
+        if (!whitelist.contains(normalized)) {
+            throw new ServiceException("外部语音事件" + label + "不合法：" + value);
+        }
+        return normalized;
     }
 
     /**
@@ -205,8 +251,9 @@ public class DutyCommIntakeService {
         return call;
     }
 
-    private DutyRecordVO createRecord(DutyCall call, Long orgId, String title, String content, String source,
-                                      String sourceNo, String sourceSummary, Long assigneeId, Boolean focusFlag) {
+    private DutyRecordVO createRecord(DutyCall call, Long orgId, Long actorId, String title, String content,
+                                      String source, String sourceNo, String sourceSummary,
+                                      Long assigneeId, Boolean focusFlag) {
         DutyRecordSourceCommand command = new DutyRecordSourceCommand();
         command.setRecordType("PHONE");
         command.setRecordTitle(StringUtils.hasText(title) ? abbreviate(title.strip(), 100) : "通信受理登记");
@@ -216,7 +263,8 @@ public class DutyCommIntakeService {
         command.setSourceSummary(sourceSummary);
         command.setSourceRefId(call.getCallId());
         command.setHappenTime(call.getCallTime());
-        command.setContactName(call.getCallerName());
+        // emg_duty_record.contact_name 为 varchar(50)，外部传入的来电人姓名必须按列宽安全截断
+        command.setContactName(abbreviate(call.getCallerName(), 50));
         command.setContactPhone(call.getContactNumber());
         command.setAssigneeId(assigneeId);
         command.setFocusFlag(focusFlag);
@@ -226,7 +274,8 @@ public class DutyCommIntakeService {
         extra.put("callSummary", nullToEmpty(command.getRecordContent()));
         extra.put("来电分类", "投诉");
         command.setExtraFields(extra);
-        return recordService.createFromSource(command);
+        // 外部推送无登录态，必须走系统接入专用入口，机构严格按入参落库
+        return recordService.createFromInboundSource(orgId, actorId, command);
     }
 
     private DutyComplaint createTicket(Long orgId, DutyCall call, Long recordId, String sourceOrderNo,
@@ -272,7 +321,11 @@ public class DutyCommIntakeService {
         if (value == null) {
             return null;
         }
-        return value.length() <= maxLength ? value : value.substring(0, maxLength) + "…";
+        if (value.length() <= maxLength) {
+            return value;
+        }
+        // 省略号也算一个字符，保证落库长度严格不超过列宽（MySQL 8.0 严格模式超长直接报错）
+        return maxLength <= 1 ? value.substring(0, maxLength) : value.substring(0, maxLength - 1) + "…";
     }
 
     private String blankToNull(String value) {

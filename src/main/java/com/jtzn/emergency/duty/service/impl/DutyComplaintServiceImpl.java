@@ -53,6 +53,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 @Service
 @RequiredArgsConstructor
@@ -134,7 +135,10 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         var timeline = logMapper.selectList(new LambdaQueryWrapper<DutyComplaintLog>()
                 .eq(DutyComplaintLog::getOrgId, ticket.getOrgId()).eq(DutyComplaintLog::getComplaintId, id)
                 .orderByAsc(DutyComplaintLog::getLogId));
-        return new DutyComplaintVO.Detail(ticket, call == null ? ticket.getTitle() : call.getCallSummary(),
+        // 来电摘要为空时回退到工单标题，避免详情抽屉显示 summary = null
+        String summary = call != null && StringUtils.hasText(call.getCallSummary())
+                ? call.getCallSummary() : ticket.getTitle();
+        return new DutyComplaintVO.Detail(ticket, summary,
                 call == null ? null : call.getCallerName(), call == null ? null : call.getContactNumber(),
                 call == null ? null : call.getChannel(), call == null ? null : call.getIntakeMode(),
                 call == null ? null : call.getReceiverName(), timeline);
@@ -170,6 +174,10 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         String remark = switch (request.action()) {
             case ISSUE_LOOKUP -> null;
             case FEEDBACK -> ticket.getPublicFeedback();
+            // 回访与回写重试必须留下可读说明，否则时间线只剩一个光秃秃的动作名
+            case REVISIT -> ticket.getSatisfactionScore() + "星：" + ticket.getSatisfactionNote();
+            case RESYNC_CALLBACK -> "客服回写结果：" + ticket.getCallbackStatus()
+                    + (StringUtils.hasText(ticket.getCallbackRemark()) ? "（" + ticket.getCallbackRemark() + "）" : "");
             default -> request.note() == null ? null : request.note().strip();
         };
         append(ticket, request.action().name(), actorId, remark);
@@ -282,7 +290,8 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         record.setCallTime(LocalDateTime.now(BUSINESS_ZONE)
                 .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
         record.setCallerName("96122模拟来电人");
-        record.setContactNumber("96122" + String.format("%05d", (int) (System.nanoTime() % 100000)));
+        // 5 位随机后缀用线程本地随机数，System.nanoTime() 取模在并发下分布不均且易撞号
+        record.setContactNumber("96122" + String.format("%05d", ThreadLocalRandom.current().nextInt(100000)));
         record.setTitle("收费站通行服务投诉");
         record.setContent("司乘反映出口车道排队时间较长，要求核实放行效率并反馈处理结果。");
         IngestResult ingest = complaintWorkorderInboundHandler.handle(List.of(record),

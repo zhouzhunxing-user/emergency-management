@@ -67,14 +67,16 @@ public class FusionCommMockPort implements FusionCommPort {
 
     @Override
     public PortResult createConference(Long callId, List<String> targets) {
+        int count = targets == null ? 0 : targets.size();
         return invoke("VOICE_CONFERENCE", callId, join(targets),
-                "发起多方会议，参会 " + targets.size() + " 人", "模拟会议已创建，未真实呼叫参会人");
+                "发起多方会议，参会 " + count + " 人", "模拟会议已创建，未真实呼叫参会人");
     }
 
     @Override
     public PortResult groupCall(Long callId, List<String> targets, String announcement) {
+        int count = targets == null ? 0 : targets.size();
         return invoke("VOICE_GROUP_CALL", callId, join(targets),
-                "电话群呼 " + targets.size() + " 人，播报：" + announcement, "模拟群呼已发起，未真实呼叫");
+                "电话群呼 " + count + " 人，播报：" + announcement, "模拟群呼已发起，未真实呼叫");
     }
 
     @Override

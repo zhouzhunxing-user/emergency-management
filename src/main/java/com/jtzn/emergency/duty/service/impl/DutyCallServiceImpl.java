@@ -4,8 +4,11 @@ import static com.jtzn.emergency.duty.support.DutyTime.BUSINESS_ZONE;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallManualRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.VoiceParticipant;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import com.jtzn.emergency.duty.entity.DutyCall;
 import com.jtzn.emergency.duty.entity.DutyRecord;
@@ -56,6 +59,7 @@ public class DutyCallServiceImpl implements DutyCallService {
     private final SysUserMapper userMapper;
     private final SysUserRoleMapper userRoleMapper;
     private final OrgScopeService orgScopeService;
+    private final ObjectMapper objectMapper;
 
     @Override
     public PageResult<DutyCallVO> list(DutyCallQueryRequest param, int page, int size) {
@@ -256,6 +260,26 @@ public class DutyCallServiceImpl implements DutyCallService {
         return StringUtils.hasText(value) ? value.strip() : null;
     }
 
+    /**
+     * 解析参会人 JSON 得到人数，解析失败按 0 处理，避免脏数据让列表整页报错。
+     *
+     * @param participantsJson 参会人 JSON
+     * @return 参会人数
+     */
+    private Integer participantCount(String participantsJson) {
+        if (!StringUtils.hasText(participantsJson)) {
+            return 0;
+        }
+        try {
+            List<VoiceParticipant> participants = objectMapper.readValue(participantsJson,
+                    new TypeReference<List<VoiceParticipant>>() {
+                    });
+            return participants == null ? 0 : participants.size();
+        } catch (Exception ex) {
+            return 0;
+        }
+    }
+
     private Map<Long, DutyRecord> loadRecords(List<DutyCall> calls) {
         List<Long> recordIds = calls.stream().map(DutyCall::getRecordId)
                 .filter(Objects::nonNull).distinct().collect(Collectors.toList());
@@ -291,6 +315,8 @@ public class DutyCallServiceImpl implements DutyCallService {
         vo.setWorkOrderNo(call.getWorkOrderNo());
         vo.setCallStatus(call.getCallStatus());
         vo.setRecordId(call.getRecordId());
+        // 多人会议/群呼的参会人数与 /active 保持一致，列表页不再返回 participantCount = null
+        vo.setParticipantCount(participantCount(call.getParticipantsJson()));
         if (record != null && Objects.equals(record.getOrgId(), call.getOrgId())
                 && Objects.equals(record.getSourceRefId(), call.getCallId())
                 && Objects.equals(record.getSource(), call.getChannel())) {
