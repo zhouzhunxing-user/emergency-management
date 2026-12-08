@@ -97,11 +97,12 @@ public class VisualAnalysisService {
 
     private void fillTrend(AnalysisResultVO result, LocalDateTime currentTo) {
         YearMonth endMonth = YearMonth.from(currentTo);
-        YearMonth todayMonth = YearMonth.from(LocalDate.now(ZoneId.of("Asia/Shanghai")));
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
+        YearMonth todayMonth = YearMonth.from(today);
         boolean trimmed = false;
-        // 当月未走完时，残缺月会拉低指数平滑水平，拟合截止月退至上一个月
-        if (endMonth.equals(todayMonth)
-                && currentTo.toLocalDate().isBefore(todayMonth.atEndOfMonth())) {
+        // 当月未走完时，残缺月会拉低指数平滑水平，拟合截止月退至上一个月；
+        // 判断依据用“今天是否已过当月月末”，避免用户把结束日选到本月月底时漏剔除
+        if (endMonth.equals(todayMonth) && today.isBefore(todayMonth.atEndOfMonth())) {
             endMonth = endMonth.minusMonths(1);
             trimmed = true;
         }

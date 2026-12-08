@@ -269,7 +269,11 @@ public class EventStatService {
                 ? prepared.getGroupBy().strip().toUpperCase(Locale.ROOT) : "TYPE");
         // 只补缺失的一端，不覆盖调用方显式传入的单边条件
         LocalDate today = LocalDate.now(BUSINESS_ZONE);
-        if (prepared.getFrom() == null) {
+        if (prepared.getFrom() == null && prepared.getTo() != null) {
+            // 只传 to（如导出历史区间）时按月回推 12 个月，避免默认 from=今天-11月直接越过 to
+            prepared.setFrom(prepared.getTo().toLocalDate()
+                    .minusMonths(11).withDayOfMonth(1).atStartOfDay());
+        } else if (prepared.getFrom() == null) {
             prepared.setFrom(today.minusMonths(11).withDayOfMonth(1).atStartOfDay());
         }
         if (prepared.getTo() == null) {
