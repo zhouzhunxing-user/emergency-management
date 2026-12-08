@@ -57,6 +57,29 @@ public class DutyCallVO {
     private String intakeMode;
     private String eventCategory;
 
+    /** 通话类型 INBOUND/OUTBOUND/CONFERENCE/GROUP_CALL */
+    private String callDirection;
+
+    /** 语音状态 RINGING/ACTIVE/ENDED */
+    private String voiceState;
+
+    /** 录音标识或模拟地址 */
+    private String recordingRef;
+
+    /** 语音智能摘要 */
+    private String aiSummary;
+
+    /** 参会人数 */
+    private Integer participantCount;
+
+    /** 接听时间 */
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
+    private LocalDateTime answeredAt;
+
+    /** 挂断时间 */
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
+    private LocalDateTime endedAt;
+
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime createTime;
 

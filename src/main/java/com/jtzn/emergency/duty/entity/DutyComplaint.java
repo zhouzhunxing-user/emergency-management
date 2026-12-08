@@ -33,4 +33,28 @@ public class DutyComplaint extends BaseEntity {
     @TableField(select = false)
     private String lookupHash;
     private Integer version;
+
+    /** 来源渠道 CUSTOMER_PUSH/VOICE_CALL/MANUAL/IMPORT */
+    private String sourceChannel;
+
+    /** 外部客服回写状态 NONE/SIMULATED/SYNCED/FAILED */
+    private String callbackStatus;
+
+    /** 最近回写时间 */
+    private LocalDateTime callbackTime;
+
+    /** 回写说明或失败原因 */
+    private String callbackRemark;
+
+    /** 回访满意度 1~5 */
+    private Integer satisfactionScore;
+
+    /** 回访意见 */
+    private String satisfactionNote;
+
+    /** 回访时间 */
+    private LocalDateTime revisitTime;
+
+    /** 回访人 */
+    private String revisitByName;
 }

@@ -13,6 +13,8 @@ public record InboundContext(Long orgId, String batchNo, String source) {
     public static final String SOURCE_PUSH = "PUSH";
     /** 来源：手工表格导入 */
     public static final String SOURCE_IMPORT = "IMPORT";
+    /** 来源：系统内模拟演练，不代表外部系统真实推送 */
+    public static final String SOURCE_SIMULATED = "SIMULATED";
 
     /**
      * 兼容原有两参构造，默认按外部推送处理。
@@ -31,5 +33,14 @@ public record InboundContext(Long orgId, String batchNo, String source) {
      */
     public boolean manualImport() {
         return SOURCE_IMPORT.equalsIgnoreCase(source);
+    }
+
+    /**
+     * 是否系统内模拟演练。
+     *
+     * @return 是否模拟
+     */
+    public boolean simulated() {
+        return SOURCE_SIMULATED.equalsIgnoreCase(source);
     }
 }

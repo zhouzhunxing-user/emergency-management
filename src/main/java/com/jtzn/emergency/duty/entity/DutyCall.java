@@ -61,4 +61,31 @@ public class DutyCall extends BaseEntity {
 
     private String intakeMode;
     private String eventCategory;
+
+    /** 来源记录稳定ID（外部网关/工单去重键，V46 列） */
+    private String sourceRecordId;
+
+    /** 通话类型 INBOUND/OUTBOUND/CONFERENCE/GROUP_CALL */
+    private String callDirection;
+
+    /** 语音状态 RINGING/ACTIVE/ENDED */
+    private String voiceState;
+
+    /** 录音文件标识或地址 */
+    private String recordingRef;
+
+    /** 语音转写文本 */
+    private String transcriptText;
+
+    /** 语音智能摘要 */
+    private String aiSummary;
+
+    /** 参会人/群呼对象清单 JSON */
+    private String participantsJson;
+
+    /** 接听时间 */
+    private LocalDateTime answeredAt;
+
+    /** 挂断时间 */
+    private LocalDateTime endedAt;
 }

@@ -13,10 +13,20 @@ import com.jtzn.emergency.duty.mapper.DutyComplaintLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyComplaintMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
+import com.jtzn.emergency.duty.integration.ComplaintWorkorderInboundHandler;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyComplaintActionRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyComplaintDirectRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyComplaintVO;
+import com.jtzn.emergency.duty.service.DutyCommIntakeService;
 import com.jtzn.emergency.duty.service.DutyComplaintService;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.integration.ExternalCapability;
+import com.jtzn.emergency.integration.IntegrationProperties;
+import com.jtzn.emergency.integration.inbound.InboundContext;
+import com.jtzn.emergency.integration.pojo.IngestResult;
+import com.jtzn.emergency.integration.pojo.PortResult;
+import com.jtzn.emergency.integration.port.ComplaintWorkorderPort;
+import com.jtzn.emergency.integration.service.IntegrationSyncLogService;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
@@ -35,6 +45,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -65,6 +76,11 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
     private final DutyRecordLogMapper recordLogMapper;
     private final SysUserMapper userMapper;
     private final OrgScopeService orgScopeService;
+    private final DutyCommIntakeService intakeService;
+    private final ComplaintWorkorderPort complaintWorkorderPort;
+    private final ComplaintWorkorderInboundHandler complaintWorkorderInboundHandler;
+    private final IntegrationSyncLogService syncLogService;
+    private final IntegrationProperties integrationProperties;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -76,6 +92,12 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         String id = UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase(Locale.ROOT);
         ticket.setComplaintNo("TS-" + id);
         ticket.setSourceOrderNo(call.getWorkOrderNo());
+        // 来源渠道按来电渠道归一，供前端区分客服推送 / 语音来电 / 手工登记
+        ticket.setSourceChannel(StringUtils.hasText(call.getWorkOrderNo())
+                ? DutyCommIntakeService.SOURCE_CUSTOMER_PUSH
+                : "VOICE".equals(call.getChannel())
+                    ? DutyCommIntakeService.SOURCE_VOICE_CALL
+                    : DutyCommIntakeService.SOURCE_MANUAL);
         ticket.setComplaintTime(call.getCallTime());
         String summary = call.getCallSummary().replaceAll("\\s+", " ");
         ticket.setTitle(summary.length() > 76 ? summary.substring(0, 76) + "…" : summary);
@@ -132,7 +154,7 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         Long orgId = currentOrg();
         Long actorId = currentUser();
         boolean dispatchAction = switch (request.action()) {
-            case ASSIGN, FEEDBACK, RETURN, CANCEL, ISSUE_LOOKUP -> true;
+            case ASSIGN, FEEDBACK, RETURN, CANCEL, ISSUE_LOOKUP, RESYNC_CALLBACK, REVISIT -> true;
             default -> false;
         };
         requirePermission(dispatchAction ? DISPATCH : WORK);
@@ -186,6 +208,8 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
                 ticket.setPublicFeedback(requiredText(request.publicFeedback(), "对投诉人的反馈"));
                 ticket.setStatus(CLOSED);
                 closeLinkedRecord(ticket, actorId);
+                // 办结同时回写外部客服系统，回写结果如实记录，不回滚本地闭环
+                pushCallback(ticket);
             }
             case RETURN -> {
                 requireState(RESOLVED.equals(status));
@@ -199,6 +223,22 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
                 // 作废投诉同步关掉关联信息记录，否则该记录每天都会滚进交接单未闭环事项
                 cancelLinkedRecord(ticket, actorId, reason);
             }
+            case RESYNC_CALLBACK -> {
+                requireState(CLOSED.equals(status));
+                pushCallback(ticket);
+            }
+            case REVISIT -> {
+                requireState(CLOSED.equals(status));
+                Integer score = request.satisfactionScore();
+                if (score == null || score < 1 || score > 5) {
+                    throw new ServiceException("回访满意度应为 1~5 星");
+                }
+                ticket.setSatisfactionScore(score);
+                ticket.setSatisfactionNote(requiredText(request.satisfactionNote(), "回访意见"));
+                ticket.setRevisitTime(LocalDateTime.now(BUSINESS_ZONE));
+                SysUser actor = userMapper.selectById(actorId);
+                ticket.setRevisitByName(actor == null ? "未知用户" : actor.getNickName());
+            }
             case ISSUE_LOOKUP -> {
                 byte[] bytes = new byte[24];
                 RANDOM.nextBytes(bytes);
@@ -211,11 +251,99 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyComplaintVO.Detail registerDirect(DutyComplaintDirectRequest request) {
+        requireLocal();
+        if (!hasPermission(DISPATCH) && !hasPermission("emg:duty:comm:register")) {
+            throw new AccessDeniedException("当前角色没有投诉登记权限");
+        }
+        if (request.assigneeId() != null && !hasPermission(DISPATCH)) {
+            throw new AccessDeniedException("仅工单分派权限可以直接指定承办人");
+        }
+        Long actorId = currentUser();
+        DutyComplaint ticket = intakeService.registerDirectComplaint(currentOrg(), actorId,
+                request.callerName(), request.contactNumber(), request.title(), request.content(),
+                request.sourceOrderNo(), request.assigneeId(), request.focusFlag());
+        return detail(ticket.getComplaintId());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyComplaintVO.Detail simulatePush() {
+        requireLocal();
+        requirePermission(DISPATCH);
+        if (integrationProperties.isLive(ExternalCapability.COMPLAINT_WORKORDER)) {
+            throw new ServiceException("客服工单系统已配置为真实接入，模拟推送已关闭");
+        }
+        Long orgId = currentOrg();
+        String orderNo = nextSimulatedOrderNo(orgId);
+        ComplaintWorkorderInboundHandler.Record record = new ComplaintWorkorderInboundHandler.Record();
+        record.setWorkOrderNo(orderNo);
+        record.setCallTime(LocalDateTime.now(BUSINESS_ZONE)
+                .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
+        record.setCallerName("96122模拟来电人");
+        record.setContactNumber("96122" + String.format("%05d", (int) (System.nanoTime() % 100000)));
+        record.setTitle("收费站通行服务投诉");
+        record.setContent("司乘反映出口车道排队时间较长，要求核实放行效率并反馈处理结果。");
+        IngestResult ingest = complaintWorkorderInboundHandler.handle(List.of(record),
+                new InboundContext(orgId, "SIM-" + orderNo, InboundContext.SOURCE_SIMULATED));
+        // 模拟演练单独记 SIMULATED 来源，绝不伪装成外部实时推送
+        syncLogService.record(ExternalCapability.COMPLAINT_WORKORDER, "SIM-" + orderNo,
+                ingest.getTotal(), ingest.getSuccess(), ingest.getFailed(), ingest.status(),
+                ingest.errorMessage(), null, orgId, IntegrationSyncLogService.SOURCE_SIMULATED);
+        DutyComplaint ticket = mapper.selectOne(new LambdaQueryWrapper<DutyComplaint>()
+                .eq(DutyComplaint::getOrgId, orgId)
+                .eq(DutyComplaint::getSourceOrderNo, orderNo));
+        if (ticket == null) {
+            throw new ServiceException("模拟工单落库失败：" + (ingest.errorMessage() == null ? "未知原因" : ingest.errorMessage()));
+        }
+        return detail(ticket.getComplaintId());
+    }
+
+    @Override
     public DutyComplaintVO.PublicProgress lookup(String code) {
         var ticket = mapper.selectOne(new LambdaQueryWrapper<DutyComplaint>()
                 .eq(DutyComplaint::getLookupHash, hash(code.strip())));
         if (ticket == null) throw new ServiceException("查询码无效或已换发");
         return new DutyComplaintVO.PublicProgress(ticket.getComplaintNo(), ticket.getStatus(), ticket.getPublicFeedback());
+    }
+
+    /** 回写外部客服系统：结果如实记录，端口异常降级为 FAILED，不影响本地闭环 */
+    private void pushCallback(DutyComplaint ticket) {
+        PortResult result;
+        try {
+            result = complaintWorkorderPort.pushFeedback(ticket);
+        } catch (ServiceException ex) {
+            result = PortResult.failed(ex.getMessage());
+        }
+        ticket.setCallbackStatus(switch (result.result()) {
+            case PortResult.SIMULATED -> "SIMULATED";
+            case PortResult.SUCCESS -> "SYNCED";
+            default -> "FAILED";
+        });
+        ticket.setCallbackTime(LocalDateTime.now(BUSINESS_ZONE));
+        String remark = result.message();
+        ticket.setCallbackRemark(remark != null && remark.length() > 500 ? remark.substring(0, 500) : remark);
+    }
+
+    /** 生成不与存量冲突的 96122 模拟工单号 */
+    private String nextSimulatedOrderNo(Long orgId) {
+        String base = "96122-" + LocalDateTime.now(BUSINESS_ZONE)
+                .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+        String orderNo = base;
+        int suffix = 1;
+        while (mapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
+                .eq(DutyComplaint::getOrgId, orgId)
+                .eq(DutyComplaint::getSourceOrderNo, orderNo)) > 0) {
+            orderNo = base + "-" + suffix++;
+        }
+        return orderNo;
+    }
+
+    private boolean hasPermission(String permission) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getAuthorities().stream()
+                .anyMatch(a -> permission.equals(a.getAuthority()));
     }
 
     private static String hash(String value) {

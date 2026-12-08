@@ -7,6 +7,7 @@ import cn.hutool.core.text.csv.CsvUtil;
 import com.jtzn.emergency.common.export.ExcelReader;
 import com.jtzn.emergency.common.export.ExcelWriter;
 import com.jtzn.emergency.common.scope.BizScope;
+import com.jtzn.emergency.duty.integration.ComplaintWorkorderInboundHandler;
 import com.jtzn.emergency.duty.pojo.request.dutyAttendance.AttendancePushRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyAttendance.AttendancePushResultVO;
 import com.jtzn.emergency.duty.service.DutyAttendanceService;
@@ -59,9 +60,12 @@ public class IntegrationImportService {
             "签到时间", "签退时间", "状态", "迟到分钟", "早退分钟");
     private static final List<String> WAREHOUSE_HEADER = List.of(
             "仓库", "物资名称", "库存数量", "批次号", "采集时间");
+    private static final List<String> COMPLAINT_HEADER = List.of(
+            "外部工单号", "来电时间", "投诉人", "联系电话", "投诉事项", "详情说明");
 
     private final DutyAttendanceService attendanceService;
     private final WarehouseIotInboundHandler warehouseHandler;
+    private final ComplaintWorkorderInboundHandler complaintWorkorderHandler;
     private final IntegrationSyncLogService syncLogService;
     private final HistoricalEventImportService historicalEventImportService;
     private final BizScope bizScope;
@@ -95,6 +99,7 @@ public class IntegrationImportService {
             case ATTENDANCE -> importAttendance(file, batchNo);
             case WAREHOUSE_IOT -> importWarehouse(file, batchNo);
             case EVENT_PUSH -> importEvents(file, batchNo);
+            case COMPLAINT_WORKORDER -> importComplaints(file, batchNo);
             default -> throw new ServiceException("能力「" + capability.getCapabilityName() + "」暂不支持手工导入");
         };
     }
@@ -116,7 +121,11 @@ public class IntegrationImportService {
             return new TemplateFile(content, "EVENT_PUSH-template.xlsx",
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         }
-        List<String> header = capability == ExternalCapability.ATTENDANCE ? ATTENDANCE_HEADER : WAREHOUSE_HEADER;
+        List<String> header = switch (capability) {
+            case ATTENDANCE -> ATTENDANCE_HEADER;
+            case COMPLAINT_WORKORDER -> COMPLAINT_HEADER;
+            default -> WAREHOUSE_HEADER;
+        };
         StringWriter output = new StringWriter();
         try (var csv = CsvUtil.getWriter(output)) {
             csv.writeLine(header.toArray(String[]::new));
@@ -210,6 +219,40 @@ public class IntegrationImportService {
         result.setSuccess(vo.getSuccess());
         result.setFailed(vo.getFailed());
         result.setMessage(vo.getMessage());
+        return result;
+    }
+
+    /**
+     * 客服投诉工单 CSV 导入：走与外部推送相同的入站处理器，来源记为手工导入。
+     */
+    private IntegrationPushResultVO importComplaints(MultipartFile file, String batchNo) {
+        List<List<String>> rows = readCsv(file, COMPLAINT_HEADER);
+        List<ComplaintWorkorderInboundHandler.Record> records = new ArrayList<>();
+        for (int i = 0; i < rows.size(); i++) {
+            long line = i + 2;
+            List<String> cells = rows.get(i);
+            ComplaintWorkorderInboundHandler.Record record = new ComplaintWorkorderInboundHandler.Record();
+            record.setWorkOrderNo(required(cells.get(0), line, "外部工单号"));
+            record.setCallTime(blankToNull(cells.get(1)));
+            record.setCallerName(blankToNull(cells.get(2)));
+            record.setContactNumber(blankToNull(cells.get(3)));
+            record.setTitle(required(cells.get(4), line, "投诉事项"));
+            record.setContent(blankToNull(cells.get(5)));
+            records.add(record);
+        }
+        IngestResult ingest = complaintWorkorderHandler.handle(records,
+                new InboundContext(bizScope.currentOrgId(), batchNo, InboundContext.SOURCE_IMPORT));
+        // 手工导入必须写 IMPORT 来源，绝不伪装成外部实时推送
+        syncLogService.record(ExternalCapability.COMPLAINT_WORKORDER, batchNo, ingest.getTotal(),
+                ingest.getSuccess(), ingest.getFailed(), ingest.status(), ingest.errorMessage(), null,
+                bizScope.currentOrgId(), IntegrationSyncLogService.SOURCE_IMPORT);
+        log.info("客服工单手工导入：batchNo={}，total={}，success={}", batchNo, ingest.getTotal(), ingest.getSuccess());
+        IntegrationPushResultVO result = new IntegrationPushResultVO();
+        result.setBatchNo(batchNo);
+        result.setTotal(ingest.getTotal());
+        result.setSuccess(ingest.getSuccess());
+        result.setFailed(ingest.getFailed());
+        result.setMessage(ingest.errorMessage() == null ? "全部成功" : ingest.errorMessage());
         return result;
     }
 

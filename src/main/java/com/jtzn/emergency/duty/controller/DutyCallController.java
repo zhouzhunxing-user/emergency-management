@@ -5,10 +5,18 @@ import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallManualRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallQueryRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallRegisterRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.VoiceConferenceRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.VoiceControlRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.VoiceDialRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.VoiceGroupCallRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.VoiceSimulateInboundRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyCallVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyVoiceDetailVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyVoiceStatsVO;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.VoiceIntegrationModeVO;
 import com.jtzn.emergency.duty.service.DutyCallService;
+import com.jtzn.emergency.duty.service.DutyVoiceService;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Size;
@@ -33,6 +41,9 @@ public class DutyCallController {
 
     @Resource
     private DutyCallService dutyCallService;
+
+    @Resource
+    private DutyVoiceService dutyVoiceService;
 
     /**
      * 查询当前单位来电
@@ -95,6 +106,84 @@ public class DutyCallController {
     public ApiResult<DutyRecordVO> register(@PathVariable Long callId,
                                             @RequestBody @Valid DutyCallRegisterRequest request) {
         return ApiResult.ok(dutyCallService.register(callId, request));
+    }
+
+    /** 融合通信 / 语音识别 / 客服工单接入模式，避免值班员缺配置页权限报 403。 */
+    @GetMapping("/integration-mode")
+    @PreAuthorize("hasAuthority('emg:duty:comm:list')")
+    public ApiResult<VoiceIntegrationModeVO> integrationMode() {
+        return ApiResult.ok(dutyVoiceService.integrationMode());
+    }
+
+    /** 当前实时通话（响铃/通话中）。 */
+    @GetMapping("/active")
+    @PreAuthorize("hasAuthority('emg:duty:comm:list')")
+    public ApiResult<java.util.List<DutyCallVO>> active() {
+        return ApiResult.ok(dutyVoiceService.active());
+    }
+
+    /** 模拟呼入，仅 MOCK 模式可用。 */
+    @PostMapping("/voice/simulate-inbound")
+    @PreAuthorize("hasAuthority('emg:duty:comm:call')")
+    public ApiResult<DutyCallVO> simulateInbound(@RequestBody(required = false) @Valid VoiceSimulateInboundRequest request) {
+        return ApiResult.ok(dutyVoiceService.simulateInbound(request));
+    }
+
+    /** 单人外呼。 */
+    @PostMapping("/voice/dial")
+    @PreAuthorize("hasAuthority('emg:duty:comm:call')")
+    public ApiResult<DutyCallVO> dial(@RequestBody @Valid VoiceDialRequest request) {
+        return ApiResult.ok(dutyVoiceService.dial(request));
+    }
+
+    /** 多人电话会议。 */
+    @PostMapping("/voice/conference")
+    @PreAuthorize("hasAuthority('emg:duty:comm:monitor')")
+    public ApiResult<DutyCallVO> conference(@RequestBody @Valid VoiceConferenceRequest request) {
+        return ApiResult.ok(dutyVoiceService.conference(request));
+    }
+
+    /** 一键电话群呼。 */
+    @PostMapping("/voice/group-call")
+    @PreAuthorize("hasAuthority('emg:duty:comm:monitor')")
+    public ApiResult<DutyCallVO> groupCall(@RequestBody @Valid VoiceGroupCallRequest request) {
+        return ApiResult.ok(dutyVoiceService.groupCall(request));
+    }
+
+    /** 接听来电。 */
+    @PostMapping("/{callId}/voice/answer")
+    @PreAuthorize("hasAuthority('emg:duty:comm:call')")
+    public ApiResult<DutyCallVO> answer(@PathVariable Long callId) {
+        return ApiResult.ok(dutyVoiceService.answer(callId));
+    }
+
+    /** 挂断通话。 */
+    @PostMapping("/{callId}/voice/hangup")
+    @PreAuthorize("hasAuthority('emg:duty:comm:call')")
+    public ApiResult<DutyCallVO> hangup(@PathVariable Long callId) {
+        return ApiResult.ok(dutyVoiceService.hangup(callId));
+    }
+
+    /** 监听 / 强插 / 强拆，仅值班长及以上。 */
+    @PostMapping("/{callId}/voice/control")
+    @PreAuthorize("hasAuthority('emg:duty:comm:monitor')")
+    public ApiResult<DutyCallVO> control(@PathVariable Long callId,
+                                         @RequestBody @Valid VoiceControlRequest request) {
+        return ApiResult.ok(dutyVoiceService.control(callId, request));
+    }
+
+    /** AI 转写与摘要。 */
+    @PostMapping("/{callId}/voice/transcribe")
+    @PreAuthorize("hasAuthority('emg:duty:comm:call')")
+    public ApiResult<DutyVoiceDetailVO> transcribe(@PathVariable Long callId) {
+        return ApiResult.ok(dutyVoiceService.transcribe(callId));
+    }
+
+    /** 语音详情：参会人、录音、转写与指令时间线。 */
+    @GetMapping("/{callId}/voice/detail")
+    @PreAuthorize("hasAuthority('emg:duty:comm:list')")
+    public ApiResult<DutyVoiceDetailVO> voiceDetail(@PathVariable Long callId) {
+        return ApiResult.ok(dutyVoiceService.detail(callId));
     }
 
     /** 忽略无效或骚扰来电。 */

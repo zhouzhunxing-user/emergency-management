@@ -33,6 +33,8 @@ public class IntegrationSyncLogService {
     public static final String SOURCE_PUSH = "PUSH";
     /** 来源：手工表格导入 */
     public static final String SOURCE_IMPORT = "IMPORT";
+    /** 来源：系统内模拟演练，不代表外部系统真实推送 */
+    public static final String SOURCE_SIMULATED = "SIMULATED";
 
     private final IntegrationSyncLogMapper syncLogMapper;
     private final BizScope bizScope;

@@ -51,7 +51,8 @@ public class IntegrationStatusService {
                 case SELF -> fillSelf(vo);
                 case INBOUND -> fillInbound(vo, capability,
                         IntegrationSyncLogService.latestOf(syncLogs, capability, IntegrationSyncLogService.SOURCE_PUSH),
-                        IntegrationSyncLogService.latestOf(syncLogs, capability, IntegrationSyncLogService.SOURCE_IMPORT));
+                        IntegrationSyncLogService.latestOf(syncLogs, capability, IntegrationSyncLogService.SOURCE_IMPORT),
+                        IntegrationSyncLogService.latestOf(syncLogs, capability, IntegrationSyncLogService.SOURCE_SIMULATED));
                 case OUTBOUND -> fillOutbound(vo, capability, outboundLogs.get(capability.name()));
                 default -> fillNotConnected(vo, capability);
             }
@@ -90,7 +91,8 @@ public class IntegrationStatusService {
      * @param importLog  最新一条手工导入日志
      */
     private void fillInbound(IntegrationCapabilityVO vo, ExternalCapability capability,
-                             IntegrationSyncLog pushLog, IntegrationSyncLog importLog) {
+                             IntegrationSyncLog pushLog, IntegrationSyncLog importLog,
+                             IntegrationSyncLog simulatedLog) {
         vo.setMode("PUSH");
         boolean pushOk = pushLog != null && !"FAILED".equals(pushLog.getStatus());
         if (pushOk) {
@@ -99,6 +101,17 @@ public class IntegrationStatusService {
             vo.setLastMessage(pushLog.getErrorMsg());
             vo.setStatus(STATUS_LIVE);
             vo.setStatusText("已接入");
+            return;
+        }
+        boolean simulatedOk = simulatedLog != null && !"FAILED".equals(simulatedLog.getStatus());
+        if (simulatedOk) {
+            // 只有系统内模拟演练记录，绝不能显示为已接入
+            vo.setLastSyncTime(simulatedLog.getReceivedAt());
+            vo.setLastResult(simulatedLog.getStatus());
+            vo.setLastMessage(simulatedLog.getErrorMsg());
+            vo.setStatus(STATUS_MOCK);
+            vo.setStatusText("模拟");
+            vo.setNote("当前为系统内模拟演练数据，尚未接入外部自动推送");
             return;
         }
         boolean importOk = importLog != null && !"FAILED".equals(importLog.getStatus());
@@ -124,6 +137,14 @@ public class IntegrationStatusService {
             vo.setLastSyncTime(importLog.getReceivedAt());
             vo.setLastResult(importLog.getStatus());
             vo.setLastMessage(importLog.getErrorMsg());
+        }
+        if (capability.getMockBehavior() == ExternalCapability.MockBehavior.SIMULATED) {
+            // 已具备模拟实现：可演练但绝不算已接入
+            vo.setStatus(STATUS_MOCK);
+            vo.setStatusText("模拟");
+            vo.setNote("尚未收到外部真实推送，可通过模拟接收演练，推送地址 /open/integration/"
+                    + capability.name() + "/push");
+            return;
         }
         vo.setStatus(STATUS_NOT_CONNECTED);
         vo.setStatusText("未接入");
@@ -159,8 +180,6 @@ public class IntegrationStatusService {
         vo.setMode("—");
         vo.setStatus(STATUS_NOT_CONNECTED);
         vo.setStatusText("未接入");
-        vo.setNote(capability == ExternalCapability.COMPLAINT_WORKORDER
-                ? "现有投诉进度查询接口仅供查询，工单推送尚未接入"
-                : "外部平台尚未提供接口");
+        vo.setNote("外部平台尚未提供接口");
     }
 }

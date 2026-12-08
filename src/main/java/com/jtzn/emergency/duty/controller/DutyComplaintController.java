@@ -4,6 +4,7 @@ import com.jtzn.emergency.common.ApiResult;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.duty.entity.DutyComplaint;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyComplaintActionRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyComplaintDirectRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyComplaintVO;
 import com.jtzn.emergency.duty.service.DutyComplaintService;
 import jakarta.servlet.http.HttpServletResponse;
@@ -39,6 +40,23 @@ public class DutyComplaintController {
     @PreAuthorize("hasAuthority('emg:duty:complaint:dispatch')")
     public ApiResult<List<DutyComplaintVO.Candidate>> candidates() {
         return ApiResult.ok(service.candidates());
+    }
+
+    /** 直接登记投诉工单，同事务生成来电、信息记录与投诉单。 */
+    @PostMapping("/emgDutyComplaint/direct")
+    @PreAuthorize("hasAnyAuthority('emg:duty:comm:register', 'emg:duty:complaint:dispatch')")
+    public ApiResult<DutyComplaintVO.Detail> direct(@Valid @RequestBody DutyComplaintDirectRequest request,
+                                                    HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return ApiResult.ok(service.registerDirect(request));
+    }
+
+    /** 模拟接收 96122 客服工单，仅 MOCK 模式可用。 */
+    @PostMapping("/emgDutyComplaint/simulate-push")
+    @PreAuthorize("hasAuthority('emg:duty:complaint:dispatch')")
+    public ApiResult<DutyComplaintVO.Detail> simulatePush(HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return ApiResult.ok(service.simulatePush());
     }
 
     @PostMapping("/emgDutyComplaint/{id}/actions")

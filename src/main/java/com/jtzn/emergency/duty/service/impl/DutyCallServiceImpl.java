@@ -272,6 +272,12 @@ public class DutyCallServiceImpl implements DutyCallService {
         vo.setOrgId(call.getOrgId());
         vo.setIntakeMode(call.getIntakeMode());
         vo.setEventCategory(call.getEventCategory());
+        vo.setCallDirection(call.getCallDirection());
+        vo.setVoiceState(call.getVoiceState());
+        vo.setRecordingRef(call.getRecordingRef());
+        vo.setAiSummary(call.getAiSummary());
+        vo.setAnsweredAt(call.getAnsweredAt());
+        vo.setEndedAt(call.getEndedAt());
         vo.setCreateTime(call.getCreateTime());
         vo.setUpdateTime(call.getUpdateTime());
         vo.setChannel(call.getChannel());
