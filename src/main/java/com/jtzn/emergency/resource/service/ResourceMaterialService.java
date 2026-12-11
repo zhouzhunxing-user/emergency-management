@@ -411,6 +411,8 @@ public class ResourceMaterialService {
             request.setOrgId(support.currentOrgId());
             request.setDataSource("MANUAL");
             request.setStatus(Integer.valueOf(0).equals(request.getStatus()) ? 0 : 1);
+            // returnable 是 NOT NULL DEFAULT 0，新增时 null 必须归一化，否则插入即报非空约束
+            request.setReturnable(Integer.valueOf(1).equals(request.getReturnable()) ? 1 : 0);
             materialMapper.insert(request);
             return request.getMaterialId();
         }
@@ -421,6 +423,10 @@ public class ResourceMaterialService {
         Integer status = request.getStatus() == null
                 ? (entity.getStatus() == null ? 1 : entity.getStatus())
                 : (Integer.valueOf(0).equals(request.getStatus()) ? 0 : 1);
+        // returnable 同 status：NOT NULL 列，传 null 时保留原值，绝不向该列写 NULL
+        Integer returnable = request.getReturnable() == null
+                ? (entity.getReturnable() == null ? 0 : entity.getReturnable())
+                : (Integer.valueOf(1).equals(request.getReturnable()) ? 1 : 0);
         LambdaUpdateWrapper<ResourceMaterial> wrapper = new LambdaUpdateWrapper<ResourceMaterial>()
                 .eq(ResourceMaterial::getMaterialId, entity.getMaterialId())
                 .set(ResourceMaterial::getCategoryId, request.getCategoryId())
@@ -433,7 +439,7 @@ public class ResourceMaterialService {
                 .set(ResourceMaterial::getOwnerName, request.getOwnerName())
                 .set(ResourceMaterial::getOwnerPhone, request.getOwnerPhone())
                 .set(ResourceMaterial::getRefPrice, request.getRefPrice())
-                .set(ResourceMaterial::getReturnable, request.getReturnable())
+                .set(ResourceMaterial::getReturnable, returnable)
                 .set(ResourceMaterial::getStatus, status);
         if (request.getBatchNo() != null) {
             wrapper.set(ResourceMaterial::getBatchNo, request.getBatchNo());
