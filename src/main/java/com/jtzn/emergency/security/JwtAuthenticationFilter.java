@@ -73,12 +73,17 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     }
 
     /**
-     * 读取 Bearer 令牌。
+     * 读取 Bearer 令牌：容忍请求头首尾空白与 Bearer 后的多余空格。
      */
     private String resolveToken(HttpServletRequest request) {
         String header = request.getHeader("Authorization");
-        if (header != null && header.startsWith(BEARER_PREFIX) && header.length() > BEARER_PREFIX.length()) {
-            return header.substring(BEARER_PREFIX.length());
+        if (header == null) {
+            return null;
+        }
+        String trimmedHeader = header.trim();
+        if (trimmedHeader.startsWith(BEARER_PREFIX) && trimmedHeader.length() > BEARER_PREFIX.length()) {
+            String token = trimmedHeader.substring(BEARER_PREFIX.length()).trim();
+            return token.isEmpty() ? null : token;
         }
         return null;
     }

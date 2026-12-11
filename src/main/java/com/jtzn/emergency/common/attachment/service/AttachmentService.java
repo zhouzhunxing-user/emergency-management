@@ -5,6 +5,7 @@ import com.jtzn.emergency.common.attachment.AttachmentBizType;
 import com.jtzn.emergency.common.attachment.entity.Attachment;
 import com.jtzn.emergency.common.attachment.mapper.AttachmentMapper;
 import com.jtzn.emergency.common.attachment.pojo.AttachmentVO;
+import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
 import com.jtzn.emergency.common.file.FileStorageService;
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.exception.ServiceException;
@@ -29,8 +30,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -40,8 +39,6 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
@@ -214,14 +211,8 @@ public class AttachmentService {
         Path file = fileStorageService.load(attachment.getFilePath());
         try {
             InputStream inputStream = java.nio.file.Files.newInputStream(file);
-            String encodedName = URLEncoder.encode(attachment.getFileName(), StandardCharsets.UTF_8)
-                    .replace("+", "%20");
-            MediaType mediaType = StringUtils.hasText(attachment.getContentType())
-                    ? MediaType.parseMediaType(attachment.getContentType())
-                    : MediaType.APPLICATION_OCTET_STREAM;
-            return ResponseEntity.ok()
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + encodedName)
-                    .contentType(mediaType)
+            // 不再透传数据库里的客户端 contentType：按扩展名映射安全类型 + 防嗅探头
+            return AttachmentSecurityPolicy.applyDownloadHeaders(ResponseEntity.ok(), attachment.getFileName())
                     .body(new InputStreamResource(inputStream));
         } catch (IOException ex) {
             log.error("附件读取失败：id={}", attachmentId, ex);

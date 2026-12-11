@@ -26,6 +26,8 @@ public class AnalysisResultVO {
     private List<String> conclusions;
     /** 预测方法说明 */
     private String forecastMethod;
+    /** 最小二乘线性回归趋势摘要（有效样本不足 2 个月时为 null） */
+    private RegressionSummary regression;
 
     /** 分组对比 */
     @Data
@@ -44,6 +46,23 @@ public class AnalysisResultVO {
         private String period;
         private Double actual;
         private Double forecast;
+        /** 线性回归趋势拟合值（含未来 3 个月外推，负值截断为 0） */
+        private Double regression;
+    }
+
+    /** 最小二乘线性回归趋势摘要 */
+    @Data
+    public static class RegressionSummary {
+        /** 月均变化斜率，保留 2 位小数 */
+        private Double slope;
+        /** 截距，保留 2 位小数 */
+        private Double intercept;
+        /** 拟合度 R²，截断到 [0,1] 后保留 3 位小数 */
+        private Double r2;
+        /** 趋势方向：上升趋势 / 下降趋势 / 总体平稳 */
+        private String direction;
+        /** 参与回归拟合的月份数 */
+        private Integer sampleMonths;
     }
 
     /** 类型结构变化 */

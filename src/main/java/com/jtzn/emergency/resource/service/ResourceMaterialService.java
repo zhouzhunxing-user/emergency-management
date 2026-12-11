@@ -242,24 +242,33 @@ public class ResourceMaterialService {
         if (material == null) {
             throw new ServiceException("物资未匹配");
         }
-        BigDecimal before = material.getQuantity() == null ? ZERO : material.getQuantity();
+        // 加行锁重读：定位到目标物资后立即锁行，后续差额与流水都以锁内最新库存为准，
+        // 否则并发推送/审批会用陈旧 quantity 覆盖别人的入库结果（lost update）。
+        ResourceMaterial locked = materialMapper.selectByIdForUpdate(material.getMaterialId());
+        if (locked == null || !orgId.equals(locked.getOrgId())) {
+            throw new ServiceException("物资未匹配");
+        }
+        BigDecimal before = locked.getQuantity() == null ? ZERO : locked.getQuantity();
         BigDecimal after = record.getQuantity();
         if (after.compareTo(before) == 0) {
             return;
         }
-        material.setQuantity(after);
+        // 只更新库存同步涉及的字段，禁止全量 updateById 把其它字段一并回写
+        LambdaUpdateWrapper<ResourceMaterial> wrapper = new LambdaUpdateWrapper<ResourceMaterial>()
+                .eq(ResourceMaterial::getMaterialId, locked.getMaterialId())
+                .set(ResourceMaterial::getQuantity, after);
         if (StringUtils.hasText(record.getBatchNo())) {
-            material.setBatchNo(record.getBatchNo());
+            wrapper.set(ResourceMaterial::getBatchNo, record.getBatchNo());
         }
         if (!manual) {
-            material.setDataSource("IOT");
+            wrapper.set(ResourceMaterial::getDataSource, "IOT");
         }
-        materialMapper.updateById(material);
+        materialMapper.update(null, wrapper);
         ResourceStockMove move = new ResourceStockMove();
         move.setOrgId(orgId);
         move.setMoveNo(nextMoveNo(orgId, manual ? "IMP-" : "IOT-"));
         move.setMoveType(after.compareTo(before) > 0 ? "IN" : "OUT");
-        move.setMaterialId(material.getMaterialId());
+        move.setMaterialId(locked.getMaterialId());
         move.setQuantity(after.subtract(before).abs());
         move.setBatchNo(record.getBatchNo());
         move.setWarehouseId(warehouse.getWarehouseId());
@@ -268,7 +277,7 @@ public class ResourceMaterialService {
         move.setStatus("ACCEPTED");
         move.setDataSource(manual ? "IMPORT" : "IOT");
         move.setNote((manual ? "手工导表库存更新：原库存 " : "物联库存同步：原库存 ")
-                + before.stripTrailingZeros().toPlainString() + material.getUnit());
+                + before.stripTrailingZeros().toPlainString() + locked.getUnit());
         moveMapper.insert(move);
     }
 
@@ -406,19 +415,30 @@ public class ResourceMaterialService {
             return request.getMaterialId();
         }
         ResourceMaterial entity = requireMaterial(request.getMaterialId());
-        request.setOrgId(entity.getOrgId());
-        // 既有物资严禁直接修改库存数，库存变动一律走入出库/调拨/盘点留痕
-        request.setQuantity(entity.getQuantity());
-        request.setDataSource(entity.getDataSource());
-        if (request.getBatchNo() == null) {
-            request.setBatchNo(entity.getBatchNo());
+        // 既有物资严禁直接修改库存数，库存变动一律走入出库/调拨/盘点留痕。
+        // 这里只条件更新可维护的台账属性：quantity / orgId / dataSource 一律不进 UPDATE 语句，
+        // 否则并发入出库审批刚写入的新库存会被表单里的旧 quantity 覆盖。
+        Integer status = request.getStatus() == null
+                ? (entity.getStatus() == null ? 1 : entity.getStatus())
+                : (Integer.valueOf(0).equals(request.getStatus()) ? 0 : 1);
+        LambdaUpdateWrapper<ResourceMaterial> wrapper = new LambdaUpdateWrapper<ResourceMaterial>()
+                .eq(ResourceMaterial::getMaterialId, entity.getMaterialId())
+                .set(ResourceMaterial::getCategoryId, request.getCategoryId())
+                .set(ResourceMaterial::getMaterialName, request.getMaterialName())
+                .set(ResourceMaterial::getSpec, request.getSpec())
+                .set(ResourceMaterial::getUnit, request.getUnit())
+                .set(ResourceMaterial::getWarnThreshold, request.getWarnThreshold())
+                .set(ResourceMaterial::getWarehouseId, request.getWarehouseId())
+                .set(ResourceMaterial::getLocation, request.getLocation())
+                .set(ResourceMaterial::getOwnerName, request.getOwnerName())
+                .set(ResourceMaterial::getOwnerPhone, request.getOwnerPhone())
+                .set(ResourceMaterial::getRefPrice, request.getRefPrice())
+                .set(ResourceMaterial::getReturnable, request.getReturnable())
+                .set(ResourceMaterial::getStatus, status);
+        if (request.getBatchNo() != null) {
+            wrapper.set(ResourceMaterial::getBatchNo, request.getBatchNo());
         }
-        if (request.getStatus() == null) {
-            request.setStatus(entity.getStatus() == null ? 1 : entity.getStatus());
-        } else {
-            request.setStatus(Integer.valueOf(0).equals(request.getStatus()) ? 0 : 1);
-        }
-        materialMapper.updateById(request);
+        materialMapper.update(null, wrapper);
         return entity.getMaterialId();
     }
 

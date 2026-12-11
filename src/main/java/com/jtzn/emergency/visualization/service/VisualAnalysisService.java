@@ -138,12 +138,18 @@ public class VisualAnalysisService {
         }
         List<Double> forecasts = TrendAnalyzer.forecast(months, values,
                 TrendAnalyzer.DEFAULT_ALPHA, FORECAST_MONTHS);
+        // 有效样本不少于 2 个月才拟合回归线，样本不足时不伪造趋势
+        TrendAnalyzer.Regression regression = values.size() >= 2
+                ? TrendAnalyzer.linearRegression(values) : null;
 
         List<AnalysisResultVO.TrendPoint> trend = new ArrayList<>();
         for (int index = 0; index < months.size(); index++) {
             AnalysisResultVO.TrendPoint point = new AnalysisResultVO.TrendPoint();
             point.setPeriod(months.get(index));
             point.setActual(round(values.get(index)));
+            if (regression != null) {
+                point.setRegression(fittedValue(regression, index));
+            }
             trend.add(point);
         }
         YearMonth forecastCursor = endMonth;
@@ -152,14 +158,53 @@ public class VisualAnalysisService {
             AnalysisResultVO.TrendPoint point = new AnalysisResultVO.TrendPoint();
             point.setPeriod(forecastCursor.toString());
             point.setForecast(round(forecasts.get(index)));
+            if (regression != null) {
+                // 预测月自变量接着历史月继续外推：x = 历史月数 + step
+                point.setRegression(fittedValue(regression, months.size() + index));
+            }
             trend.add(point);
         }
         result.setTrend(trend);
+        result.setRegression(regression == null ? null : regressionSummary(regression, values.size()));
         boolean seasonal = TrendAnalyzer.seasonalEligible(months, values);
         String method = seasonal
                 ? "一次指数平滑（α=0.3），叠加同月季节因子"
                 : "一次指数平滑（α=0.3）";
+        if (regression != null) {
+            method = method + "；叠加最小二乘线性回归趋势线";
+        }
         result.setForecastMethod(trimmed ? method + "；已剔除未完结当月" : method);
+    }
+
+    /**
+     * 回归拟合值：自变量为月份序号，负值截断为 0，保留 1 位小数。
+     *
+     * @param regression 回归结果
+     * @param index      月份序号
+     * @return 拟合值
+     */
+    private Double fittedValue(TrendAnalyzer.Regression regression, int index) {
+        return round(Math.max(0.0, regression.intercept() + regression.slope() * index));
+    }
+
+    /**
+     * 组装回归趋势摘要：斜率/截距 2 位小数，R² 截断到 [0,1] 后 3 位小数。
+     *
+     * @param regression   回归结果
+     * @param sampleMonths 样本月份数
+     * @return 摘要
+     */
+    private AnalysisResultVO.RegressionSummary regressionSummary(TrendAnalyzer.Regression regression,
+                                                                int sampleMonths) {
+        AnalysisResultVO.RegressionSummary summary = new AnalysisResultVO.RegressionSummary();
+        summary.setSlope(Math.round(regression.slope() * 100.0) / 100.0);
+        summary.setIntercept(Math.round(regression.intercept() * 100.0) / 100.0);
+        double clamped = Math.max(0.0, Math.min(1.0, regression.r2()));
+        summary.setR2(Math.round(clamped * 1000.0) / 1000.0);
+        summary.setDirection(regression.slope() >= 0.1 ? "上升趋势"
+                : regression.slope() <= -0.1 ? "下降趋势" : "总体平稳");
+        summary.setSampleMonths(sampleMonths);
+        return summary;
     }
 
     private List<AnalysisResultVO.GroupCompare> groupCompare(List<EventStatGroupVO> current,

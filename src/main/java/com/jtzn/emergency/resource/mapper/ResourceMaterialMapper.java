@@ -4,12 +4,22 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.jtzn.emergency.resource.entity.ResourceMaterial;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.math.BigDecimal;
 
 @Mapper
 public interface ResourceMaterialMapper extends BaseMapper<ResourceMaterial> {
+
+    /**
+     * 加行锁读取物资，供物联/导表库存同步在事务内串行化，避免并发覆盖。
+     *
+     * @param materialId 物资ID
+     * @return 加锁后的最新记录，不存在返回 null
+     */
+    @Select("SELECT * FROM emg_resource_material WHERE material_id = #{materialId} AND deleted = 0 FOR UPDATE")
+    ResourceMaterial selectByIdForUpdate(@Param("materialId") Long materialId);
 
     /**
      * 条件原子扣减库存，防并发超发。

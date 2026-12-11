@@ -45,6 +45,8 @@ public class FileStorageService {
             throw new ServiceException("单个附件不能超过 " + (maxBytes / 1024 / 1024) + "MB");
         }
         String originalName = sanitizeName(file.getOriginalFilename());
+        // 白名单与高危 MIME 校验必须在落盘之前，避免危险文件先写入磁盘再被拒绝
+        AttachmentSecurityPolicy.validateUpload(originalName, file.getContentType());
         String suffix = suffixOf(originalName);
         String storedName = UUID.randomUUID().toString().replace("-", "") + suffix;
         String relativePath = dir + "/" + storedName;
@@ -62,7 +64,9 @@ public class FileStorageService {
             log.error("附件保存失败：dir={}", dir, ex);
             throw new ServiceException("附件保存失败");
         }
-        return new StoredFile(originalName, storedName, relativePath, file.getSize(), file.getContentType());
+        // 落库的 contentType 用安全映射值，避免客户端上报的脏 MIME 写进数据库
+        return new StoredFile(originalName, storedName, relativePath, file.getSize(),
+                AttachmentSecurityPolicy.safeDownloadMediaType(originalName).toString());
     }
 
     /**

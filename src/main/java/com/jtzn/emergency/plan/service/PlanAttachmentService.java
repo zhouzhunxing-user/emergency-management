@@ -1,6 +1,7 @@
 package com.jtzn.emergency.plan.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanAttachment;
 import com.jtzn.emergency.plan.entity.PlanBasisDoc;
@@ -17,8 +18,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -28,8 +27,6 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -49,7 +46,6 @@ import java.util.UUID;
 public class PlanAttachmentService {
 
     private static final Set<String> TYPES = Set.of("BASIS_DOC", "EVENT", "DISPOSAL");
-    private static final long MAX_BYTES = 20 * 1024 * 1024L;
 
     private final PlanAttachmentMapper attachmentMapper;
     private final PlanBasisDocMapper basisDocMapper;
@@ -60,6 +56,10 @@ public class PlanAttachmentService {
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
+
+    /** 单附件上限，默认 20MB：事件过程视频、轨迹附件比普通文档大 */
+    @Value("${emergency.file.plan-max-bytes:20971520}")
+    private long maxBytes;
 
     public List<Map<String, Object>> list(String bizType, Long bizId) {
         assertReadableBiz(bizType, bizId);
@@ -77,8 +77,8 @@ public class PlanAttachmentService {
         if (file == null || file.isEmpty()) {
             throw new ServiceException("请选择要上传的文件");
         }
-        if (file.getSize() > MAX_BYTES) {
-            throw new ServiceException("单个附件不能超过 20MB");
+        if (file.getSize() > maxBytes) {
+            throw new ServiceException("单个附件不能超过 " + (maxBytes / 1024 / 1024) + "MB");
         }
         String originalName = StringUtils.hasText(file.getOriginalFilename())
                 ? Paths.get(file.getOriginalFilename()).getFileName().toString() : "附件";
@@ -86,6 +86,8 @@ public class PlanAttachmentService {
         if (originalName.length() > 120) {
             originalName = originalName.substring(originalName.length() - 120);
         }
+        // 白名单与高危 MIME 校验必须在落盘之前，避免危险文件先写入磁盘再被拒绝
+        AttachmentSecurityPolicy.validateUpload(originalName, file.getContentType());
         String suffix = "";
         int dot = originalName.lastIndexOf('.');
         if (dot >= 0) {
@@ -93,10 +95,11 @@ public class PlanAttachmentService {
         }
         String storedName = UUID.randomUUID().toString().replace("-", "") + suffix;
         Path root = root();
+        Path target = root.resolve(storedName).normalize();
         try {
             Files.createDirectories(root);
             try (InputStream inputStream = file.getInputStream()) {
-                Files.copy(inputStream, root.resolve(storedName), StandardCopyOption.REPLACE_EXISTING);
+                Files.copy(inputStream, target, StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (IOException ex) {
             throw new ServiceException("附件保存失败");
@@ -111,7 +114,17 @@ public class PlanAttachmentService {
         attachment.setFileSize(file.getSize());
         attachment.setContentType(file.getContentType());
         attachment.setUploadedBy(support.userId());
-        attachmentMapper.insert(attachment);
+        try {
+            attachmentMapper.insert(attachment);
+        } catch (RuntimeException ex) {
+            // 数据库写入失败时回收已落盘的物理文件，避免留下孤儿文件
+            try {
+                Files.deleteIfExists(target);
+            } catch (IOException ioEx) {
+                log.warn("预案附件回滚删除失败：{}", target, ioEx);
+            }
+            throw ex;
+        }
         log.info("预案附件上传：bizType={}，bizId={}，id={}", bizType, bizId, attachment.getAttachmentId());
         return attachment.getAttachmentId();
     }
@@ -183,13 +196,8 @@ public class PlanAttachmentService {
         }
         try {
             InputStream inputStream = Files.newInputStream(file);
-            String encodedName = URLEncoder.encode(attachment.getFileName(), StandardCharsets.UTF_8)
-                    .replace("+", "%20");
-            MediaType mediaType = StringUtils.hasText(attachment.getContentType())
-                    ? MediaType.parseMediaType(attachment.getContentType()) : MediaType.APPLICATION_OCTET_STREAM;
-            return ResponseEntity.ok()
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + encodedName)
-                    .contentType(mediaType)
+            // 不再透传数据库里的客户端 contentType：按扩展名映射安全类型 + 防嗅探头
+            return AttachmentSecurityPolicy.applyDownloadHeaders(ResponseEntity.ok(), attachment.getFileName())
                     .body(new InputStreamResource(inputStream));
         } catch (IOException ex) {
             throw new ServiceException("附件读取失败");

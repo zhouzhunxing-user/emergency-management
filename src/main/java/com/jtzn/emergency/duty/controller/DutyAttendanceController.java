@@ -25,6 +25,8 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -137,7 +139,11 @@ public class DutyAttendanceController {
     public ApiResult<AttendancePushResultVO> push(
             @RequestHeader(value = "X-Attendance-Token", required = false) String token,
             @RequestBody @Valid AttendancePushRequest request) {
-        if (!StringUtils.hasText(pushToken) || !pushToken.equals(token)) {
+        // 常量时间比对，避免按字节短路比较带来的时序侧信道（与 IntegrationSignFilter 口径一致）
+        if (!StringUtils.hasText(pushToken) || !StringUtils.hasText(token)
+                || !MessageDigest.isEqual(
+                        pushToken.getBytes(StandardCharsets.UTF_8),
+                        token.strip().getBytes(StandardCharsets.UTF_8))) {
             throw new AccessDeniedException("考勤推送令牌不正确");
         }
         return ApiResult.ok(attendanceService.ingest(request));
