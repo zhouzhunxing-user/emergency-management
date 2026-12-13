@@ -13,6 +13,7 @@ import com.jtzn.emergency.duty.mapper.DutyAssuranceTaskMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceActionRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceCreateRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceUpdateRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyAssurance.DutyAssuranceVO;
 import com.jtzn.emergency.duty.service.DutyAssuranceService;
 import com.jtzn.emergency.exception.ServiceException;
@@ -173,6 +174,9 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         if (request.getDueAt() == null) {
             throw new ServiceException("请选择完成时限");
         }
+        if (request.getStartAt() != null && request.getStartAt().isAfter(request.getDueAt())) {
+            throw new ServiceException("计划开始时间不能晚于完成时限");
+        }
         String priority = StringUtils.hasText(request.getPriority()) ? request.getPriority() : "NORMAL";
         if (!PRIORITIES.contains(priority)) {
             throw new ServiceException("优先级无效");
@@ -194,6 +198,38 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         taskMapper.insert(task);
         append(task, "CREATE", "创建并分配给 " + owner.getNickName(), null, "ASSIGNED");
         return detail(task.getTaskId());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyAssuranceVO update(Long taskId, DutyAssuranceUpdateRequest request) {
+        requireLocal();
+        if (!hasPermission(CREATE) && !hasPermission(ASSIGN)) {
+            throw new AccessDeniedException("当前角色没有编辑任务的权限");
+        }
+        DutyAssuranceTask task = requireTask(taskId);
+        if (!Set.of("ASSIGNED", "RETURNED").contains(task.getStatus())) {
+            throw new ServiceException("仅待办理或已退回的任务支持编辑");
+        }
+        if (request.getDueAt() == null) {
+            throw new ServiceException("请选择完成时限");
+        }
+        if (request.getStartAt() != null && request.getStartAt().isAfter(request.getDueAt())) {
+            throw new ServiceException("计划开始时间不能晚于完成时限");
+        }
+        String priority = StringUtils.hasText(request.getPriority()) ? request.getPriority() : "NORMAL";
+        if (!PRIORITIES.contains(priority)) {
+            throw new ServiceException("优先级无效");
+        }
+        task.setCategory(request.getCategory().trim());
+        task.setTitle(request.getTitle().trim());
+        task.setDescription(StringUtils.hasText(request.getDescription()) ? request.getDescription().strip() : null);
+        task.setPriority(priority);
+        task.setStartAt(request.getStartAt());
+        task.setDueAt(request.getDueAt());
+        taskMapper.updateById(task);
+        append(task, "EDIT", "编辑任务信息", task.getStatus(), task.getStatus());
+        return detail(taskId);
     }
 
     @Override
@@ -223,6 +259,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         String action = request.getAction();
         String from = task.getStatus();
         String to = from;
+        String remark = StringUtils.hasText(request.getRemark()) ? request.getRemark().strip() : null;
         switch (action) {
             case "START" -> {
                 requirePermission(WORK);
@@ -232,57 +269,75 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
                 if (task.getStartAt() == null) {
                     task.setStartAt(LocalDateTime.now(BUSINESS_ZONE));
                 }
+                if (remark == null) {
+                    remark = "开始办理";
+                }
             }
             case "PROGRESS" -> {
                 requirePermission(WORK);
                 requireOwner(task);
-                requireState("IN_PROGRESS".equals(from));
-                int progress = request.getProgress() == null ? task.getProgress() : request.getProgress();
-                if (progress < 0 || progress > 100) {
-                    throw new ServiceException("进度请填写 0 到 100");
+                // 退回后允许直接填报整改进度并自动转入办理中，不再强制先点「开始办理」
+                requireState(Set.of("IN_PROGRESS", "RETURNED").contains(from));
+                int current = task.getProgress() == null ? 0 : task.getProgress();
+                int progress = request.getProgress() == null ? current : request.getProgress();
+                if (progress > 99) {
+                    throw new ServiceException("进度达到 100% 请直接提交验收");
+                }
+                if (progress < 0) {
+                    throw new ServiceException("进度请填写 0 到 99");
                 }
                 task.setProgress(progress);
                 task.setProgressNote(required(request.getRemark(), "进展说明"));
+                to = "IN_PROGRESS";
             }
             case "RESOLVE" -> {
                 requirePermission(WORK);
                 requireOwner(task);
-                requireState("IN_PROGRESS".equals(from));
+                // 退回整改后可直接重新提交验收
+                requireState(Set.of("IN_PROGRESS", "RETURNED").contains(from));
                 to = "PENDING_ACCEPT";
                 task.setProgress(100);
                 task.setCompletedAt(LocalDateTime.now(BUSINESS_ZONE));
-                if (StringUtils.hasText(request.getRemark())) {
-                    task.setProgressNote(request.getRemark().strip());
+                if (remark == null) {
+                    remark = "办理完成，提交验收";
                 }
+                task.setProgressNote(remark);
             }
             case "ACCEPT" -> {
+                // 允许自审：只校验验收权限，不拦截承办人本人
                 requirePermission(ACCEPT);
                 requireState("PENDING_ACCEPT".equals(from));
-                requireNotOwner(task);
                 to = "COMPLETED";
-                task.setAcceptRemark(StringUtils.hasText(request.getRemark()) ? request.getRemark().strip() : "验收通过");
+                task.setProgress(100);
+                task.setAcceptRemark(remark == null ? "验收通过" : remark);
                 task.setAcceptedBy(userId());
                 task.setAcceptedAt(LocalDateTime.now(BUSINESS_ZONE));
             }
             case "RETURN" -> {
+                // 允许自审：只校验验收权限，不拦截承办人本人
                 requirePermission(ACCEPT);
                 requireState("PENDING_ACCEPT".equals(from));
-                requireNotOwner(task);
                 to = "RETURNED";
                 task.setAcceptRemark(required(request.getRemark(), "退回原因"));
                 task.setAcceptedBy(userId());
                 task.setAcceptedAt(LocalDateTime.now(BUSINESS_ZONE));
+                // 退回后进度统一回落到 80% 以内并清空完成时间，避免继续展示 100% 造成误导
+                task.setProgress(Math.min(task.getProgress() == null ? 80 : task.getProgress(), 80));
+                task.setCompletedAt(null);
             }
             case "CANCEL" -> {
                 requirePermission(ASSIGN);
                 requireState(!Set.of("COMPLETED", "CANCELLED").contains(from));
                 to = "CANCELLED";
+                if (remark == null) {
+                    remark = "任务取消";
+                }
             }
             default -> throw new ServiceException("不支持的保障任务操作");
         }
         task.setStatus(to);
         taskMapper.updateById(task);
-        append(task, action, StringUtils.hasText(request.getRemark()) ? request.getRemark().strip() : null, from, to);
+        append(task, action, remark, from, to);
         return detail(taskId);
     }
 
@@ -438,10 +493,6 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         if (!Objects.equals(task.getOwnerId(), userId())) {
             throw new AccessDeniedException("仅承办人可以办理该任务");
         }
-    }
-
-    private void requireNotOwner(DutyAssuranceTask task) {
-        /* 允许自审：有验收权限即可办理，操作日志留痕 */
     }
 
     private void requireState(boolean allowed) {

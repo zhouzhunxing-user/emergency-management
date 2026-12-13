@@ -6,6 +6,7 @@ import com.jtzn.emergency.duty.entity.DutyAssuranceTask;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceActionRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceCreateRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceUpdateRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyAssurance.DutyAssuranceVO;
 import com.jtzn.emergency.duty.service.DutyAssuranceService;
 import com.jtzn.emergency.system.pojo.response.UserOption;
@@ -17,6 +18,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -105,6 +107,20 @@ public class DutyAssuranceController {
     @PreAuthorize("hasAuthority('emg:duty:assurance:create')")
     public ApiResult<DutyAssuranceVO> create(@Valid @RequestBody DutyAssuranceCreateRequest request) {
         return ApiResult.ok(service.create(request));
+    }
+
+    /**
+     * 编辑保障任务（仅待办理或已退回任务可编辑）。
+     *
+     * @param id      任务ID
+     * @param request 请求
+     * @return 详情
+     */
+    @PutMapping("/{id}")
+    @PreAuthorize("hasAnyAuthority('emg:duty:assurance:create', 'emg:duty:assurance:assign')")
+    public ApiResult<DutyAssuranceVO> update(@PathVariable Long id,
+                                             @Valid @RequestBody DutyAssuranceUpdateRequest request) {
+        return ApiResult.ok(service.update(id, request));
     }
 
     /**

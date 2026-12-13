@@ -5,6 +5,7 @@ import com.jtzn.emergency.duty.entity.DutyAssuranceTask;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceActionRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceCreateRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceUpdateRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyAssurance.DutyAssuranceVO;
 import com.jtzn.emergency.system.pojo.response.UserOption;
 import org.springframework.core.io.Resource;
@@ -72,6 +73,15 @@ public interface DutyAssuranceService {
      * @return 详情
      */
     DutyAssuranceVO createForEvalImprovement(DutyAssuranceCreateRequest request);
+
+    /**
+     * 编辑任务（仅待办理或已退回任务可编辑）。
+     *
+     * @param taskId  任务ID
+     * @param request 请求
+     * @return 详情
+     */
+    DutyAssuranceVO update(Long taskId, DutyAssuranceUpdateRequest request);
 
     /**
      * 重新分配承办人。
