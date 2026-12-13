@@ -42,6 +42,9 @@ import java.util.List;
 @RequestMapping("/emgDutyRecord")
 public class DutyRecordController {
 
+    /** 业务时区：统计日期默认值按北京时间计算 */
+    private static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Shanghai");
+
     /** 信息记录服务 */
     @Resource
     private DutyRecordService dutyRecordService;
@@ -107,7 +110,8 @@ public class DutyRecordController {
     @GetMapping("/summary")
     @PreAuthorize("hasAuthority('emg:duty:record:list')")
     public ApiResult<DutyRecordSummaryVO> summary(@RequestParam(required = false) String date) {
-        LocalDate statDate = StringUtils.hasText(date) ? LocalDate.parse(date) : LocalDate.now();
+        LocalDate statDate = StringUtils.hasText(date) ? LocalDate.parse(date)
+                : LocalDate.now(BUSINESS_ZONE);
         return ApiResult.ok(dutyRecordService.summary(statDate));
     }
 

@@ -1,5 +1,6 @@
 package com.jtzn.emergency.duty.service;
 
+import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.AuthPrincipal;
 import com.jtzn.emergency.security.SecurityUtils;
@@ -27,6 +28,10 @@ public class DutyDocumentService {
 
     @org.springframework.beans.factory.annotation.Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
+
+    /** 值守通用附件单文件大小上限，默认 10MB，可由配置覆盖 */
+    @org.springframework.beans.factory.annotation.Value("${emergency.file.duty-max-bytes:10485760}")
+    private long maxAttachmentBytes;
 
     /** 收发文列表公共查询部分，列表与计数共用，避免两处口径漂移。 */
     private static final String DOC_SELECT = "SELECT d.document_id documentId,d.document_no documentNo,"
@@ -303,29 +308,45 @@ public class DutyDocumentService {
         Map<String,Object> doc = owned(id, p);
         if ("ARCHIVED".equals(doc.get("status"))) throw new ServiceException("文件已归档，不能再上传附件");
         if (file == null || file.isEmpty()) throw new ServiceException("请选择要上传的附件");
+        if (file.getSize() > maxAttachmentBytes) {
+            throw new ServiceException("单个附件不能超过 " + (maxAttachmentBytes / 1024 / 1024) + "MB");
+        }
         String originalName = StringUtils.hasText(file.getOriginalFilename())
                 ? java.nio.file.Paths.get(file.getOriginalFilename()).getFileName().toString() : "附件";
         originalName = originalName.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
         if (originalName.length() > 120) originalName = originalName.substring(originalName.length() - 120);
+        // 扩展名白名单 + 高危 MIME 拦截必须在落盘之前完成
+        AttachmentSecurityPolicy.validateUpload(originalName, file.getContentType());
         String suffix = "";
         int dot = originalName.lastIndexOf('.');
         if (dot >= 0) suffix = originalName.substring(dot);
         String storedName = java.util.UUID.randomUUID().toString().replace("-", "") + suffix;
         java.nio.file.Path root = attachmentRoot();
+        java.nio.file.Path target = root.resolve(storedName);
         try {
             java.nio.file.Files.createDirectories(root);
             try (java.io.InputStream inputStream = file.getInputStream()) {
-                java.nio.file.Files.copy(inputStream, root.resolve(storedName), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                java.nio.file.Files.copy(inputStream, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (java.io.IOException e) {
             throw new ServiceException("附件保存失败");
         }
-        jdbc.update("INSERT INTO emg_duty_document_attachment(org_id,document_id,file_name,stored_name,file_size,content_type,uploaded_by,create_by,update_by)"
-                        + " VALUES(:org,:doc,:name,:stored,:size,:type,:uid,:uid,:uid)",
-                new MapSqlParameterSource().addValue("org", p.orgId()).addValue("doc", id)
-                        .addValue("name", originalName).addValue("stored", storedName)
-                        .addValue("size", file.getSize()).addValue("type", file.getContentType())
-                        .addValue("uid", p.userId()));
+        try {
+            jdbc.update("INSERT INTO emg_duty_document_attachment(org_id,document_id,file_name,stored_name,file_size,content_type,uploaded_by,create_by,update_by)"
+                            + " VALUES(:org,:doc,:name,:stored,:size,:type,:uid,:uid,:uid)",
+                    new MapSqlParameterSource().addValue("org", p.orgId()).addValue("doc", id)
+                            .addValue("name", originalName).addValue("stored", storedName)
+                            .addValue("size", file.getSize()).addValue("type", file.getContentType())
+                            .addValue("uid", p.userId()));
+        } catch (RuntimeException ex) {
+            // 附件表登记失败必须清理已落盘文件，避免孤儿文件堆积
+            try {
+                java.nio.file.Files.deleteIfExists(target);
+            } catch (java.io.IOException ignored) {
+                // 清理失败不覆盖原始异常
+            }
+            throw ex;
+        }
         return detail(id);
     }
 
@@ -354,15 +375,9 @@ public class DutyDocumentService {
         }
         try {
             java.io.InputStream inputStream = java.nio.file.Files.newInputStream(file);
-            String encodedName = java.net.URLEncoder.encode(String.valueOf(row.get("fileName")),
-                    java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20");
-            org.springframework.http.MediaType mediaType = StringUtils.hasText((String) row.get("contentType"))
-                    ? org.springframework.http.MediaType.parseMediaType((String) row.get("contentType"))
-                    : org.springframework.http.MediaType.APPLICATION_OCTET_STREAM;
-            return org.springframework.http.ResponseEntity.ok()
-                    .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
-                            "attachment; filename*=UTF-8''" + encodedName)
-                    .contentType(mediaType)
+            // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType
+            return AttachmentSecurityPolicy
+                    .applyDownloadHeaders(org.springframework.http.ResponseEntity.ok(), String.valueOf(row.get("fileName")))
                     .body(new org.springframework.core.io.InputStreamResource(inputStream));
         } catch (java.io.IOException e) {
             throw new ServiceException("附件读取失败");

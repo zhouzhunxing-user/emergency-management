@@ -81,7 +81,7 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         requireLocal(); requirePermission(DISPATCH);
         if (!TYPES.contains(request.taskType())) throw new ServiceException("转办类型无效");
         if (!PRIORITIES.contains(request.priority())) throw new ServiceException("优先级无效");
-        if (!request.dueAt().isAfter(LocalDateTime.now())) throw new ServiceException("截止时间必须晚于当前时间");
+        if (!request.dueAt().isAfter(LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")))) throw new ServiceException("截止时间必须晚于当前时间");
         var candidate = taskMapper.selectCandidates(currentOrg()).stream()
                 .filter(item -> item.userId().equals(request.assigneeId())).findFirst()
                 .orElseThrow(() -> new ServiceException("请选择本机构有办理权限的启用人员"));

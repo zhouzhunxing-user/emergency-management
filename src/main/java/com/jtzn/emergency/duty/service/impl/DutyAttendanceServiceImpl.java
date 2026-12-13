@@ -265,7 +265,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         attendance.setExceptionHandled(1);
         attendance.setExceptionRemark(request.getRemark());
         attendance.setHandledBy(currentUserId());
-        attendance.setHandledTime(LocalDateTime.now());
+        attendance.setHandledTime(LocalDateTime.now(BUSINESS_ZONE));
         attendanceMapper.updateById(attendance);
     }
 
@@ -496,7 +496,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
                 : record.getCheckInTime() != null && record.getCheckOutTime() != null
                 ? (int) Duration.between(record.getCheckInTime(), record.getCheckOutTime()).toMinutes() : 0);
         entity.setExternalUpdatedAt(record.getExternalUpdatedAt());
-        entity.setSyncTime(LocalDateTime.now());
+        entity.setSyncTime(LocalDateTime.now(BUSINESS_ZONE));
         entity.setRawPayload(record.getRawPayload());
         if (insert) {
             attendanceMapper.insert(entity);
@@ -538,7 +538,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         syncLog.setSuccessCount(success);
         syncLog.setFailedCount(failed);
         syncLog.setMessage(message);
-        syncLog.setSyncTime(LocalDateTime.now());
+        syncLog.setSyncTime(LocalDateTime.now(BUSINESS_ZONE));
         if (insert) {
             syncLogMapper.insert(syncLog);
         } else {

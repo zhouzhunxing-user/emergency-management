@@ -89,6 +89,8 @@ public class ResourceMaterialService {
     private final ResourceSupport support;
     private final DutyNoticeService noticeService;
     private final TemplateService templateService;
+    /** 台账变更后的自动共享触发器（单向依赖，无循环） */
+    private final ResourceAutoShareService autoShareService;
 
     public record CheckItem(Long materialId, BigDecimal realQty) {
     }
@@ -279,6 +281,8 @@ public class ResourceMaterialService {
         move.setNote((manual ? "手工导表库存更新：原库存 " : "物联库存同步：原库存 ")
                 + before.stripTrailingZeros().toPlainString() + locked.getUnit());
         moveMapper.insert(move);
+        // 库存已实际变更并留痕，触发自动共享规则（异常内部吞掉，不影响本次库存事务）
+        autoShareService.triggerOnMaterialChanged(orgId, locked.getMaterialId());
     }
 
     /**
@@ -414,6 +418,10 @@ public class ResourceMaterialService {
             // returnable 是 NOT NULL DEFAULT 0，新增时 null 必须归一化，否则插入即报非空约束
             request.setReturnable(Integer.valueOf(1).equals(request.getReturnable()) ? 1 : 0);
             materialMapper.insert(request);
+            // 仅新增且启用（status=1）的物资对外自动共享，停用物资不入共享池
+            if (Integer.valueOf(1).equals(request.getStatus())) {
+                autoShareService.triggerOnMaterialChanged(request.getOrgId(), request.getMaterialId());
+            }
             return request.getMaterialId();
         }
         ResourceMaterial entity = requireMaterial(request.getMaterialId());
@@ -710,6 +718,8 @@ public class ResourceMaterialService {
                             .set(ResourceMaterial::getBatchNo, move.getBatchNo()));
                 }
             }
+            // 库存已按审批结果更新完毕，触发自动共享规则
+            autoShareService.triggerOnMaterialChanged(material.getOrgId(), material.getMaterialId());
         }
         move.setStatus(targetStatus);
         move.setNote(appendRemark(move.getNote(), remark));
@@ -889,6 +899,8 @@ public class ResourceMaterialService {
         transferMapper.updateById(transfer);
         appendTransferLog(transfer, "OUTBOUND", "调拨出库");
         notifyTransferSign(transfer, material);
+        // 调出方库存已扣减，触发调出机构自动共享规则
+        autoShareService.triggerOnMaterialChanged(material.getOrgId(), material.getMaterialId());
     }
 
     /**
@@ -970,6 +982,8 @@ public class ResourceMaterialService {
         }
         if (!Objects.equals(fromOrg, toOrg)) {
             receiveIntoOrg(transfer, toOrg);
+            // 调出端已在出库时触发；这里只对调入机构新增/累加的物资再触发一次
+            autoShareService.triggerOnMaterialChanged(toOrg, transfer.getToMaterialId());
         }
         transfer.setSignTime(LocalDateTime.now(BUSINESS_ZONE));
         transferMapper.updateById(transfer);
@@ -1019,6 +1033,8 @@ public class ResourceMaterialService {
         transfer.setReturnTime(LocalDateTime.now(BUSINESS_ZONE));
         transferMapper.updateById(transfer);
         appendTransferLog(transfer, "RETURN", "物资归还");
+        // 调出方库存已恢复，触发调出机构自动共享规则
+        autoShareService.triggerOnMaterialChanged(source.getOrgId(), source.getMaterialId());
     }
 
     /**
@@ -1418,6 +1434,8 @@ public class ResourceMaterialService {
                 adjustMove.setNote(appendRemark("盘点调账（" + check.getCheckNo() + "）：" + dir
                         + decimal(diffQty.abs()) + safe(item.getUnit()), remark));
                 moveMapper.insert(adjustMove);
+                // 盘点审批通过且实际调整了差异库存，触发该物资所在机构的自动共享规则
+                autoShareService.triggerOnMaterialChanged(check.getOrgId(), material.getMaterialId());
             }
         }
         check.setStatus(targetStatus);

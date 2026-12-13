@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -29,6 +30,8 @@ import java.util.stream.Stream;
 @Service
 @RequiredArgsConstructor
 public class DutyDirectoryService {
+    /** 业务时区，通讯录时间统一按北京时间落库 */
+    private static final ZoneId ZONE_CN = ZoneId.of("Asia/Shanghai");
     private static final int EXPORT_LIMIT = 5000;
     private final DutyContactMapper mapper;
     private final OrgScopeService orgScopeService;
@@ -82,7 +85,7 @@ public class DutyDirectoryService {
                     .set(DutyContact::getPhone, updated.getPhone()).set(DutyContact::getCategory, updated.getCategory())
                     .set(DutyContact::getRemark, updated.getRemark()).set(DutyContact::getBirthday, updated.getBirthday())
                     .set(DutyContact::getUpdateBy, current.userId())
-                    .set(DutyContact::getVersion, version + 1).set(DutyContact::getUpdateTime, LocalDateTime.now()));
+                    .set(DutyContact::getVersion, version + 1).set(DutyContact::getUpdateTime, LocalDateTime.now(ZONE_CN)));
             if (count != 1) throw new ServiceException("联系人已变更，请刷新后重试");
         } catch (DuplicateKeyException ex) {
             throw new ServiceException("个人通讯录已存在此号码");
@@ -93,7 +96,7 @@ public class DutyDirectoryService {
         saved.setRemark(updated.getRemark());
         saved.setBirthday(updated.getBirthday());
         saved.setVersion(version + 1);
-        saved.setUpdateTime(LocalDateTime.now());
+        saved.setUpdateTime(LocalDateTime.now(ZONE_CN));
         return toContact(saved);
     }
 
@@ -131,7 +134,7 @@ public class DutyDirectoryService {
         DutyContact entity = fromRequest(current, request);
         entity.setDataSource("MANUAL");
         entity.setVersion(0);
-        entity.setCreateTime(LocalDateTime.now());
+        entity.setCreateTime(LocalDateTime.now(ZONE_CN));
         entity.setUpdateTime(entity.getCreateTime());
         entity.setCreateBy(current.userId());
         try {

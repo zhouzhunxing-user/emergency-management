@@ -37,6 +37,16 @@ public final class AttachmentSecurityPolicy {
             // 压缩包与地理轨迹数据
             "zip", "rar", "7z", "json", "geojson", "kml", "gpx");
 
+    /** 图片专用上传扩展名白名单：巡查照片等纯图片场景，比通用附件更严 */
+    private static final Set<String> ALLOWED_IMAGE_EXTENSIONS = Set.of("jpg", "jpeg", "png", "webp");
+
+    /** 图片专用客户端 MIME 白名单：含 octet-stream，兼容部分客户端不识别图片类型的情况 */
+    private static final Set<String> ALLOWED_IMAGE_MEDIA_TYPES = Set.of(
+            "image/jpeg", "image/jpg", "image/png", "image/webp", "application/octet-stream");
+
+    /** 图片校验统一提示文案 */
+    private static final String IMAGE_ONLY_MESSAGE = "仅支持 JPG、PNG、WEBP 图片";
+
     /** 高危客户端 MIME 黑名单：即使扩展名合法也不放行 */
     private static final List<String> BLOCKED_MEDIA_TYPES = List.of(
             "text/html",
@@ -80,6 +90,26 @@ public final class AttachmentSecurityPolicy {
                     throw new ServiceException("文件内容类型不被允许");
                 }
             }
+        }
+    }
+
+    /**
+     * 图片专用上传校验：扩展名白名单 + 客户端 MIME 白名单双重拦截。
+     * <p>
+     * 堵死「文件名 evil.html + 请求头伪造 image/png」与「文件名 a.png + 请求头 text/html」两类绕过：
+     * 扩展名与 MIME 必须同时落在各自白名单内。contentType 为空时只按扩展名放行。
+     *
+     * @param originalFilename 原始文件名
+     * @param contentType      客户端上报的内容类型，可空
+     */
+    public static void validateImageUpload(String originalFilename, String contentType) {
+        String extension = extensionOf(originalFilename);
+        if (extension == null || !ALLOWED_IMAGE_EXTENSIONS.contains(extension)) {
+            throw new ServiceException(IMAGE_ONLY_MESSAGE);
+        }
+        String mediaType = baseMediaType(contentType);
+        if (mediaType != null && !ALLOWED_IMAGE_MEDIA_TYPES.contains(mediaType)) {
+            throw new ServiceException(IMAGE_ONLY_MESSAGE);
         }
     }
 

@@ -2,6 +2,7 @@ package com.jtzn.emergency.duty.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.duty.entity.DutyAssuranceAttachment;
 import com.jtzn.emergency.duty.entity.DutyAssuranceLog;
@@ -25,8 +26,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -37,8 +36,6 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -81,6 +78,10 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
+
+    /** 值守通用附件单文件大小上限，默认 10MB，可由配置覆盖 */
+    @Value("${emergency.file.duty-max-bytes:10485760}")
+    private long maxAttachmentBytes;
 
     @Override
     public PageResult<DutyAssuranceTask> list(String status, String keyword, boolean mine, boolean todo,
@@ -305,12 +306,17 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         if (file == null || file.isEmpty()) {
             throw new ServiceException("请选择要上传的附件");
         }
+        if (file.getSize() > maxAttachmentBytes) {
+            throw new ServiceException("单个附件不能超过 " + (maxAttachmentBytes / 1024 / 1024) + "MB");
+        }
         String originalName = StringUtils.hasText(file.getOriginalFilename())
                 ? Paths.get(file.getOriginalFilename()).getFileName().toString() : "附件";
         originalName = originalName.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
         if (originalName.length() > 120) {
             originalName = originalName.substring(originalName.length() - 120);
         }
+        // 扩展名白名单 + 高危 MIME 拦截必须在落盘之前完成
+        AttachmentSecurityPolicy.validateUpload(originalName, file.getContentType());
         String suffix = "";
         int dot = originalName.lastIndexOf('.');
         if (dot >= 0) {
@@ -318,10 +324,11 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         }
         String storedName = UUID.randomUUID().toString().replace("-", "") + suffix;
         Path root = attachmentRoot();
+        Path target = root.resolve(storedName);
         try {
             Files.createDirectories(root);
             try (InputStream inputStream = file.getInputStream()) {
-                Files.copy(inputStream, root.resolve(storedName), StandardCopyOption.REPLACE_EXISTING);
+                Files.copy(inputStream, target, StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (IOException e) {
             throw new ServiceException("附件保存失败");
@@ -334,7 +341,17 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         attachment.setFileSize(file.getSize());
         attachment.setContentType(file.getContentType());
         attachment.setUploadedBy(userId());
-        attachmentMapper.insert(attachment);
+        try {
+            attachmentMapper.insert(attachment);
+        } catch (RuntimeException ex) {
+            // 附件表登记失败必须清理已落盘文件，避免孤儿文件堆积
+            try {
+                Files.deleteIfExists(target);
+            } catch (IOException ignored) {
+                // 清理失败不覆盖原始异常
+            }
+            throw ex;
+        }
         return attachment.getAttachmentId();
     }
 
@@ -352,13 +369,8 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         }
         try {
             InputStream inputStream = Files.newInputStream(file);
-            String encodedName = URLEncoder.encode(attachment.getFileName(), StandardCharsets.UTF_8)
-                    .replace("+", "%20");
-            MediaType mediaType = StringUtils.hasText(attachment.getContentType())
-                    ? MediaType.parseMediaType(attachment.getContentType()) : MediaType.APPLICATION_OCTET_STREAM;
-            return ResponseEntity.ok()
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + encodedName)
-                    .contentType(mediaType)
+            // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType
+            return AttachmentSecurityPolicy.applyDownloadHeaders(ResponseEntity.ok(), attachment.getFileName())
                     .body(new InputStreamResource(inputStream));
         } catch (IOException e) {
             throw new ServiceException("附件读取失败");

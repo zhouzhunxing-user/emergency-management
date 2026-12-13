@@ -8,12 +8,16 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.ObjectUtils;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 
 /**
  * 审计字段自动填充处理器，填充创建者、更新者和审计时间。
  */
 @Component
 public class AutoFillMetaObjectHandler implements MetaObjectHandler {
+
+    /** 业务时区，审计时间统一按北京时间落库 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
 
     /**
      * 插入时填充
@@ -22,7 +26,7 @@ public class AutoFillMetaObjectHandler implements MetaObjectHandler {
      */
     @Override
     public void insertFill(MetaObject metaObject) {
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         Long userId = SecurityUtils.getCurrentUserId().orElse(null);
         fillIfEmpty(metaObject, Constants.FIELD_CREATE_BY, userId);
         fillIfEmpty(metaObject, Constants.FIELD_CREATE_TIME, now);
@@ -37,7 +41,7 @@ public class AutoFillMetaObjectHandler implements MetaObjectHandler {
      */
     @Override
     public void updateFill(MetaObject metaObject) {
-        setIfPresent(metaObject, Constants.FIELD_UPDATE_TIME, LocalDateTime.now());
+        setIfPresent(metaObject, Constants.FIELD_UPDATE_TIME, LocalDateTime.now(BUSINESS_ZONE));
         SecurityUtils.getCurrentUserId().ifPresent(userId ->
                 setIfPresent(metaObject, Constants.FIELD_UPDATE_BY, userId));
     }

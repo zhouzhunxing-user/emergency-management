@@ -95,7 +95,7 @@ public class SysOperationLogController {
     @PreAuthorize("hasAuthority('sys:audit:export')")
     public ResponseEntity<byte[]> export(OperationLogQueryRequest param) {
         List<OperationLogVO> rows = operationLogService.listForExport(param, EXPORT_LIMIT);
-        String fileName = "审计日志-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss")) + ".csv";
+        String fileName = "审计日志-" + LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")).format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss")) + ".csv";
         String encodedName = URLEncoder.encode(fileName, StandardCharsets.UTF_8).replace("+", "%20");
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + encodedName)

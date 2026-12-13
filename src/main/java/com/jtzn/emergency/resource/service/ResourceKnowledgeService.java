@@ -154,7 +154,7 @@ public class ResourceKnowledgeService {
         doc.setReviewNote(remark);
         if (approved) {
             doc.setDocStatus("PUBLISHED");
-            doc.setPublishTime(LocalDateTime.now());
+            doc.setPublishTime(LocalDateTime.now(BUSINESS_ZONE));
             doc.setShared(Boolean.TRUE.equals(shared) ? 1 : 0);
         } else {
             doc.setDocStatus("REJECTED");

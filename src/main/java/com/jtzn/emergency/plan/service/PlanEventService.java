@@ -1018,6 +1018,22 @@ public class PlanEventService {
         if (outcome == null) {
             throw new ServiceException("请先登记事件处置结果再闭环");
         }
+        // 闭环前必须先结清关联资源单据：待审批出入库、未签收调拨都还在途，
+        // 直接闭环会让单据悬空挂在已关闭事件上，事后既无法归集成本也无法追责。
+        // 已签收（SIGNED）的调拨允许闭环：物资已送达现场并计入台班成本，可回收物资在事后归还。
+        long pendingMoves = moveMapper.selectCount(new LambdaQueryWrapper<
+                        com.jtzn.emergency.resource.entity.ResourceStockMove>()
+                .eq(com.jtzn.emergency.resource.entity.ResourceStockMove::getEventId, eventId)
+                .eq(com.jtzn.emergency.resource.entity.ResourceStockMove::getStatus, "PENDING"));
+        long activeTransfers = resourceTransferMapper.selectCount(new LambdaQueryWrapper<
+                        com.jtzn.emergency.resource.entity.ResourceTransfer>()
+                .eq(com.jtzn.emergency.resource.entity.ResourceTransfer::getEventId, eventId)
+                .in(com.jtzn.emergency.resource.entity.ResourceTransfer::getStatus,
+                        List.of("PENDING", "APPROVED", "OUTBOUND")));
+        if (pendingMoves > 0 || activeTransfers > 0) {
+            throw new ServiceException("该事件仍有未完结的关联资源单据（待审批出入库 " + pendingMoves
+                    + " 笔、未签收调拨 " + activeTransfers + " 笔），请先完成审批/签收或取消后再闭环");
+        }
         if (!Integer.valueOf(1).equals(outcome.getConfirmed())) {
             if (!confirmOutcome) {
                 throw new ServiceException("处置结果尚未确认，请先确认处置结果或点击「确认结果并闭环」");

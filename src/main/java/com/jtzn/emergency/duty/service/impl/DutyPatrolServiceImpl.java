@@ -3,6 +3,7 @@ package com.jtzn.emergency.duty.service.impl;
 import static com.jtzn.emergency.duty.support.DutyTime.BUSINESS_ZONE;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
 import com.jtzn.emergency.duty.entity.DutyPatrolAttachment;
 import com.jtzn.emergency.duty.entity.DutyPatrolTask;
 import com.jtzn.emergency.duty.entity.DutyPatrolCamera;
@@ -37,8 +38,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -48,8 +47,6 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -373,6 +370,8 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         if (originalName.length() > 120) {
             originalName = originalName.substring(originalName.length() - 120);
         }
+        // 双保险：MIME 白名单之外再校验扩展名，堵死「evil.html + 请求头伪造 image/png」绕过
+        AttachmentSecurityPolicy.validateImageUpload(originalName, file.getContentType());
         String suffix = "";
         int dot = originalName.lastIndexOf('.');
         if (dot >= 0) {
@@ -380,10 +379,11 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         }
         String storedName = UUID.randomUUID().toString().replace("-", "") + suffix;
         Path root = attachmentRoot();
+        Path target = root.resolve(storedName);
         try {
             Files.createDirectories(root);
             try (InputStream inputStream = file.getInputStream()) {
-                Files.copy(inputStream, root.resolve(storedName), StandardCopyOption.REPLACE_EXISTING);
+                Files.copy(inputStream, target, StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (IOException e) {
             throw new ServiceException("照片保存失败");
@@ -396,7 +396,17 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         attachment.setFileSize(file.getSize());
         attachment.setContentType(contentType);
         attachment.setUploadedBy(userId);
-        attachmentMapper.insert(attachment);
+        try {
+            attachmentMapper.insert(attachment);
+        } catch (RuntimeException ex) {
+            // 附件表登记失败必须清理已落盘照片，避免孤儿文件堆积
+            try {
+                Files.deleteIfExists(target);
+            } catch (IOException ignored) {
+                // 清理失败不覆盖原始异常
+            }
+            throw ex;
+        }
         return attachment.getAttachmentId();
     }
 
@@ -414,13 +424,8 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         }
         try {
             InputStream inputStream = Files.newInputStream(file);
-            String encodedName = URLEncoder.encode(attachment.getFileName(), StandardCharsets.UTF_8)
-                    .replace("+", "%20");
-            MediaType mediaType = StringUtils.hasText(attachment.getContentType())
-                    ? MediaType.parseMediaType(attachment.getContentType()) : MediaType.APPLICATION_OCTET_STREAM;
-            return ResponseEntity.ok()
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + encodedName)
-                    .contentType(mediaType)
+            // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType
+            return AttachmentSecurityPolicy.applyDownloadHeaders(ResponseEntity.ok(), attachment.getFileName())
                     .body(new InputStreamResource(inputStream));
         } catch (IOException e) {
             throw new ServiceException("照片读取失败");

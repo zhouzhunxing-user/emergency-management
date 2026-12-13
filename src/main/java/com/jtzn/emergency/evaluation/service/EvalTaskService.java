@@ -180,10 +180,14 @@ public class EvalTaskService {
         result.put("avgScore", average(rows.stream()
                 .filter(item -> EFFECTIVE_STATUSES.contains(item.getStatus()) && item.getTotalScore() != null)
                 .map(EvalTask::getTotalScore).toList()));
+        // 事件侧必须与任务侧同口径按周期筛选，否则「应评事件」会把历次年度事件全算进来，
+        // 覆盖率分子分母跨期混算，甚至出现超过 100% 的假象
         List<PlanEvent> closed = eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
-                .in(PlanEvent::getOrgId, bizScope.readableOrgIds())
-                .eq(PlanEvent::getStatus, "CLOSED")
-                .eq(PlanEvent::getIsHistory, 0));
+                        .in(PlanEvent::getOrgId, bizScope.readableOrgIds())
+                        .eq(PlanEvent::getStatus, "CLOSED")
+                        .eq(PlanEvent::getIsHistory, 0)).stream()
+                .filter(event -> eventMatchesPeriod(event, normalized))
+                .toList();
         Set<Long> closedIds = closed.stream().map(PlanEvent::getEventId).collect(Collectors.toSet());
         Set<Long> withOutcome = closedIds.isEmpty() ? Set.of()
                 : outcomeMapper.selectList(new LambdaQueryWrapper<EventOutcome>()
@@ -195,13 +199,19 @@ public class EvalTaskService {
                 .filter(event -> levelAllowed(event.getLevel(),
                         settingOf(event.getOrgId()).getEffectRequiredLevels()))
                 .toList();
-        long confirmedEffect = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
-                .in(EvalTask::getOrgId, bizScope.readableOrgIds())
-                .eq(EvalTask::getIsHistory, 0)
-                .eq(EvalTask::getEvalType, "EFFECT")
-                .in(EvalTask::getStatus, EFFECTIVE_STATUSES)
-                .in(EvalTask::getEventId, should.isEmpty() ? List.of(-1L)
-                        : should.stream().map(PlanEvent::getEventId).toList()));
+        // 覆盖率分子：当期应评事件中已完成有效效果评估的事件数（按 eventId 去重，避免一个事件多条任务把比例冲高）
+        List<Long> shouldIds = should.stream().map(PlanEvent::getEventId).toList();
+        long confirmedEffect = shouldIds.isEmpty() ? 0L
+                : taskMapper.selectList(new LambdaQueryWrapper<EvalTask>()
+                        .in(EvalTask::getOrgId, bizScope.readableOrgIds())
+                        .eq(EvalTask::getIsHistory, 0)
+                        .eq(EvalTask::getEvalType, "EFFECT")
+                        .in(EvalTask::getStatus, EFFECTIVE_STATUSES)
+                        .in(EvalTask::getEventId, shouldIds)).stream()
+                .map(EvalTask::getEventId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .count();
         result.put("closedEvents", closed.size());
         result.put("shouldEvaluate", should.size());
         result.put("confirmedEffect", confirmedEffect);
@@ -1341,6 +1351,48 @@ public class EvalTaskService {
         LocalDate base = event.getClosedAt() != null ? event.getClosedAt().toLocalDate()
                 : (event.getOccurredAt() != null ? event.getOccurredAt().toLocalDate() : LocalDate.now(BUSINESS_ZONE));
         return base.getYear() + "年度";
+    }
+
+    /**
+     * 判断事件是否落在指定期间内，供评估总览按周期统计事件口径使用。
+     * <p>
+     * 基准日与 {@link #eventPeriod} 完全一致（结束时间 &gt; 发生时间 &gt; 当前时间），
+     * 支持年度、半年、季度等全周期口径；无期间限制时始终返回 true。
+     *
+     * @param event            事件
+     * @param normalizedPeriod 归一后的期间，可空
+     * @return 是否命中该期间
+     */
+    private boolean eventMatchesPeriod(PlanEvent event, String normalizedPeriod) {
+        if (normalizedPeriod == null) {
+            return true;
+        }
+        LocalDate base = event.getClosedAt() != null ? event.getClosedAt().toLocalDate()
+                : (event.getOccurredAt() != null ? event.getOccurredAt().toLocalDate() : LocalDate.now(BUSINESS_ZONE));
+        int year = base.getYear();
+        int month = base.getMonthValue();
+        if (normalizedPeriod.equals(year + "年度")) {
+            return true;
+        }
+        if (normalizedPeriod.equals(year + "年上半年")) {
+            return month <= 6;
+        }
+        if (normalizedPeriod.equals(year + "年下半年")) {
+            return month >= 7;
+        }
+        if (normalizedPeriod.equals(year + "年第一季度")) {
+            return month >= 1 && month <= 3;
+        }
+        if (normalizedPeriod.equals(year + "年第二季度")) {
+            return month >= 4 && month <= 6;
+        }
+        if (normalizedPeriod.equals(year + "年第三季度")) {
+            return month >= 7 && month <= 9;
+        }
+        if (normalizedPeriod.equals(year + "年第四季度")) {
+            return month >= 10 && month <= 12;
+        }
+        return normalizedPeriod.equals(eventPeriod(event));
     }
 
     private String currentPeriod(String cycle) {
