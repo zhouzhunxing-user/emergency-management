@@ -1,5 +1,6 @@
 package com.jtzn.emergency.common.sequence;
 
+import com.jtzn.emergency.common.sequence.mapper.BizSeqMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;

@@ -1,5 +1,6 @@
 package com.jtzn.emergency.common.approval;
 
+import com.jtzn.emergency.common.approval.mapper.ApprovalRecordMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;

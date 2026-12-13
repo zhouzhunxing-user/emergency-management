@@ -1,4 +1,4 @@
-package com.jtzn.emergency.common.sequence;
+package com.jtzn.emergency.common.sequence.mapper;
 
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
