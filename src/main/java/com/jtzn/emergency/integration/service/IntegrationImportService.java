@@ -296,39 +296,10 @@ public class IntegrationImportService {
             throw new ServiceException("请选择不超过 512KB 的 CSV 文件");
         }
         try {
+            // 统一走 CsvImportUtils：BOM 剥离、表头校验、列数与空行口径全平台一致
             String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(file.getBytes())).toString();
-            if (text.startsWith("\uFEFF")) {
-                text = text.substring(1);
-            }
-            var reader = CsvUtil.getReader(CsvReadConfig.defaultConfig().setSkipEmptyRows(true));
-            var data = reader.read(new StringReader(text));
-            if (data.getRowCount() == 0
-                    || !header.equals(data.getRow(0).getRawList().stream().map(String::strip).toList())) {
-                throw new ServiceException("导入表头不正确，请先下载模板");
-            }
-            if (data.getRowCount() < 2 || data.getRowCount() > MAX_ROWS + 1) {
-                throw new ServiceException("每次导入须含 1 至 " + MAX_ROWS + " 条数据");
-            }
-            List<List<String>> rows = new ArrayList<>();
-            for (int i = 1; i < data.getRowCount(); i++) {
-                CsvRow row = data.getRow(i);
-                if (row.size() > header.size()) {
-                    throw new ServiceException("第 " + (i + 1) + " 行：列数不正确");
-                }
-                List<String> cells = new ArrayList<>(row.getRawList().stream().map(String::strip).toList());
-                while (cells.size() < header.size()) {
-                    cells.add("");
-                }
-                if (cells.stream().allMatch(String::isEmpty)) {
-                    continue;
-                }
-                rows.add(cells);
-            }
-            if (rows.isEmpty()) {
-                throw new ServiceException("文件中没有可导入的数据");
-            }
-            return rows;
-        } catch (IOException | IORuntimeException ex) {
+            return com.jtzn.emergency.common.export.CsvImportUtils.readWithHeader(text, header, MAX_ROWS);
+        } catch (IOException ex) {
             throw new ServiceException("无法读取文件，请使用 UTF-8 编码的 CSV 模板");
         }
     }

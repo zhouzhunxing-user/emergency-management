@@ -118,7 +118,8 @@ public class PlanCaseService {
         return source != null && source.contains(key);
     }
 
+    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
     private String safe(Object value) {
-        return value == null ? "" : String.valueOf(value);
+        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
     }
 }

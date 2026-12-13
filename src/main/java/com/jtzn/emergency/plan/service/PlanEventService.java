@@ -183,10 +183,7 @@ public class PlanEventService {
         }
         request.setEventId(null);
         request.setOrgId(support.currentOrgId());
-        // P-14：生号前锁机构行，防并发重复事件号
-        if (orgMapper.lockDutyConfiguration(support.currentOrgId()) == null) {
-            throw new ServiceException("当前机构不存在");
-        }
+        // 统一号段发号：原子递增，无需再锁机构行
         request.setEventNo(nextEventNo());
         request.setStatus("PENDING");
         String sourceType = StringUtils.hasText(request.getSourceType()) ? request.getSourceType() : "MANUAL";
@@ -629,7 +626,7 @@ public class PlanEventService {
         }
         PlanDisposal disposal = new PlanDisposal();
         disposal.setOrgId(event.getOrgId());
-        disposal.setDisposalNo(support.nextNoByMaxId("DZ", disposalMapper.selectMaxId()));
+        disposal.setDisposalNo(support.nextNo("DZ"));
         disposal.setEventId(eventId);
         disposal.setTemplateId(resolvedTemplateId);
         disposal.setPlanId(resolvedPlanId);
@@ -1930,7 +1927,8 @@ public class PlanEventService {
         }
     }
 
+    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
     private String safe(Object value) {
-        return value == null ? "" : String.valueOf(value);
+        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
     }
 }

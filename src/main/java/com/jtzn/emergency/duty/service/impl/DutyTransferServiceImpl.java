@@ -87,11 +87,12 @@ public class DutyTransferServiceImpl implements DutyTransferService {
                 .orElseThrow(() -> new ServiceException("请选择本机构有办理权限的启用人员"));
         DutyTransferTask task = new DutyTransferTask();
         task.setOrgId(currentOrg()); task.setCallId(request.callId());
+        DutyCall linkedCall = null;
         if (request.callId() != null) {
-            DutyCall call = callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
+            linkedCall = callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
                     .eq(DutyCall::getOrgId, currentOrg()).eq(DutyCall::getCallId, request.callId()));
-            if (call == null) throw new ServiceException("关联来电不存在或不在当前机构");
-            task.setRecordId(call.getRecordId()); task.setChannel(call.getChannel());
+            if (linkedCall == null) throw new ServiceException("关联来电不存在或不在当前机构");
+            task.setRecordId(linkedCall.getRecordId()); task.setChannel(linkedCall.getChannel());
         }
         task.setTaskNo("ZB-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase());
         task.setTaskType(request.taskType()); task.setTitle(request.title().strip());
@@ -100,6 +101,12 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         task.setStatus("PENDING_APPROVAL"); task.setVersion(0);
         taskMapper.insert(task);
         append(task, "CREATE", "已创建并提交审批", null, task.getStatus());
+        if (linkedCall != null) {
+            // 一键转接咨诉：同一通电话标记为已受理，避免仍挂在「待登记」里重复提醒
+            linkedCall.setCallStatus("REGISTERED");
+            linkedCall.setReceiverId(userId());
+            callMapper.updateById(linkedCall);
+        }
         return detail(task.getTaskId());
     }
 

@@ -7,6 +7,7 @@ import com.jtzn.emergency.common.attachment.pojo.AttachmentVO;
 import com.jtzn.emergency.common.attachment.service.AttachmentService;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.common.scope.BizScope;
+import com.jtzn.emergency.common.sequence.BizNoGenerator;
 import com.jtzn.emergency.evaluation.entity.EvalReplay;
 import com.jtzn.emergency.evaluation.entity.EvalReplayNode;
 import com.jtzn.emergency.evaluation.entity.EvalTask;
@@ -68,6 +69,7 @@ public class ReportService {
     private final SysOrgMapper orgMapper;
     private final BizScope bizScope;
     private final ObjectMapper objectMapper;
+    private final BizNoGenerator bizNoGenerator;
 
     /**
      * 从评估任务生成报告草稿：已生成时直接返回原报告。
@@ -750,20 +752,8 @@ public class ReportService {
     }
 
     private String nextReportNo() {
-        String date = LocalDate.now(BUSINESS_ZONE).format(DATE);
-        String prefix = "BG-" + date + "-";
-        // 取含已删记录的最大号递增，避免删草稿后重号
-        String max = reportMapper.selectMaxReportNo(prefix);
-        int next = 1;
-        if (StringUtils.hasText(max) && max.length() > prefix.length()) {
-            try {
-                next = Integer.parseInt(max.substring(prefix.length()).trim()) + 1;
-            } catch (NumberFormatException ignored) {
-                next = reportMapper.selectCount(new LambdaQueryWrapper<Report>()
-                        .likeRight(Report::getReportNo, prefix)).intValue() + 1;
-            }
-        }
-        return prefix + String.format("%03d", next);
+        // 统一号段发号：report_no 全局唯一，按全局号段原子递增
+        return bizNoGenerator.nextDailyNo("BG", 0L, 3);
     }
 
     private String userName() {

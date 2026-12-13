@@ -4,6 +4,7 @@ import static com.jtzn.emergency.duty.support.DutyTime.BUSINESS_ZONE;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
+import com.jtzn.emergency.common.file.FileStorageService;
 import com.jtzn.emergency.duty.entity.DutyPatrolAttachment;
 import com.jtzn.emergency.duty.entity.DutyPatrolTask;
 import com.jtzn.emergency.duty.entity.DutyPatrolCamera;
@@ -88,6 +89,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     private final SysUserMapper userMapper;
     private final OrgScopeService orgScopeService;
     private final DutyPatrolAttachmentMapper attachmentMapper;
+    private final FileStorageService fileStorageService;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -377,17 +379,8 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         if (dot >= 0) {
             suffix = originalName.substring(dot);
         }
-        String storedName = UUID.randomUUID().toString().replace("-", "") + suffix;
-        Path root = attachmentRoot();
-        Path target = root.resolve(storedName);
-        try {
-            Files.createDirectories(root);
-            try (InputStream inputStream = file.getInputStream()) {
-                Files.copy(inputStream, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException e) {
-            throw new ServiceException("照片保存失败");
-        }
+        FileStorageService.StoredFile stored = fileStorageService.store(file, "duty-patrol");
+        String storedName = stored.storedName();
         DutyPatrolAttachment attachment = new DutyPatrolAttachment();
         attachment.setOrgId(task.getOrgId());
         attachment.setTaskId(taskId);
@@ -400,11 +393,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
             attachmentMapper.insert(attachment);
         } catch (RuntimeException ex) {
             // 附件表登记失败必须清理已落盘照片，避免孤儿文件堆积
-            try {
-                Files.deleteIfExists(target);
-            } catch (IOException ignored) {
-                // 清理失败不覆盖原始异常
-            }
+            fileStorageService.delete("duty-patrol/" + storedName);
             throw ex;
         }
         return attachment.getAttachmentId();
@@ -417,11 +406,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
             throw new ServiceException("照片不存在");
         }
         readableTask(attachment.getTaskId());
-        Path root = attachmentRoot();
-        Path file = root.resolve(attachment.getStoredName()).normalize();
-        if (!file.startsWith(root) || !Files.exists(file)) {
-            throw new ServiceException("照片文件不存在");
-        }
+        Path file = fileStorageService.load("duty-patrol/" + attachment.getStoredName());
         try {
             InputStream inputStream = Files.newInputStream(file);
             // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType

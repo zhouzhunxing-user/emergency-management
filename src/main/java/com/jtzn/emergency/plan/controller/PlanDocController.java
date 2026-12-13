@@ -46,6 +46,14 @@ public class PlanDocController {
     public record ReviewRequest(String remark) {
     }
 
+    /**
+     * 上级指导意见请求。
+     *
+     * @param comment 意见正文，1~1000 字
+     */
+    public record GuidanceRequest(String comment) {
+    }
+
     @GetMapping("/list")
     @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:trace:view')")
     public ApiResult<List<PlanDoc>> list(@RequestParam(required = false) String keyword,
@@ -121,6 +129,31 @@ public class PlanDocController {
     public ApiResult<Void> review(@PathVariable Long id, @RequestBody(required = false) ReviewRequest request) {
         planService.review(id, request == null ? null : request.remark());
         return ApiResult.ok();
+    }
+
+    /**
+     * 上级对下级预案下发指导意见（只写意见与通知，绝不修改下级预案状态）。
+     *
+     * @param id      预案ID
+     * @param request 指导意见
+     * @return 指导意见记录ID
+     */
+    @PostMapping("/{id}/guidance")
+    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:doc:approve')")
+    public ApiResult<Long> guidance(@PathVariable Long id, @RequestBody GuidanceRequest request) {
+        return ApiResult.ok(planService.guidance(id, request == null ? null : request.comment()));
+    }
+
+    /**
+     * 查询预案的上级指导意见。
+     *
+     * @param id 预案ID
+     * @return 指导意见列表
+     */
+    @GetMapping("/{id}/guidances")
+    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:doc:edit', 'plan:doc:approve', 'plan:trace:view')")
+    public ApiResult<List<com.jtzn.emergency.plan.entity.PlanReview>> guidances(@PathVariable Long id) {
+        return ApiResult.ok(planService.guidances(id));
     }
 
     @GetMapping("/{id}/versions")

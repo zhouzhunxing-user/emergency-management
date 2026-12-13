@@ -37,10 +37,34 @@ import com.jtzn.emergency.duty.mapper.DutyScheduleShiftMapper;
 import com.jtzn.emergency.duty.mapper.DutyShiftMapper;
 import com.jtzn.emergency.duty.mapper.DutyTransferTaskMapper;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
-import com.jtzn.emergency.duty.pojo.response.dutyNotice.DutyNoticeVO;
+import com.jtzn.emergency.common.notice.NoticeVO;
 import com.jtzn.emergency.duty.service.DutyDocumentService;
-import com.jtzn.emergency.duty.service.DutyNoticeService;
+import com.jtzn.emergency.common.notice.NoticeService;
 import com.jtzn.emergency.evaluation.entity.EvalTask;
+import com.jtzn.emergency.plan.entity.PlanDoc;
+import com.jtzn.emergency.plan.mapper.PlanDocMapper;
+import com.jtzn.emergency.resource.entity.EmergencyExpert;
+import com.jtzn.emergency.resource.entity.EmergencyOrg;
+import com.jtzn.emergency.resource.entity.RescueStaff;
+import com.jtzn.emergency.resource.entity.RescueTeam;
+import com.jtzn.emergency.resource.entity.ResourceStockCheck;
+import com.jtzn.emergency.resource.entity.ResourceStockMove;
+import com.jtzn.emergency.resource.entity.ResourceTransfer;
+import com.jtzn.emergency.resource.entity.TransportCompany;
+import com.jtzn.emergency.resource.entity.TransportDriver;
+import com.jtzn.emergency.resource.entity.TransportVehicle;
+import com.jtzn.emergency.resource.mapper.EmergencyExpertMapper;
+import com.jtzn.emergency.resource.mapper.EmergencyOrgMapper;
+import com.jtzn.emergency.resource.mapper.RescueStaffMapper;
+import com.jtzn.emergency.resource.mapper.RescueTeamMapper;
+import com.jtzn.emergency.resource.mapper.ResourceStockCheckMapper;
+import com.jtzn.emergency.resource.mapper.ResourceStockMoveMapper;
+import com.jtzn.emergency.resource.mapper.ResourceTransferMapper;
+import com.jtzn.emergency.resource.mapper.TransportCompanyMapper;
+import com.jtzn.emergency.resource.mapper.TransportDriverMapper;
+import com.jtzn.emergency.resource.mapper.TransportVehicleMapper;
+import com.jtzn.emergency.visualization.entity.Report;
+import com.jtzn.emergency.visualization.mapper.ReportMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalTaskMapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
@@ -142,9 +166,21 @@ public class DashboardServiceImpl implements DashboardService {
     private final DutyCallMapper callMapper;
     private final DutyComplaintMapper complaintMapper;
     private final DutyDocumentService documentService;
-    private final DutyNoticeService dutyNoticeService;
+    private final NoticeService noticeService;
     private final EvalTaskMapper evalTaskMapper;
     private final ObjectMapper objectMapper;
+    private final EmergencyOrgMapper emergencyOrgMapper;
+    private final RescueTeamMapper rescueTeamMapper;
+    private final RescueStaffMapper rescueStaffMapper;
+    private final EmergencyExpertMapper emergencyExpertMapper;
+    private final TransportCompanyMapper transportCompanyMapper;
+    private final TransportVehicleMapper transportVehicleMapper;
+    private final TransportDriverMapper transportDriverMapper;
+    private final ResourceStockMoveMapper stockMoveMapper;
+    private final ResourceTransferMapper transferMapper;
+    private final ResourceStockCheckMapper stockCheckMapper;
+    private final PlanDocMapper planDocMapper;
+    private final ReportMapper reportMapper;
 
     @Override
     public DashboardSummaryVO summary() {
@@ -580,6 +616,80 @@ public class DashboardServiceImpl implements DashboardService {
         if (authorities.stream().anyMatch(EVAL_OPERATION_PERMISSIONS::contains)) {
             rebuildEvalTodos(vo, orgId, authorities);
         }
+        appendCrossModuleTodos(vo, orgId, authorities);
+    }
+
+    /**
+     * 跨模块待办：资源台账、物资出入库/调拨/盘点、应急预案、评估报告。
+     * <p>
+     * 每项都严格校验当前用户对应权限，无权限不生成，避免点进 /403。
+     *
+     * @param vo          工作台响应
+     * @param orgId       当前机构
+     * @param authorities 当前权限
+     */
+    private void appendCrossModuleTodos(WorkbenchVO vo, Long orgId, List<String> authorities) {
+        // 资源台账待审核：7 类台账合计，需同时具备台账查看与任一审核权
+        boolean ledgerAudit = authorities.contains("resource:org:audit") || authorities.contains("resource:team:audit")
+                || authorities.contains("resource:staff:audit") || authorities.contains("resource:expert:audit")
+                || authorities.contains("resource:transport:audit");
+        if (ledgerAudit && (authorities.contains("resource:ledger:view") || authorities.contains("resource:ledger:list"))) {
+            long count = emergencyOrgMapper.selectCount(new LambdaQueryWrapper<EmergencyOrg>()
+                            .eq(EmergencyOrg::getOrgId, orgId).eq(EmergencyOrg::getAuditStatus, STATUS_PENDING))
+                    + rescueTeamMapper.selectCount(new LambdaQueryWrapper<RescueTeam>()
+                            .eq(RescueTeam::getOrgId, orgId).eq(RescueTeam::getAuditStatus, STATUS_PENDING))
+                    + rescueStaffMapper.selectCount(new LambdaQueryWrapper<RescueStaff>()
+                            .eq(RescueStaff::getOrgId, orgId).eq(RescueStaff::getAuditStatus, STATUS_PENDING))
+                    + emergencyExpertMapper.selectCount(new LambdaQueryWrapper<EmergencyExpert>()
+                            .eq(EmergencyExpert::getOrgId, orgId).eq(EmergencyExpert::getAuditStatus, STATUS_PENDING))
+                    + transportCompanyMapper.selectCount(new LambdaQueryWrapper<TransportCompany>()
+                            .eq(TransportCompany::getOrgId, orgId).eq(TransportCompany::getAuditStatus, STATUS_PENDING))
+                    + transportVehicleMapper.selectCount(new LambdaQueryWrapper<TransportVehicle>()
+                            .eq(TransportVehicle::getOrgId, orgId).eq(TransportVehicle::getAuditStatus, STATUS_PENDING))
+                    + transportDriverMapper.selectCount(new LambdaQueryWrapper<TransportDriver>()
+                            .eq(TransportDriver::getOrgId, orgId).eq(TransportDriver::getAuditStatus, STATUS_PENDING));
+            addTodo(vo, "resource-ledger-audit", "资源台账待审核", "机构、队伍、人员、专家、运输企业、车辆与驾驶员",
+                    count, "/resource/ledger");
+        }
+        // 物资出入库 / 调拨 / 盘点待审
+        if (authorities.contains("resource:material:list")) {
+            long count = 0;
+            if (authorities.contains("resource:stock:approve")) {
+                count += stockMoveMapper.selectCount(new LambdaQueryWrapper<ResourceStockMove>()
+                        .eq(ResourceStockMove::getOrgId, orgId).eq(ResourceStockMove::getStatus, STATUS_PENDING));
+            }
+            if (authorities.contains("resource:transfer:approve")) {
+                count += transferMapper.selectCount(new LambdaQueryWrapper<ResourceTransfer>()
+                        .eq(ResourceTransfer::getOrgId, orgId).eq(ResourceTransfer::getStatus, STATUS_PENDING));
+            }
+            if (authorities.contains("resource:check:approve")) {
+                count += stockCheckMapper.selectCount(new LambdaQueryWrapper<ResourceStockCheck>()
+                        .eq(ResourceStockCheck::getOrgId, orgId).eq(ResourceStockCheck::getStatus, "DIFF_PENDING"));
+            }
+            addTodo(vo, "resource-stock-audit", "物资出入库/调拨/盘点待审", "审批通过后才会真正变动库存",
+                    count, "/resource/materials");
+        }
+        // 应急预案待审核 / 待发布
+        if (authorities.contains("plan:doc:list")) {
+            long pending = planDocMapper.selectCount(new LambdaQueryWrapper<PlanDoc>()
+                    .eq(PlanDoc::getOrgId, orgId).eq(PlanDoc::getStatus, STATUS_PENDING));
+            if (authorities.contains("plan:doc:approve")) {
+                addTodo(vo, "plan-doc-audit", "应急预案待审核", "审核通过后进入待发布", pending, "/plan/library");
+            }
+            long toPublish = planDocMapper.selectCount(new LambdaQueryWrapper<PlanDoc>()
+                    .eq(PlanDoc::getOrgId, orgId).eq(PlanDoc::getStatus, "TO_PUBLISH"));
+            if (authorities.contains("plan:doc:publish")) {
+                addTodo(vo, "plan-doc-publish", "应急预案待发布", "审核已通过，等待发布生效", toPublish, "/plan/library");
+            }
+        }
+        // 评估报告待确认
+        if (authorities.contains("visual:report:confirm")
+                && (authorities.contains("visual:report:list") || authorities.contains("emg:visual:report:list"))) {
+            long count = reportMapper.selectCount(new LambdaQueryWrapper<Report>()
+                    .eq(Report::getOrgId, orgId).eq(Report::getStatus, "DRAFT"));
+            addTodo(vo, "report-confirm", "评估报告待确认", "草稿报告确认后才可作为正式成果",
+                    count, "/visualization/reports?tab=report");
+        }
     }
 
     /**
@@ -729,9 +839,9 @@ public class DashboardServiceImpl implements DashboardService {
                              boolean operatorOnly, List<String> authorities, LocalDateTime now,
                              LocalDateTime todayStart, LocalDateTime tomorrowStart) {
         // 站内信只取未读 3 条，避免刷屏挤掉下面的实时预警
-        List<DutyNoticeVO> notices = dutyNoticeService.list(true, 3);
-        vo.setUnreadTotal(dutyNoticeService.unreadCount());
-        for (DutyNoticeVO item : notices) {
+        List<NoticeVO> notices = noticeService.list(true, 3);
+        vo.setUnreadTotal(noticeService.unreadCount());
+        for (NoticeVO item : notices) {
             if (vo.getNotices().size() >= NOTICE_LIMIT) {
                 break;
             }

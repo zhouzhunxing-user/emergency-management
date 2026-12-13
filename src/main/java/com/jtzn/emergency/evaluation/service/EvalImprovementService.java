@@ -9,13 +9,13 @@ import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceCreateReq
 import com.jtzn.emergency.duty.pojo.response.dutyAssurance.DutyAssuranceVO;
 import com.jtzn.emergency.duty.service.DutyAssuranceService;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
-import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.evaluation.entity.EvalImprovement;
 import com.jtzn.emergency.evaluation.entity.EvalTask;
 import com.jtzn.emergency.evaluation.mapper.EvalImprovementMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalTaskMapper;
 import com.jtzn.emergency.exception.ServiceException;
-import com.jtzn.emergency.resource.service.TemplateService;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.system.entity.SysOrg;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import lombok.RequiredArgsConstructor;
@@ -51,7 +51,7 @@ public class EvalImprovementService {
     private final DutyAssuranceTaskMapper assuranceTaskMapper;
     private final DutyAssuranceService assuranceService;
     private final DutyNoticeService noticeService;
-    private final TemplateService templateService;
+    private final CommonTemplateService templateService;
     private final SysOrgMapper orgMapper;
     private final BizScope bizScope;
 
@@ -178,7 +178,7 @@ public class EvalImprovementService {
                 "emg:duty:assurance:list");
         String bizPath = assuranceViewers.contains(request.ownerId())
                 ? "/duty/assurance?scope=todo" : "/dashboard";
-        noticeService.push(DutyNoticeMessage.builder()
+        noticeService.push(NoticeMessage.builder()
                 .sceneCode("EVAL_IMPROVEMENT_CREATED")
                 .orgId(task.getOrgId())
                 .bizType("DUTY_ASSURANCE")

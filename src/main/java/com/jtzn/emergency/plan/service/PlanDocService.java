@@ -3,6 +3,8 @@ package com.jtzn.emergency.plan.service;
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalPort;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanBasisDoc;
 import com.jtzn.emergency.plan.entity.PlanCase;
@@ -10,6 +12,7 @@ import com.jtzn.emergency.plan.entity.PlanDisposal;
 import com.jtzn.emergency.plan.entity.PlanDoc;
 import com.jtzn.emergency.plan.entity.PlanDrill;
 import com.jtzn.emergency.plan.entity.PlanEvent;
+import com.jtzn.emergency.plan.entity.PlanReview;
 import com.jtzn.emergency.plan.entity.PlanTemplate;
 import com.jtzn.emergency.plan.entity.PlanVersion;
 import com.jtzn.emergency.plan.mapper.PlanCaseMapper;
@@ -17,6 +20,7 @@ import com.jtzn.emergency.plan.mapper.PlanDisposalMapper;
 import com.jtzn.emergency.plan.mapper.PlanDocMapper;
 import com.jtzn.emergency.plan.mapper.PlanDrillMapper;
 import com.jtzn.emergency.plan.mapper.PlanEventMapper;
+import com.jtzn.emergency.plan.mapper.PlanReviewMapper;
 import com.jtzn.emergency.plan.mapper.PlanTemplateMapper;
 import com.jtzn.emergency.plan.mapper.PlanVersionMapper;
 import com.jtzn.emergency.plan.pojo.PlanNode;
@@ -65,6 +69,8 @@ public class PlanDocService {
     private final PlanSettingService settingService;
     private final PlanSupport support;
     private final com.jtzn.emergency.system.mapper.SysOrgMapper orgMapper;
+    private final PlanReviewMapper reviewMapper;
+    private final ApprovalPort approvalPort;
 
     /**
      * 批量生成请求。
@@ -100,7 +106,99 @@ public class PlanDocService {
         List<PlanBasisDoc> docs = basisDocService.byIds(basisIds);
         doc.setBasisDocs(docs);
         doc.setVersions(versions(id));
+        doc.setGuidances(guidances(id));
         return doc;
+    }
+
+    /**
+     * 查询预案的上级指导意见（只读）。
+     *
+     * @param planId 预案ID
+     * @return 指导意见列表，按时间正序
+     */
+    public List<PlanReview> guidances(Long planId) {
+        if (planId == null) {
+            return List.of();
+        }
+        return reviewMapper.selectList(new LambdaQueryWrapper<PlanReview>()
+                .eq(PlanReview::getPlanId, planId)
+                .eq(PlanReview::getReviewType, "GUIDANCE")
+                .orderByAsc(PlanReview::getCreateTime)
+                .orderByAsc(PlanReview::getReviewId));
+    }
+
+    /**
+     * 上级对下级预案下发指导意见。
+     * <p>
+     * 严守「本级只审批本级」红线：仅允许在含下级视角、对可读的下级预案下发意见，
+     * <b>绝不修改下级预案的任何主数据字段（含 status）</b>，只写指导意见记录并站内信通知下级。
+     *
+     * @param planId  预案ID
+     * @param comment 指导意见，1~1000 字
+     * @return 指导意见记录ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Long guidance(Long planId, String comment) {
+        if (planId == null) {
+            throw new ServiceException("请选择预案");
+        }
+        if (!StringUtils.hasText(comment)) {
+            throw new ServiceException("请填写指导意见");
+        }
+        String text = comment.strip();
+        if (text.length() > 1000) {
+            throw new ServiceException("指导意见不能超过 1000 字");
+        }
+        if (!support.includeChildren()) {
+            throw new ServiceException("请切换到含下级视角后再下发指导意见");
+        }
+        PlanDoc doc = planMapper.selectById(planId);
+        if (doc == null || !support.readableOrgIds().contains(doc.getOrgId())) {
+            throw new ServiceException("预案不存在或不在当前范围");
+        }
+        if (Objects.equals(doc.getOrgId(), support.currentOrgId())) {
+            throw new ServiceException("本级预案请使用审核流程，指导意见仅用于下级预案");
+        }
+        if (!support.hasPermission("plan:doc:list") && !support.hasPermission("plan:doc:approve")) {
+            throw new org.springframework.security.access.AccessDeniedException("当前账号没有下发指导意见的权限");
+        }
+        PlanReview review = new PlanReview();
+        // 归属下级机构：下级按本级范围即可读到，上级在含下级视角也能看到
+        review.setOrgId(doc.getOrgId());
+        review.setPlanId(planId);
+        review.setReviewType("GUIDANCE");
+        review.setSuperiorOrgId(support.currentOrgId());
+        review.setSuperiorOrgName(support.orgName(support.currentOrgId()));
+        review.setReviewerName(support.userName());
+        // expert_name 为历史 NOT NULL 列，指导意见沿用该列存指导人姓名
+        review.setExpertName(support.userName());
+        review.setExpertField("上级指导");
+        review.setOpinion(text);
+        review.setReviewDate(LocalDate.now(BUSINESS_ZONE));
+        reviewMapper.insert(review);
+        notifyGuidance(doc, review, text);
+        // 注意：此处刻意不触碰 doc 的任何字段，下级预案状态保持原样
+        return review.getReviewId();
+    }
+
+    /**
+     * 指导意见站内信直达下级编制/管理人员。
+     *
+     * @param doc    下级预案
+     * @param review 指导意见
+     * @param text   意见正文
+     */
+    private void notifyGuidance(PlanDoc doc, PlanReview review, String text) {
+        Map<String, String> vars = support.vars("orgName", support.orgName(doc.getOrgId()),
+                "superiorOrgName", review.getSuperiorOrgName(), "planName", doc.getPlanName(),
+                "planNo", doc.getPlanCode(), "comment", text);
+        String path = "/plan/library?planId=" + doc.getPlanId();
+        String dedup = "PLAN_GUIDANCE:" + doc.getPlanId() + ":" + review.getReviewId();
+        // 编制人员与预案管理人都要收到，逐个权限码投递
+        for (String permission : List.of("plan:doc:edit", "plan:doc:create")) {
+            support.notifyByPermission(doc.getOrgId(), "PLAN_GUIDANCE", permission, "PLAN_DOC", doc.getPlanId(),
+                    path, dedup + ":" + permission, vars);
+        }
     }
 
     /**
@@ -131,11 +229,8 @@ public class PlanDocService {
             // P-12：新建预案一律不允许携带 revisionOf，杜绝伪造修订关系跨机构废止
             request.setRevisionOf(null);
             request.setOrgId(support.currentOrgId());
-            // P-14：先锁机构行再取含已删记录的最大号，防并发/删除后撞号
-            if (orgMapper.lockDutyConfiguration(support.currentOrgId()) == null) {
-                throw new ServiceException("当前机构不存在");
-            }
-            request.setPlanCode(support.nextNoByMaxId("YA", planMapper.selectMaxId()));
+            // 统一号段发号：原子递增，无需再锁机构行，删除历史单据也不会重号
+            request.setPlanCode(support.nextNo("YA"));
             request.setVersion(StringUtils.hasText(request.getVersion()) ? request.getVersion() : "V1.0");
             request.setStatus("DRAFT");
             request.setOwnerName(support.userName());
@@ -239,6 +334,7 @@ public class PlanDocService {
         }
         doc.setStatus("PENDING");
         writeVersion(doc, "SUBMIT", "提交审核");
+        writeApproval(doc, "SUBMIT", "DRAFT", "PENDING", null);
         support.notifyByPermission(doc.getOrgId(), "PLAN_SUBMIT", "plan:doc:approve", "PLAN_DOC", doc.getPlanId(),
                 "/plan/library", "PLAN_SUBMIT:%d:%s:%d".formatted(doc.getPlanId(), doc.getVersion(), System.currentTimeMillis()),
                 support.vars("orgName", support.orgName(doc.getOrgId()), "planName", doc.getPlanName(),
@@ -270,6 +366,7 @@ public class PlanDocService {
         doc.setApproveTime(null);
         doc.setApproveRemark(null);
         writeVersion(doc, "WITHDRAW", "撤回提交，退回草稿重新编辑");
+        writeApproval(doc, "WITHDRAW", "PENDING", "DRAFT", null);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -295,6 +392,7 @@ public class PlanDocService {
         }
         doc.setStatus(targetStatus);
         writeVersion(doc, approved ? "APPROVE" : "REJECT", approved ? "审核通过，待发布" : "审核退回：" + safe(remark));
+        writeApproval(doc, approved ? "APPROVE" : "REJECT", "PENDING", targetStatus, remark);
         support.notifyToUser(doc.getOrgId(), doc.getOwnerId(), "PLAN_APPROVE_RESULT", "PLAN_DOC", doc.getPlanId(),
                 "/plan/library", "PLAN_APPROVE:%d:%s:%d".formatted(doc.getPlanId(), doc.getVersion(), System.currentTimeMillis()),
                 support.vars("orgName", support.orgName(doc.getOrgId()), "planName", doc.getPlanName(),
@@ -908,6 +1006,37 @@ public class PlanDocService {
         request.setStaffJson(support.toJson(request.getStaff()));
     }
 
+    /**
+     * 写预案统一审批留痕，与版本表协同保留完整审核轨迹。
+     *
+     * @param doc        预案
+     * @param action     审批动作
+     * @param fromStatus 动作前状态
+     * @param toStatus   动作后状态
+     * @param remark     审批意见
+     */
+    private void writeApproval(PlanDoc doc, String action, String fromStatus, String toStatus, String remark) {
+        ApprovalCommand cmd = ApprovalCommand.builder()
+                .orgId(doc.getOrgId())
+                .bizType("PLAN_DOC")
+                .bizId(doc.getPlanId())
+                .bizNo(doc.getPlanCode())
+                .bizTitle(doc.getPlanName())
+                .fromStatus(fromStatus)
+                .toStatus(toStatus)
+                .operatorId(support.userId())
+                .operatorName(support.userName())
+                .remark(remark)
+                .build();
+        switch (action) {
+            case "SUBMIT" -> approvalPort.submit(cmd);
+            case "APPROVE" -> approvalPort.approve(cmd);
+            case "REJECT" -> approvalPort.reject(cmd);
+            case "WITHDRAW" -> approvalPort.withdraw(cmd);
+            default -> approvalPort.cancel(cmd);
+        }
+    }
+
     private void writeVersion(PlanDoc doc, String action, String note) {
         PlanVersion version = new PlanVersion();
         version.setOrgId(doc.getOrgId());
@@ -976,7 +1105,8 @@ public class PlanDocService {
         return source != null && key != null && source.contains(key);
     }
 
+    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
     private String safe(Object value) {
-        return value == null ? "" : String.valueOf(value);
+        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
     }
 }

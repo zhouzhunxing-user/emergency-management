@@ -2,6 +2,7 @@ package com.jtzn.emergency.event.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.common.scope.BizScope;
+import com.jtzn.emergency.common.sequence.BizNoGenerator;
 import com.jtzn.emergency.evaluation.entity.EvalCostItem;
 import com.jtzn.emergency.evaluation.entity.EvalTask;
 import com.jtzn.emergency.evaluation.mapper.EvalCostItemMapper;
@@ -74,6 +75,7 @@ public class HistoricalEventImportService {
     private final EvalCostItemMapper costItemMapper;
     private final BizScope bizScope;
     private final PlatformTransactionManager transactionManager;
+    private final BizNoGenerator bizNoGenerator;
 
     /**
      * 导入一行 Excel 数据。构造时归一化表头（去掉金额单位后缀），
@@ -360,17 +362,8 @@ public class HistoricalEventImportService {
     }
 
     private String nextLossTaskNo() {
-        String prefix = "SS-" + LocalDate.now(BUSINESS_ZONE).format(MONTH) + "-";
-        String maxNo = taskMapper.selectMaxTaskNo(prefix);
-        int next = 1;
-        if (StringUtils.hasText(maxNo) && maxNo.length() > prefix.length()) {
-            try {
-                next = Integer.parseInt(maxNo.substring(prefix.length())) + 1;
-            } catch (NumberFormatException ignored) {
-                // 非标准编号不参与序号计算
-            }
-        }
-        return prefix + String.format("%03d", next);
+        // 统一号段发号：损失评估任务号全局唯一
+        return bizNoGenerator.nextMonthlyNo("SS", 0L, 3);
     }
 
     private ImportFailureVO failure(ExcelRow row, String reason) {

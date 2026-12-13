@@ -55,6 +55,29 @@ public class OperationLogRouteResolver {
         ROUTES.put("/open/integration", new String[]{"业务配置", "外部数据推送"});
         ROUTES.put("/emgIntegration", new String[]{"业务配置", "外部接入"});
         ROUTES.put("/emgAttachment", new String[]{"附件管理", "附件"});
+        ROUTES.put("/emgApproval", new String[]{"审批管理", "审批记录"});
+        // 应急资源 6 个入口
+        ROUTES.put("/emgResourceLedger", new String[]{"应急资源", "资源台账"});
+        ROUTES.put("/emgResourceMaterial", new String[]{"应急资源", "应急物资"});
+        ROUTES.put("/emgResourceKnowledge", new String[]{"应急资源", "知识共享"});
+        ROUTES.put("/emgResourceOverview", new String[]{"应急资源", "资源总览"});
+        ROUTES.put("/emgResourceSetting", new String[]{"应急资源", "资源配置"});
+        ROUTES.put("/emgResourceAttachment", new String[]{"应急资源", "资源附件"});
+        // 应急预案 9 个入口
+        ROUTES.put("/emgPlanDoc", new String[]{"应急预案", "应急预案"});
+        ROUTES.put("/emgPlanEvent", new String[]{"应急预案", "应急事件"});
+        ROUTES.put("/emgPlanTemplate", new String[]{"应急预案", "预案模板"});
+        ROUTES.put("/emgPlanDrill", new String[]{"应急预案", "预案演练"});
+        ROUTES.put("/emgPlanCase", new String[]{"应急预案", "应急案例"});
+        ROUTES.put("/emgPlanRefDoc", new String[]{"应急预案", "参考文件"});
+        ROUTES.put("/emgPlanOverview", new String[]{"应急预案", "预案总览"});
+        ROUTES.put("/emgPlanSetting", new String[]{"应急预案", "预案配置"});
+        ROUTES.put("/emgPlanAttachment", new String[]{"应急预案", "预案附件"});
+        ROUTES.put("/emgEventOutcome", new String[]{"应急预案", "处置结果"});
+        // 应急值守补充 3 个入口
+        ROUTES.put("/emgDutyAssurance", new String[]{"应急值守", "保障任务"});
+        ROUTES.put("/emgDutyNoticeRule", new String[]{"业务配置", "通知规则"});
+        ROUTES.put("/emgDutyNotice", new String[]{"应急值守", "站内通知"});
         ROUTES.put("/emgEvalIndicator", new String[]{"应急评估", "指标体系"});
         ROUTES.put("/emgEvalSetting", new String[]{"应急评估", "评估设置"});
         ROUTES.put("/emgEvalTask", new String[]{"应急评估", "评估任务"});
@@ -77,6 +100,18 @@ public class OperationLogRouteResolver {
         ACTIONS.put("/export", "导出");
         ACTIONS.put("/archive", "归档");
         ACTIONS.put("/approval", "审批");
+        // 审批与流转动作词典：避免 /approve、/reject 等全部落入「新增」
+        ACTIONS.put("/audit", "审核");
+        ACTIONS.put("/approve", "审核通过");
+        ACTIONS.put("/reject", "审核退回");
+        ACTIONS.put("/accept", "验收");
+        ACTIONS.put("/return", "退回");
+        ACTIONS.put("/cancel", "取消");
+        ACTIONS.put("/close", "办结");
+        ACTIONS.put("/finish", "完成");
+        ACTIONS.put("/outbound", "出库");
+        ACTIONS.put("/sign", "签收");
+        ACTIONS.put("/guidance", "下发指导意见");
         ACTIONS.put("/distribution", "分发");
         ACTIONS.put("/acknowledge", "签收");
         ACTIONS.put("/actions", "办理");

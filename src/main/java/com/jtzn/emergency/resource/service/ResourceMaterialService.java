@@ -6,8 +6,11 @@ import cn.hutool.core.text.csv.CsvRow;
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.jtzn.emergency.duty.service.DutyNoticeService;
-import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeService;
+import com.jtzn.emergency.common.sequence.BizNoGenerator;
+import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalPort;
+import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanEvent;
 import com.jtzn.emergency.plan.mapper.PlanEventMapper;
@@ -87,10 +90,13 @@ public class ResourceMaterialService {
     private final ResourceStockCheckItemMapper checkItemMapper;
     private final PlanEventMapper planEventMapper;
     private final ResourceSupport support;
-    private final DutyNoticeService noticeService;
+    private final NoticeService noticeService;
     private final TemplateService templateService;
     /** 台账变更后的自动共享触发器（单向依赖，无循环） */
     private final ResourceAutoShareService autoShareService;
+    private final BizNoGenerator bizNoGenerator;
+    private final ApprovalPort approvalPort;
+    private final com.jtzn.emergency.integration.port.LogisticsFinancePort logisticsFinancePort;
 
     public record CheckItem(Long materialId, BigDecimal realQty) {
     }
@@ -723,7 +729,13 @@ public class ResourceMaterialService {
         }
         move.setStatus(targetStatus);
         move.setNote(appendRemark(move.getNote(), remark));
+        writeStockApproval("STOCK_MOVE", move.getMoveId(), move.getMoveNo(), move.getMoveType() + " 出入库单",
+                "PENDING", targetStatus, remark);
         notifyMoveResult(move, approved);
+        if (approved && "OUT".equals(move.getMoveType())) {
+            // 出库生效后立即检查是否跌破预警线，缺口必须当天让管理员知道
+            notifyLowStock(materialMapper.selectById(move.getMaterialId()));
+        }
         log.info("出入库审批：moveId={}，approved={}", moveId, approved);
     }
 
@@ -901,6 +913,9 @@ public class ResourceMaterialService {
         notifyTransferSign(transfer, material);
         // 调出方库存已扣减，触发调出机构自动共享规则
         autoShareService.triggerOnMaterialChanged(material.getOrgId(), material.getMaterialId());
+        notifyLowStock(materialMapper.selectById(material.getMaterialId()));
+        // 物流/财务标准端口：模拟同步调拨出库结果，不阻断主流程
+        syncTransferToLogistics(transfer, material);
     }
 
     /**
@@ -1436,6 +1451,9 @@ public class ResourceMaterialService {
                 moveMapper.insert(adjustMove);
                 // 盘点审批通过且实际调整了差异库存，触发该物资所在机构的自动共享规则
                 autoShareService.triggerOnMaterialChanged(check.getOrgId(), material.getMaterialId());
+                if (diffQty.compareTo(ZERO) < 0) {
+                    notifyLowStock(materialMapper.selectById(material.getMaterialId()));
+                }
             }
         }
         check.setStatus(targetStatus);
@@ -1443,6 +1461,109 @@ public class ResourceMaterialService {
         check.setApprovedAt(LocalDateTime.now(BUSINESS_ZONE));
         check.setNote(appendRemark(check.getNote(), remark));
         checkMapper.updateById(check);
+        writeStockApproval("STOCK_CHECK", check.getCheckId(), check.getCheckNo(), "库存盘点单",
+                "DIFF_PENDING", targetStatus, remark);
+    }
+
+    /**
+     * 物资低库存预警：出库、调拨出库、盘点调账生效后，库存跌破预警线立即推送站内信。
+     * <p>
+     * 接收人取「物资入库」或「物资编辑」权限的并集；去重键按物资+当天，
+     * 同一天多次出库只提醒一次，避免刷屏。
+     *
+     * @param material 变更后的物资（调用方传入最新库存快照）
+     */
+    private void notifyLowStock(ResourceMaterial material) {
+        try {
+            if (material == null || !Integer.valueOf(1).equals(material.getStatus())
+                    || material.getWarnThreshold() == null || material.getWarnThreshold().compareTo(ZERO) <= 0
+                    || material.getQuantity() == null
+                    || material.getQuantity().compareTo(material.getWarnThreshold()) > 0) {
+                return;
+            }
+            Set<Long> receivers = new LinkedHashSet<>();
+            receivers.addAll(noticeService.receiversByPermission(material.getOrgId(), "resource:material:stock_in"));
+            receivers.addAll(noticeService.receiversByPermission(material.getOrgId(), "resource:material:edit"));
+            receivers.remove(null);
+            if (receivers.isEmpty()) {
+                return;
+            }
+            Map<String, String> vars = new LinkedHashMap<>();
+            vars.put("orgName", support.orgName(material.getOrgId()));
+            vars.put("materialName", material.getMaterialName());
+            vars.put("quantity", decimal(material.getQuantity()));
+            vars.put("warnThreshold", decimal(material.getWarnThreshold()));
+            vars.put("unit", material.getUnit() == null ? "" : material.getUnit());
+            String title = templateService.title(material.getOrgId(), "RESOURCE_STOCK_LOW", vars);
+            if (!StringUtils.hasText(title)) {
+                return;
+            }
+            noticeService.push(NoticeMessage.builder()
+                    .sceneCode("RESOURCE_STOCK_LOW")
+                    .orgId(material.getOrgId())
+                    .bizType("RESOURCE_MATERIAL")
+                    .bizId(material.getMaterialId())
+                    .bizPath("/resource/materials")
+                    .title(title)
+                    .content(templateService.content(material.getOrgId(), "RESOURCE_STOCK_LOW", vars))
+                    .dedupKey("STOCK_LOW:" + material.getMaterialId() + ":"
+                            + LocalDate.now(BUSINESS_ZONE))
+                    .receiverIds(new ArrayList<>(receivers))
+                    .build());
+        } catch (RuntimeException ex) {
+            log.warn("物资低库存预警推送失败：materialId={}", material.getMaterialId(), ex);
+        }
+    }
+
+    /**
+     * 写物资出入库/盘点审批留痕。
+     *
+     * @param bizType    业务类型 STOCK_MOVE / STOCK_CHECK
+     * @param bizId      业务ID
+     * @param bizNo      业务单号
+     * @param bizTitle   业务标题
+     * @param fromStatus 动作前状态
+     * @param toStatus   动作后状态
+     * @param remark     审批意见
+     */
+    private void writeStockApproval(String bizType, Long bizId, String bizNo, String bizTitle,
+                                    String fromStatus, String toStatus, String remark) {
+        ApprovalCommand cmd = ApprovalCommand.builder()
+                .orgId(support.currentOrgId())
+                .bizType(bizType)
+                .bizId(bizId)
+                .bizNo(bizNo)
+                .bizTitle(bizTitle)
+                .fromStatus(fromStatus)
+                .toStatus(toStatus)
+                .operatorId(support.userId())
+                .operatorName(support.userName())
+                .remark(remark)
+                .build();
+        if ("ACCEPTED".equals(toStatus) || "ADJUSTED".equals(toStatus)) {
+            approvalPort.approve(cmd);
+        } else {
+            approvalPort.reject(cmd);
+        }
+    }
+
+    /**
+     * 调拨出库后同步物流/财务端口；任何异常只记日志，绝不影响已完成的库存扣减。
+     *
+     * @param transfer 调拨单
+     * @param material 物资
+     */
+    private void syncTransferToLogistics(ResourceTransfer transfer, ResourceMaterial material) {
+        try {
+            logisticsFinancePort.syncTransfer(new com.jtzn.emergency.integration.port.LogisticsFinancePort
+                    .TransferSyncCommand(transfer.getOrgId(), transfer.getTransferId(), transfer.getTransferNo(),
+                    material.getMaterialName(), transfer.getQuantity(), material.getUnit(),
+                    support.orgName(transfer.getFromOrgId() == null ? transfer.getOrgId() : transfer.getFromOrgId()),
+                    support.orgName(transfer.getToOrgId() == null ? transfer.getOrgId() : transfer.getToOrgId()),
+                    transfer.getLogistics(), transfer.getCost()));
+        } catch (RuntimeException ex) {
+            log.warn("物流财务模拟同步失败：transferId={}", transfer.getTransferId(), ex);
+        }
     }
 
     private void notifyMoveResult(ResourceStockMove move, boolean approved) {
@@ -1491,7 +1612,7 @@ public class ResourceMaterialService {
             return;
         }
         String content = templateService.content(orgId, scene, vars);
-        noticeService.push(DutyNoticeMessage.builder()
+        noticeService.push(NoticeMessage.builder()
                 .sceneCode(scene)
                 .orgId(orgId)
                 .bizType(bizType)
@@ -1569,7 +1690,7 @@ public class ResourceMaterialService {
         if (!StringUtils.hasText(title)) {
             return;
         }
-        noticeService.push(DutyNoticeMessage.builder()
+        noticeService.push(NoticeMessage.builder()
                 .sceneCode(scene)
                 .orgId(orgId)
                 .bizType(bizType)
@@ -2152,35 +2273,16 @@ public class ResourceMaterialService {
     }
 
     private String nextMoveNo(Long orgId, String prefix) {
-        orgMapper.lockDutyConfiguration(orgId);
-        // 前缀纳入机构标识，彻底避免多机构同一天生成相同单号撞唯一键（prefix 形如 RK- / CK- / TZ-）
-        String dayPrefix = prefix + "O" + orgId + "-" + LocalDate.now(BUSINESS_ZONE).format(NO_DATE) + "-";
-        return nextSeqNo(dayPrefix, moveMapper.selectMaxMoveNo(dayPrefix));
+        // 统一号段发号：单号前缀保留机构标识（RK-O{orgId}），避免多机构同号，号段按机构隔离
+        return bizNoGenerator.nextDailyNo(prefix + "O" + orgId, orgId, 3);
     }
 
     private String nextTransferNo(Long orgId) {
-        orgMapper.lockDutyConfiguration(orgId);
-        String dayPrefix = "DB-O" + orgId + "-" + LocalDate.now(BUSINESS_ZONE).format(NO_DATE) + "-";
-        return nextSeqNo(dayPrefix, transferMapper.selectMaxTransferNo(dayPrefix));
+        return bizNoGenerator.nextDailyNo("DB-O" + orgId, orgId, 3);
     }
 
     private String nextCheckNo(Long orgId) {
-        orgMapper.lockDutyConfiguration(orgId);
-        String dayPrefix = "PD-O" + orgId + "-" + LocalDate.now(BUSINESS_ZONE).format(NO_DATE) + "-";
-        return nextSeqNo(dayPrefix, checkMapper.selectMaxCheckNo(dayPrefix));
-    }
-
-    private String nextSeqNo(String dayPrefix, String maxNo) {
-        long seq = 0L;
-        if (StringUtils.hasText(maxNo) && maxNo.startsWith(dayPrefix)) {
-            String suffix = maxNo.substring(dayPrefix.length());
-            try {
-                seq = Long.parseLong(suffix);
-            } catch (NumberFormatException ignored) {
-                seq = 0L;
-            }
-        }
-        return dayPrefix + String.format("%03d", seq + 1);
+        return bizNoGenerator.nextDailyNo("PD-O" + orgId, orgId, 3);
     }
 
     private String appendRemark(String note, String remark) {
@@ -2194,9 +2296,8 @@ public class ResourceMaterialService {
         return value != null && value.contains(keyword);
     }
 
+    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
     private String safe(Object value) {
-        String text = value == null ? "" : String.valueOf(value);
-        String stripped = text.stripLeading();
-        return (!stripped.isEmpty() && "=+-@＝＋－＠".indexOf(stripped.charAt(0)) >= 0) ? "'" + text : text;
+        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
     }
 }

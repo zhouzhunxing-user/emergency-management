@@ -41,7 +41,7 @@ import com.jtzn.emergency.duty.service.DutyConfigService;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
 import com.jtzn.emergency.duty.service.DutyScheduleService;
 import com.jtzn.emergency.duty.support.DutyGenerateConfig;
-import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
@@ -1298,7 +1298,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
                 return;
             }
             List<String> shiftNames = monthShifts(schedule).stream().map(DutyShift::getShiftName).toList();
-            noticeService.push(DutyNoticeMessage.builder()
+            noticeService.push(NoticeMessage.builder()
                     .sceneCode("SCHEDULE_PUBLISHED")
                     .orgId(schedule.getOrgId())
                     .bizType("DUTY_SCHEDULE")
@@ -1338,7 +1338,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
                     + " → 新班组：" + (afterGroup == null ? "空" : afterGroup.getGroupName())
                     + (swappedShiftName == null ? "" : "（与" + swappedShiftName + "互换）")
                     + "；原因：" + request.getReason();
-            noticeService.push(DutyNoticeMessage.builder()
+            noticeService.push(NoticeMessage.builder()
                     .sceneCode("SCHEDULE_ADJUSTED")
                     .orgId(schedule.getOrgId())
                     .bizType("DUTY_SCHEDULE")

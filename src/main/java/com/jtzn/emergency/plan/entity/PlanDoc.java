@@ -93,4 +93,7 @@ public class PlanDoc extends BaseEntity {
     private List<PlanBasisDoc> basisDocs;
     @TableField(exist = false)
     private List<PlanVersion> versions;
+    /** 上级对下级预案下发的指导意见（只读展示，不改任何主数据） */
+    @TableField(exist = false)
+    private List<PlanReview> guidances;
 }

@@ -1,6 +1,11 @@
 package com.jtzn.emergency.common.scope;
 
+import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
+import com.jtzn.emergency.system.entity.SysOrg;
+import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.mapper.SysOrgMapper;
+import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.service.OrgDataScope;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
@@ -9,6 +14,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 业务数据范围与只读校验的统一入口。
@@ -24,6 +30,8 @@ public class BizScope {
 
     private final OrgDataScope orgDataScope;
     private final OrgScopeService orgScopeService;
+    private final SysUserMapper userMapper;
+    private final SysOrgMapper orgMapper;
 
     /**
      * 当前登录机构。
@@ -61,11 +69,16 @@ public class BizScope {
 
     /**
      * 校验机构在可读范围内。
+     * <p>
+     * 关键修复：直接比对 {@link #readableOrgIds()}，不再错委 {@link OrgDataScope#assertReadable(Long)}。
+     * 后者对平台管理员直接放行，会让 SYS_ADMIN 在业务模块绕过当前单位限制跨单位越权读。
      *
      * @param orgId 机构ID
      */
     public void assertReadable(Long orgId) {
-        orgDataScope.assertReadable(orgId);
+        if (orgId == null || !readableOrgIds().contains(orgId)) {
+            throw new AccessDeniedException("无权访问该机构数据");
+        }
     }
 
     /**
@@ -78,16 +91,22 @@ public class BizScope {
     }
 
     /**
-     * 校验可写机构：非平台管理员只能写当前机构。
+     * 校验可写机构：严守「本级可读写、含下级只读」铁律。
+     * <p>
+     * 关键修复：先校验非含下级视图，再要求目标机构等于当前会话机构；
+     * 平台管理员同样不能跨单位写入业务数据。
      *
      * @param orgId 机构ID
      */
     public void assertWritable(Long orgId) {
-        orgDataScope.assertWritable(orgId);
+        assertLocalWrite();
+        if (!Objects.equals(currentOrgId(), orgId)) {
+            throw new AccessDeniedException("只能维护当前机构的数据");
+        }
     }
 
     /**
-     * 是否平台管理员。
+     * 是否平台管理员（仅系统管理能力使用，业务读写仍受当前单位约束）。
      *
      * @return 是否平台管理员
      */
@@ -103,5 +122,50 @@ public class BizScope {
     public Long userId() {
         return SecurityUtils.getCurrentUserId()
                 .orElseThrow(() -> new AccessDeniedException("未获取到当前登录用户"));
+    }
+
+    /**
+     * 当前登录用户姓名。
+     *
+     * @return 姓名，用户不存在时返回「系统」
+     */
+    public String userName() {
+        SysUser user = userMapper.selectById(userId());
+        return user == null || user.getNickName() == null ? "系统" : user.getNickName();
+    }
+
+    /**
+     * 机构名称。
+     *
+     * @param orgId 机构ID
+     * @return 机构名称，机构不存在时返回空串
+     */
+    public String orgName(Long orgId) {
+        if (orgId == null) {
+            return "";
+        }
+        SysOrg org = orgMapper.selectById(orgId);
+        return org == null || org.getOrgName() == null ? "" : org.getOrgName();
+    }
+
+    /**
+     * 是否拥有指定按钮权限。
+     *
+     * @param permission 权限标识
+     * @return 是否拥有
+     */
+    public boolean hasPermission(String permission) {
+        return SecurityUtils.hasAuthority(permission);
+    }
+
+    /**
+     * 要求拥有指定按钮权限，否则抛出业务异常。
+     *
+     * @param permission 权限标识
+     */
+    public void requirePermission(String permission) {
+        if (!hasPermission(permission)) {
+            throw new ServiceException("当前账号没有该操作权限");
+        }
     }
 }

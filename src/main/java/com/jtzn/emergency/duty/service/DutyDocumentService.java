@@ -1,11 +1,16 @@
 package com.jtzn.emergency.duty.service;
 
 import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
+import com.jtzn.emergency.common.file.FileStorageService;
+import com.jtzn.emergency.common.notice.NoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeService;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.AuthPrincipal;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
@@ -20,11 +25,15 @@ import java.util.Map;
 import java.util.Set;
 
 /** 收发文登记、审批、传阅签收和归档闭环。 */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class DutyDocumentService {
     private final NamedParameterJdbcTemplate jdbc;
     private final OrgScopeService orgScopeService;
+    private final NoticeService noticeService;
+    private final CommonTemplateService templateService;
+    private final FileStorageService fileStorageService;
 
     @org.springframework.beans.factory.annotation.Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -232,6 +241,8 @@ public class DutyDocumentService {
         AuthPrincipal p = writable(); Map<String,Object> doc = owned(id,p);
         String from = (String) doc.get("status"); requireState("DRAFT".equals(from) || "RETURNED".equals(from));
         updateState(id,p,version,from,"PENDING_APPROVAL", "SUBMIT", "提交审批", false);
+        notifyDocument(p.orgId(), doc, "已提交审批，等待审批", "PENDING_APPROVAL",
+                noticeService.receiversByPermission(p.orgId(), "emg:duty:document:approve"));
         return detail(id);
     }
 
@@ -242,6 +253,11 @@ public class DutyDocumentService {
         if (!StringUtils.hasText(opinion)) throw new ServiceException("请填写审批意见");
         String to = approved ? "APPROVED" : "RETURNED";
         updateState(id,p,version,"PENDING_APPROVAL",to,approved?"APPROVE":"RETURN",opinion.strip(),approved);
+        Object creator = doc.get("createBy");
+        if (creator instanceof Number number) {
+            notifyDocument(p.orgId(), doc, approved ? "审批通过，可分发传阅" : "审批退回：" + opinion.strip(),
+                    to, List.of(number.longValue()));
+        }
         return detail(id);
     }
 
@@ -254,6 +270,7 @@ public class DutyDocumentService {
         if (users.size()!=userIds.size()) throw new ServiceException("接收人须为本机构启用人员");
         for (Map<String,Object> user: users) jdbc.update("INSERT INTO emg_duty_document_recipient(document_id,org_id,user_id,user_name,create_by,update_by) VALUES(:doc,:org,:uid,:name,:actor,:actor)",new MapSqlParameterSource().addValue("doc",id).addValue("org",p.orgId()).addValue("uid",user.get("userId")).addValue("name",user.get("nickName")).addValue("actor",p.userId()));
         updateState(id,p,version,"APPROVED","DISTRIBUTED","DISTRIBUTE","完成文件分发",false);
+        notifyDocument(p.orgId(), doc, "已分发传阅，请及时签收", "DISTRIBUTED", userIds);
         return detail(id);
     }
 
@@ -320,17 +337,8 @@ public class DutyDocumentService {
         String suffix = "";
         int dot = originalName.lastIndexOf('.');
         if (dot >= 0) suffix = originalName.substring(dot);
-        String storedName = java.util.UUID.randomUUID().toString().replace("-", "") + suffix;
-        java.nio.file.Path root = attachmentRoot();
-        java.nio.file.Path target = root.resolve(storedName);
-        try {
-            java.nio.file.Files.createDirectories(root);
-            try (java.io.InputStream inputStream = file.getInputStream()) {
-                java.nio.file.Files.copy(inputStream, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (java.io.IOException e) {
-            throw new ServiceException("附件保存失败");
-        }
+        FileStorageService.StoredFile stored = fileStorageService.store(file, "duty-document");
+        String storedName = stored.storedName();
         try {
             jdbc.update("INSERT INTO emg_duty_document_attachment(org_id,document_id,file_name,stored_name,file_size,content_type,uploaded_by,create_by,update_by)"
                             + " VALUES(:org,:doc,:name,:stored,:size,:type,:uid,:uid,:uid)",
@@ -340,14 +348,25 @@ public class DutyDocumentService {
                             .addValue("uid", p.userId()));
         } catch (RuntimeException ex) {
             // 附件表登记失败必须清理已落盘文件，避免孤儿文件堆积
-            try {
-                java.nio.file.Files.deleteIfExists(target);
-            } catch (java.io.IOException ignored) {
-                // 清理失败不覆盖原始异常
-            }
+            fileStorageService.delete("duty-document/" + storedName);
             throw ex;
         }
         return detail(id);
+    }
+
+    /**
+     * 交接班用：查询本机构待审批与待签收的收发文。
+     *
+     * @param orgId 机构ID
+     * @return 收发文摘要列表
+     */
+    public List<Map<String, Object>> pendingHandoverDocs(Long orgId) {
+        return jdbc.queryForList("SELECT document_id documentId,document_no documentNo,title,status"
+                + " FROM emg_duty_document WHERE org_id=:org AND deleted=0"
+                + " AND (status='PENDING_APPROVAL' OR (status='DISTRIBUTED' AND EXISTS ("
+                + "   SELECT 1 FROM emg_duty_document_recipient r WHERE r.document_id=emg_duty_document.document_id"
+                + "   AND r.received_at IS NULL AND r.deleted=0)))"
+                + " ORDER BY create_time DESC LIMIT 50", new MapSqlParameterSource("org", orgId));
     }
 
     /**
@@ -368,11 +387,7 @@ public class DutyDocumentService {
         } catch (org.springframework.dao.EmptyResultDataAccessException e) {
             throw new ServiceException("附件不存在或不在当前范围");
         }
-        java.nio.file.Path root = attachmentRoot();
-        java.nio.file.Path file = root.resolve(String.valueOf(row.get("storedName"))).normalize();
-        if (!file.startsWith(root) || !java.nio.file.Files.exists(file)) {
-            throw new ServiceException("附件文件不存在");
-        }
+        java.nio.file.Path file = fileStorageService.load("duty-document/" + row.get("storedName"));
         try {
             java.io.InputStream inputStream = java.nio.file.Files.newInputStream(file);
             // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType
@@ -387,6 +402,57 @@ public class DutyDocumentService {
     private java.nio.file.Path attachmentRoot() {
         return java.nio.file.Paths.get(uploadDir, "duty-document").toAbsolutePath().normalize();
     }
+    /**
+     * 收发文流转站内信：提交审批、审批退回、分发传阅三个关键节点必达。
+     *
+     * @param orgId     机构
+     * @param doc       收发文
+     * @param action    动作描述
+     * @param toStatus  目标状态
+     * @param receivers 接收人
+     */
+    private void notifyDocument(Long orgId, Map<String, Object> doc, String action, String toStatus,
+                                List<Long> receivers) {
+        if (receivers == null || receivers.isEmpty()) {
+            return;
+        }
+        try {
+            Map<String, String> vars = new java.util.LinkedHashMap<>();
+            vars.put("orgName", orgNameOf(orgId));
+            vars.put("docTitle", String.valueOf(doc.getOrDefault("title", "收发文")));
+            vars.put("docNo", String.valueOf(doc.getOrDefault("documentNo", "")));
+            vars.put("action", action);
+            String title = templateService.title(orgId, "DOCUMENT_FLOW", vars);
+            if (!StringUtils.hasText(title)) {
+                return;
+            }
+            Object documentId = doc.get("documentId");
+            Long bizId = documentId instanceof Number number ? number.longValue() : null;
+            noticeService.push(NoticeMessage.builder()
+                    .sceneCode("DOCUMENT_FLOW")
+                    .orgId(orgId)
+                    .bizType("DUTY_DOCUMENT")
+                    .bizId(bizId)
+                    .bizPath("/duty/records?documents=1")
+                    .title(title)
+                    .content(templateService.content(orgId, "DOCUMENT_FLOW", vars))
+                    .dedupKey("DOCUMENT:" + bizId + ":" + toStatus + ":" + System.currentTimeMillis())
+                    .receiverIds(receivers)
+                    .build());
+        } catch (RuntimeException ex) {
+            log.warn("收发文通知失败：docId={}", doc.get("documentId"), ex);
+        }
+    }
+
+    private String orgNameOf(Long orgId) {
+        try {
+            return jdbc.queryForObject("SELECT org_name FROM sys_org WHERE org_id=:id",
+                    new MapSqlParameterSource("id", orgId), String.class);
+        } catch (RuntimeException ex) {
+            return "";
+        }
+    }
+
     private void log(AuthPrincipal p,long id,String action,String from,String to,String remark){
         jdbc.update("INSERT INTO emg_duty_document_log(document_id,org_id,action,actor_id,actor_name,remark,from_status,to_status,create_by,update_by) VALUES(:id,:org,:action,:uid,(SELECT nick_name FROM sys_user WHERE user_id=:uid),:remark,:from,:to,:uid,:uid)",new MapSqlParameterSource().addValue("id",id).addValue("org",p.orgId()).addValue("action",action).addValue("uid",p.userId()).addValue("remark",remark).addValue("from",from).addValue("to",to));
     }

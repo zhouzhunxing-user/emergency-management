@@ -2,6 +2,7 @@ package com.jtzn.emergency.plan.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
+import com.jtzn.emergency.common.file.FileStorageService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanAttachment;
 import com.jtzn.emergency.plan.entity.PlanBasisDoc;
@@ -53,6 +54,7 @@ public class PlanAttachmentService {
     private final PlanDisposalMapper disposalMapper;
     private final PlanSupport support;
     private final SysUserMapper userMapper;
+    private final FileStorageService fileStorageService;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -93,17 +95,8 @@ public class PlanAttachmentService {
         if (dot >= 0) {
             suffix = originalName.substring(dot);
         }
-        String storedName = UUID.randomUUID().toString().replace("-", "") + suffix;
-        Path root = root();
-        Path target = root.resolve(storedName).normalize();
-        try {
-            Files.createDirectories(root);
-            try (InputStream inputStream = file.getInputStream()) {
-                Files.copy(inputStream, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException ex) {
-            throw new ServiceException("附件保存失败");
-        }
+        FileStorageService.StoredFile stored = fileStorageService.store(file, "plan-attachments");
+        String storedName = stored.storedName();
         PlanAttachment attachment = new PlanAttachment();
         attachment.setOrgId(support.currentOrgId());
         attachment.setBizType(bizType);
@@ -118,11 +111,7 @@ public class PlanAttachmentService {
             attachmentMapper.insert(attachment);
         } catch (RuntimeException ex) {
             // 数据库写入失败时回收已落盘的物理文件，避免留下孤儿文件
-            try {
-                Files.deleteIfExists(target);
-            } catch (IOException ioEx) {
-                log.warn("预案附件回滚删除失败：{}", target, ioEx);
-            }
+            fileStorageService.delete("plan-attachments/" + storedName);
             throw ex;
         }
         log.info("预案附件上传：bizType={}，bizId={}，id={}", bizType, bizId, attachment.getAttachmentId());
@@ -139,15 +128,7 @@ public class PlanAttachmentService {
         // 通过上面两步即具备该 bizType 的写权限，本人上传与他人上传的本机构附件均可删除
         assertBizWritePermission(attachment.getBizType());
         attachmentMapper.deleteById(attachmentId);
-        Path root = root();
-        Path file = root.resolve(attachment.getStoredName()).normalize();
-        if (file.startsWith(root)) {
-            try {
-                Files.deleteIfExists(file);
-            } catch (IOException ex) {
-                log.warn("预案附件删除失败：{}", file, ex);
-            }
-        }
+        fileStorageService.delete("plan-attachments/" + attachment.getStoredName());
     }
 
     /**
@@ -170,16 +151,8 @@ public class PlanAttachmentService {
         attachmentMapper.delete(new LambdaQueryWrapper<PlanAttachment>()
                 .eq(PlanAttachment::getBizType, bizType)
                 .eq(PlanAttachment::getBizId, bizId));
-        Path root = root();
         for (PlanAttachment attachment : rows) {
-            Path file = root.resolve(attachment.getStoredName()).normalize();
-            if (file.startsWith(root)) {
-                try {
-                    Files.deleteIfExists(file);
-                } catch (IOException ex) {
-                    log.warn("预案附件删除失败：{}", file, ex);
-                }
-            }
+            fileStorageService.delete("plan-attachments/" + attachment.getStoredName());
         }
     }
 
@@ -189,11 +162,7 @@ public class PlanAttachmentService {
             throw new ServiceException("附件不存在");
         }
         assertReadableBiz(attachment.getBizType(), attachment.getBizId());
-        Path root = root();
-        Path file = root.resolve(attachment.getStoredName()).normalize();
-        if (!file.startsWith(root) || !Files.exists(file)) {
-            throw new ServiceException("附件文件不存在");
-        }
+        Path file = fileStorageService.load("plan-attachments/" + attachment.getStoredName());
         try {
             InputStream inputStream = Files.newInputStream(file);
             // 不再透传数据库里的客户端 contentType：按扩展名映射安全类型 + 防嗅探头

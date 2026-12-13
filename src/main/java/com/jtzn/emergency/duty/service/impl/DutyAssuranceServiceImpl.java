@@ -3,6 +3,7 @@ package com.jtzn.emergency.duty.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
+import com.jtzn.emergency.common.file.FileStorageService;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.duty.entity.DutyAssuranceAttachment;
 import com.jtzn.emergency.duty.entity.DutyAssuranceLog;
@@ -16,6 +17,10 @@ import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceCreateReq
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceUpdateRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyAssurance.DutyAssuranceVO;
 import com.jtzn.emergency.duty.service.DutyAssuranceService;
+import com.jtzn.emergency.common.notice.NoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeService;
+import com.jtzn.emergency.common.sequence.BizNoGenerator;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
@@ -24,6 +29,7 @@ import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.pojo.response.UserOption;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
@@ -55,6 +61,7 @@ import java.util.UUID;
  * 保障任务服务实现：创建、分配、办理、验收、退回与附件。
  */
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class DutyAssuranceServiceImpl implements DutyAssuranceService {
 
@@ -76,6 +83,10 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     private final SysUserMapper userMapper;
     private final SysOrgMapper orgMapper;
     private final OrgScopeService orgScopeService;
+    private final BizNoGenerator bizNoGenerator;
+    private final NoticeService noticeService;
+    private final CommonTemplateService templateService;
+    private final FileStorageService fileStorageService;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -197,6 +208,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         task.setProgress(0);
         taskMapper.insert(task);
         append(task, "CREATE", "创建并分配给 " + owner.getNickName(), null, "ASSIGNED");
+        notifyAssurance(task, "已指派给你", owner.getUserId());
         return detail(task.getTaskId());
     }
 
@@ -248,6 +260,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         taskMapper.updateById(task);
         append(task, "ASSIGN", StringUtils.hasText(request.getRemark())
                 ? request.getRemark().strip() : "重新分配给 " + owner.getNickName(), from, from);
+        notifyAssurance(task, "已重新分配给你", owner.getUserId());
         return detail(taskId);
     }
 
@@ -338,6 +351,14 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         task.setStatus(to);
         taskMapper.updateById(task);
         append(task, action, remark, from, to);
+        if ("PENDING_ACCEPT".equals(to)) {
+            // 提交验收：通知拥有验收权限的人员
+            notifyAssuranceByPermission(task, "待验收");
+        } else if ("COMPLETED".equals(to)) {
+            notifyAssurance(task, "验收通过", task.getOwnerId());
+        } else if ("RETURNED".equals(to)) {
+            notifyAssurance(task, "验收退回，请整改后重新提交", task.getOwnerId());
+        }
         return detail(taskId);
     }
 
@@ -377,17 +398,8 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         if (dot >= 0) {
             suffix = originalName.substring(dot);
         }
-        String storedName = UUID.randomUUID().toString().replace("-", "") + suffix;
-        Path root = attachmentRoot();
-        Path target = root.resolve(storedName);
-        try {
-            Files.createDirectories(root);
-            try (InputStream inputStream = file.getInputStream()) {
-                Files.copy(inputStream, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException e) {
-            throw new ServiceException("附件保存失败");
-        }
+        FileStorageService.StoredFile stored = fileStorageService.store(file, "duty-assurance");
+        String storedName = stored.storedName();
         DutyAssuranceAttachment attachment = new DutyAssuranceAttachment();
         attachment.setOrgId(task.getOrgId());
         attachment.setTaskId(taskId);
@@ -400,11 +412,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
             attachmentMapper.insert(attachment);
         } catch (RuntimeException ex) {
             // 附件表登记失败必须清理已落盘文件，避免孤儿文件堆积
-            try {
-                Files.deleteIfExists(target);
-            } catch (IOException ignored) {
-                // 清理失败不覆盖原始异常
-            }
+            fileStorageService.delete("duty-assurance/" + storedName);
             throw ex;
         }
         return attachment.getAttachmentId();
@@ -417,11 +425,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
             throw new ServiceException("附件不存在");
         }
         requireTask(attachment.getTaskId());
-        Path root = attachmentRoot();
-        Path file = root.resolve(attachment.getStoredName()).normalize();
-        if (!file.startsWith(root) || !Files.exists(file)) {
-            throw new ServiceException("附件文件不存在");
-        }
+        Path file = fileStorageService.load("duty-assurance/" + attachment.getStoredName());
         try {
             InputStream inputStream = Files.newInputStream(file);
             // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType
@@ -456,23 +460,71 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     }
 
     private String nextTaskNo() {
-        Long orgId = currentOrg();
-        // 锁定当前机构配置行，串行化当日编号递增防止并发撞号
-        if (orgMapper.lockDutyConfiguration(orgId) == null) {
-            throw new AccessDeniedException("当前机构不存在");
+        // 统一号段发号：号段表行级原子递增，不再锁机构配置行
+        return bizNoGenerator.nextDailyNo("BZ", currentOrg(), 3);
+    }
+
+    /**
+     * 保障任务流转通知：按统一通知底座投递，失败不影响主流程。
+     *
+     * @param task    任务
+     * @param action  动作描述
+     * @param userId  指定接收人
+     */
+    private void notifyAssurance(DutyAssuranceTask task, String action, Long userId) {
+        if (userId == null) {
+            return;
         }
-        String prefix = "BZ-" + LocalDate.now(BUSINESS_ZONE).format(DAY) + "-";
-        String latest = taskMapper.selectMaxTaskNo(orgId, prefix);
-        int next = 1;
-        if (StringUtils.hasText(latest)) {
-            String suffix = latest.substring(latest.lastIndexOf('-') + 1);
-            try {
-                next = Integer.parseInt(suffix) + 1;
-            } catch (NumberFormatException ignored) {
-                next = 1;
+        pushAssuranceNotice(task, action, List.of(userId));
+    }
+
+    /**
+     * 按验收权限定位接收人并通知。
+     *
+     * @param task   任务
+     * @param action 动作描述
+     */
+    private void notifyAssuranceByPermission(DutyAssuranceTask task, String action) {
+        List<Long> receivers = noticeService.receiversByPermission(task.getOrgId(), ACCEPT);
+        if (receivers == null || receivers.isEmpty()) {
+            return;
+        }
+        pushAssuranceNotice(task, action, receivers);
+    }
+
+    private void pushAssuranceNotice(DutyAssuranceTask task, String action, List<Long> receivers) {
+        try {
+            Map<String, String> vars = new java.util.LinkedHashMap<>();
+            vars.put("orgName", orgName(task.getOrgId()));
+            vars.put("taskTitle", task.getTitle());
+            vars.put("taskNo", task.getTaskNo());
+            vars.put("action", action);
+            vars.put("dueAt", task.getDueAt() == null ? "—"
+                    : task.getDueAt().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
+            String title = templateService.title(task.getOrgId(), "ASSURANCE_TASK_FLOW", vars);
+            if (!StringUtils.hasText(title)) {
+                return;
             }
+            noticeService.push(NoticeMessage.builder()
+                    .sceneCode("ASSURANCE_TASK_FLOW")
+                    .orgId(task.getOrgId())
+                    .bizType("DUTY_ASSURANCE")
+                    .bizId(task.getTaskId())
+                    .bizPath("/duty/assurance")
+                    .title(title)
+                    .content(templateService.content(task.getOrgId(), "ASSURANCE_TASK_FLOW", vars))
+                    .dedupKey("ASSURANCE:" + task.getTaskId() + ":" + task.getStatus() + ":"
+                            + System.currentTimeMillis())
+                    .receiverIds(receivers)
+                    .build());
+        } catch (RuntimeException ex) {
+            log.warn("保障任务通知失败：taskId={}", task.getTaskId(), ex);
         }
-        return prefix + String.format("%03d", next);
+    }
+
+    private String orgName(Long orgId) {
+        var org = orgMapper.selectById(orgId);
+        return org == null ? "" : org.getOrgName();
     }
 
     private void append(DutyAssuranceTask task, String action, String remark, String from, String to) {

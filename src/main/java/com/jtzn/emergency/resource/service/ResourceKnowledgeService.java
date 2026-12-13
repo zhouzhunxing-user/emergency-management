@@ -3,18 +3,25 @@ package com.jtzn.emergency.resource.service;
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.common.attachment.AttachmentBizType;
+import com.jtzn.emergency.common.notice.NoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeService;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.common.attachment.service.AttachmentService;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.system.entity.SysOrg;
+import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import com.jtzn.emergency.integration.pojo.PortResult;
 import com.jtzn.emergency.integration.port.CrossProvinceSharePort;
 import com.jtzn.emergency.resource.entity.KnowledgeDoc;
 import com.jtzn.emergency.resource.entity.KnowledgeVersion;
 import com.jtzn.emergency.resource.entity.ResourceShareRecord;
 import com.jtzn.emergency.resource.entity.ResourceShareRule;
+import com.jtzn.emergency.resource.entity.ResourceShareTarget;
 import com.jtzn.emergency.resource.mapper.KnowledgeDocMapper;
 import com.jtzn.emergency.resource.mapper.KnowledgeVersionMapper;
 import com.jtzn.emergency.resource.mapper.ResourceShareRecordMapper;
 import com.jtzn.emergency.resource.mapper.ResourceShareRuleMapper;
+import com.jtzn.emergency.resource.mapper.ResourceShareTargetMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -54,6 +61,10 @@ public class ResourceKnowledgeService {
     private final AttachmentService attachmentService;
     private final ResourceSupport support;
     private final CrossProvinceSharePort crossProvinceSharePort;
+    private final ResourceShareTargetMapper shareTargetMapper;
+    private final SysOrgMapper sysOrgMapper;
+    private final NoticeService noticeService;
+    private final CommonTemplateService templateService;
 
     // ------------------------------------------------------------------ 文献
 
@@ -280,8 +291,9 @@ public class ResourceKnowledgeService {
         String status = "PENDING".equals(mode) ? "PENDING" : "SENT";
         if ("邻省推送".equals(record.getChannel())) {
             PortResult result = crossProvinceSharePort.push(record.getRecordId());
+            // 模拟推送必须落到 SIMULATED（前端展示「已推送（模拟）」），绝不再卡在 PENDING
             status = PortResult.SUCCESS.equals(result.result()) ? "SENT"
-                    : PortResult.FAILED.equals(result.result()) ? "FAILED" : "PENDING";
+                    : PortResult.FAILED.equals(result.result()) ? "FAILED" : "SIMULATED";
         }
         record.setRecordStatus(status);
         shareRecordMapper.updateById(record);
@@ -320,6 +332,226 @@ public class ResourceKnowledgeService {
         record.setOperator(support.userName());
         shareRecordMapper.insert(record);
         return text;
+    }
+
+    /**
+     * 共享目标目录：平台内机构 + 预置/自建外部协作单位，前端分组多选下拉的数据源。
+     * <p>
+     * 平台内机构排除当前登录机构；外部单位取全平台预置（org_id=0）与本机构自建（org_id=当前机构）。
+     *
+     * @return 分组目标列表
+     */
+    public Map<String, Object> shareTargets() {
+        Long currentOrgId = support.currentOrgId();
+        List<Map<String, Object>> internalOrgs = sysOrgMapper.selectList(
+                        new LambdaQueryWrapper<SysOrg>()
+                                .eq(SysOrg::getStatus, 1)
+                                .ne(SysOrg::getOrgId, currentOrgId)
+                                .orderByAsc(SysOrg::getSortOrder)
+                                .orderByAsc(SysOrg::getOrgId))
+                .stream()
+                .map(org -> {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("targetName", org.getOrgName());
+                    row.put("orgId", org.getOrgId());
+                    row.put("group", "INTERNAL");
+                    return row;
+                })
+                .toList();
+        List<Map<String, Object>> externalTargets = shareTargetMapper.selectList(
+                        new LambdaQueryWrapper<ResourceShareTarget>()
+                                .in(ResourceShareTarget::getOrgId, List.of(0L, currentOrgId))
+                                .eq(ResourceShareTarget::getStatus, 1)
+                                .orderByAsc(ResourceShareTarget::getSortOrder)
+                                .orderByAsc(ResourceShareTarget::getTargetId))
+                .stream()
+                .map(target -> {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("targetId", target.getTargetId());
+                    row.put("targetName", target.getTargetName());
+                    row.put("targetType", target.getTargetType());
+                    row.put("channelDefault", target.getChannelDefault());
+                    row.put("contactInfo", target.getContactInfo());
+                    row.put("group", "EXTERNAL");
+                    return row;
+                })
+                .toList();
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("internalOrgs", internalOrgs);
+        result.put("externalTargets", externalTargets);
+        return result;
+    }
+
+    /**
+     * 维护本机构常用外部协作单位，避免每次手打。
+     *
+     * @param request 单位信息
+     * @return 主键ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Long saveShareTarget(ResourceShareTarget request) {
+        support.assertLocalWrite();
+        if (request == null || !StringUtils.hasText(request.getTargetName())) {
+            throw new ServiceException("请填写协作单位名称");
+        }
+        String name = request.getTargetName().strip();
+        if (name.length() > 120) {
+            throw new ServiceException("协作单位名称不能超过 120 字");
+        }
+        Long orgId = support.currentOrgId();
+        long exists = shareTargetMapper.selectCount(new LambdaQueryWrapper<ResourceShareTarget>()
+                .eq(ResourceShareTarget::getOrgId, orgId)
+                .eq(ResourceShareTarget::getTargetName, name));
+        if (exists > 0) {
+            throw new ServiceException("当前机构已维护同名协作单位");
+        }
+        ResourceShareTarget entity = new ResourceShareTarget();
+        entity.setOrgId(orgId);
+        entity.setTargetName(name);
+        entity.setTargetType(StringUtils.hasText(request.getTargetType())
+                ? request.getTargetType().strip() : "EXTERNAL_PARTNER");
+        entity.setChannelDefault(StringUtils.hasText(request.getChannelDefault())
+                ? request.getChannelDefault().strip() : "邻省推送");
+        entity.setContactInfo(request.getContactInfo());
+        entity.setSortOrder(request.getSortOrder() == null ? 100 : request.getSortOrder());
+        entity.setStatus(1);
+        entity.setCreateTime(LocalDateTime.now(BUSINESS_ZONE));
+        shareTargetMapper.insert(entity);
+        return entity.getTargetId();
+    }
+
+    /**
+     * 一键发起共享：按目标逐条落共享台账并完成推送闭环。
+     * <p>
+     * 平台内机构直接标记 SENT 并给目标机构相关岗位发站内信；
+     * 邻省/外部单位走跨省端口，SUCCESS→SENT、SIMULATED→SIMULATED、FAILED→FAILED，
+     * 模拟推送绝不再卡死在 PENDING。
+     *
+     * @param materialIds 选中的物资
+     * @param targets     目标单位
+     * @param channel     渠道
+     * @param remark      备注
+     * @return 推送结果汇总
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> pushShare(List<Long> materialIds, List<ShareTarget> targets, String channel,
+                                         String remark) {
+        support.assertLocalWrite();
+        if (materialIds == null || materialIds.isEmpty()) {
+            throw new ServiceException("请勾选需要共享的资源");
+        }
+        if (targets == null || targets.isEmpty()) {
+            throw new ServiceException("请选择接收单位");
+        }
+        List<Map<String, Object>> rows = shareableMaterials(materialIds);
+        if (rows.isEmpty()) {
+            throw new ServiceException("勾选的资源不存在或已停用");
+        }
+        List<Map<String, Object>> results = new ArrayList<>();
+        int sent = 0;
+        int simulated = 0;
+        int failed = 0;
+        for (ShareTarget target : targets) {
+            if (target == null || !StringUtils.hasText(target.targetName())) {
+                continue;
+            }
+            String targetName = target.targetName().strip();
+            ResourceShareRecord record = new ResourceShareRecord();
+            record.setOrgId(support.currentOrgId());
+            record.setTarget(truncate(targetName, TARGET_MAX));
+            record.setChannel(StringUtils.hasText(channel) ? channel.strip() : "业务版移动端");
+            record.setShareMode("PUSH");
+            record.setScope(shareScope(rows));
+            record.setFormat("TEXT");
+            record.setShareTime(LocalDateTime.now(BUSINESS_ZONE));
+            record.setRecordStatus("PENDING");
+            record.setOperator(support.userName());
+            shareRecordMapper.insert(record);
+            String status;
+            if (target.targetOrgId() != null) {
+                // 平台内机构：站内直达，不存在「外部推送」语义
+                status = "SENT";
+                notifyIncomingShare(target.targetOrgId(), record, rows);
+            } else {
+                PortResult result = crossProvinceSharePort.push(record.getRecordId());
+                status = PortResult.SUCCESS.equals(result.result()) ? "SENT"
+                        : PortResult.FAILED.equals(result.result()) ? "FAILED" : "SIMULATED";
+            }
+            record.setRecordStatus(status);
+            shareRecordMapper.updateById(record);
+            if ("SENT".equals(status)) {
+                sent++;
+            } else if ("SIMULATED".equals(status)) {
+                simulated++;
+            } else {
+                failed++;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("recordId", record.getRecordId());
+            item.put("target", record.getTarget());
+            item.put("status", status);
+            results.add(item);
+        }
+        log.info("一键共享：orgId={}，目标={}，成功={}，模拟={}，失败={}，备注={}",
+                support.currentOrgId(), targets.size(), sent, simulated, failed, remark);
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("records", results);
+        summary.put("sent", sent);
+        summary.put("simulated", simulated);
+        summary.put("failed", failed);
+        return summary;
+    }
+
+    /**
+     * 平台内共享：给目标机构拥有共享查看或物资查看权限的人员发站内信。
+     *
+     * @param targetOrgId 目标机构
+     * @param record      共享台账
+     * @param rows        共享物资
+     */
+    private void notifyIncomingShare(Long targetOrgId, ResourceShareRecord record,
+                                     List<Map<String, Object>> rows) {
+        try {
+            java.util.Set<Long> receivers = new java.util.LinkedHashSet<>();
+            receivers.addAll(noticeService.receiversByPermission(targetOrgId, "resource:share:view"));
+            receivers.addAll(noticeService.receiversByPermission(targetOrgId, "resource:material:list"));
+            receivers.remove(null);
+            if (receivers.isEmpty()) {
+                return;
+            }
+            Map<String, String> vars = new LinkedHashMap<>();
+            vars.put("orgName", support.orgName(targetOrgId));
+            vars.put("fromOrgName", support.orgName(record.getOrgId()));
+            vars.put("count", String.valueOf(rows.size()));
+            vars.put("summary", record.getScope());
+            String title = templateService.title(targetOrgId, "RESOURCE_SHARE_INCOMING", vars);
+            if (!StringUtils.hasText(title)) {
+                return;
+            }
+            noticeService.push(NoticeMessage.builder()
+                    .sceneCode("RESOURCE_SHARE_INCOMING")
+                    .orgId(targetOrgId)
+                    .bizType("RESOURCE_SHARE")
+                    .bizId(record.getRecordId())
+                    .bizPath("/resource/share")
+                    .title(title)
+                    .content(templateService.content(targetOrgId, "RESOURCE_SHARE_INCOMING", vars))
+                    .dedupKey("RES_SHARE_IN:" + record.getRecordId())
+                    .receiverIds(new ArrayList<>(receivers))
+                    .build());
+        } catch (RuntimeException ex) {
+            log.warn("平台内共享站内信发送失败：recordId={}，targetOrgId={}", record.getRecordId(), targetOrgId, ex);
+        }
+    }
+
+    /**
+     * 一键共享的目标单位。
+     *
+     * @param targetName 单位名称
+     * @param targetOrgId 平台内机构ID，外部单位为空
+     * @param targetType  外部单位类型
+     */
+    public record ShareTarget(String targetName, Long targetOrgId, String targetType) {
     }
 
     private String formatShareTextBody(List<Map<String, Object>> rows) {
@@ -441,9 +673,8 @@ public class ResourceKnowledgeService {
         return value != null && value.contains(keyword);
     }
 
+    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
     private String safe(Object value) {
-        String text = value == null ? "" : String.valueOf(value);
-        String stripped = text.stripLeading();
-        return (!stripped.isEmpty() && "=+-@＝＋－＠".indexOf(stripped.charAt(0)) >= 0) ? "'" + text : text;
+        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
     }
 }

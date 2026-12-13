@@ -218,12 +218,9 @@ public class PlanTemplateService {
         fillJson(request);
         if (request.getTemplateId() == null) {
             request.setOrgId(support.currentOrgId());
-            // P-14：加锁后取含已删记录的最大号
-            if (orgMapper.lockDutyConfiguration(support.currentOrgId()) == null) {
-                throw new ServiceException("当前机构不存在");
-            }
+            // 统一号段发号：原子递增，无需再锁机构行
             request.setTemplateCode(StringUtils.hasText(request.getTemplateCode()) ? request.getTemplateCode()
-                    : support.nextNoByMaxId("MB", templateMapper.selectMaxId()));
+                    : support.nextNo("MB"));
             request.setVersion(StringUtils.hasText(request.getVersion()) ? request.getVersion() : "V1.0");
             request.setStatus("DRAFT");
             request.setShareScope(normalizeShareScope(request.getShareScope()));
@@ -582,7 +579,8 @@ public class PlanTemplateService {
         return source != null && source.contains(key);
     }
 
+    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
     private String safe(Object value) {
-        return value == null ? "" : String.valueOf(value);
+        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
     }
 }

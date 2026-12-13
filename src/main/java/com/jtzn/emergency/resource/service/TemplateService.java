@@ -1,6 +1,7 @@
 package com.jtzn.emergency.resource.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.resource.entity.ResourceTemplate;
 import com.jtzn.emergency.resource.mapper.ResourceTemplateMapper;
@@ -21,7 +22,7 @@ import java.util.regex.Pattern;
  */
 @Service
 @RequiredArgsConstructor
-public class TemplateService {
+public class TemplateService implements CommonTemplateService {
 
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{(\\w+)}");
 
@@ -96,6 +97,7 @@ public class TemplateService {
      * @param vars  变量
      * @return 标题，无模板时返回 null
      */
+    @Override
     public String title(Long orgId, String code, Map<String, String> vars) {
         ResourceTemplate template = find(orgId, "NOTICE", code);
         return template == null ? null : render(template.getTitleTemplate(), vars);
@@ -109,6 +111,7 @@ public class TemplateService {
      * @param vars  变量
      * @return 内容，无模板时返回 null
      */
+    @Override
     public String content(Long orgId, String code, Map<String, String> vars) {
         ResourceTemplate template = find(orgId, "NOTICE", code);
         return template == null ? null : render(template.getContentTemplate(), vars);
@@ -122,6 +125,7 @@ public class TemplateService {
      * @param vars  变量
      * @return 摘要，无模板时返回 null
      */
+    @Override
     public String report(Long orgId, String code, Map<String, String> vars) {
         ResourceTemplate template = find(orgId, "REPORT", code);
         return template == null ? null : render(template.getContentTemplate(), vars);
@@ -134,11 +138,13 @@ public class TemplateService {
      * @param code  模板编码
      * @return 表头文本
      */
+    @Override
     public String headers(Long orgId, String code) {
         ResourceTemplate template = find(orgId, "IMPORT", code);
         return template == null ? null : template.getHeaders();
     }
 
+    @Override
     public String render(String template, Map<String, String> vars) {
         if (!StringUtils.hasText(template)) {
             return null;

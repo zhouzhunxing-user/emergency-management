@@ -1,7 +1,7 @@
 package com.jtzn.emergency.duty.controller;
 
 import com.jtzn.emergency.common.ApiResult;
-import com.jtzn.emergency.duty.pojo.response.dutyNotice.DutyNoticeVO;
+import com.jtzn.emergency.common.notice.NoticeVO;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
 import jakarta.annotation.Resource;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -31,7 +31,7 @@ public class DutyNoticeController {
      * @return 通知列表
      */
     @GetMapping("/list")
-    public ApiResult<List<DutyNoticeVO>> list(@RequestParam(required = false) Boolean unreadOnly,
+    public ApiResult<List<NoticeVO>> list(@RequestParam(required = false) Boolean unreadOnly,
                                               @RequestParam(required = false) Integer limit) {
         return ApiResult.ok(dutyNoticeService.list(unreadOnly, limit));
     }

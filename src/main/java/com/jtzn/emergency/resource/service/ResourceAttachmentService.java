@@ -2,6 +2,7 @@ package com.jtzn.emergency.resource.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
+import com.jtzn.emergency.common.file.FileStorageService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.resource.entity.ResourceAttachment;
 import com.jtzn.emergency.resource.entity.ResourceMaterial;
@@ -55,6 +56,7 @@ public class ResourceAttachmentService {
     private final ResourceTransferMapper transferMapper;
     private final ResourceSupport support;
     private final SysUserMapper userMapper;
+    private final FileStorageService fileStorageService;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -96,17 +98,8 @@ public class ResourceAttachmentService {
         if (dot >= 0) {
             suffix = originalName.substring(dot);
         }
-        String storedName = UUID.randomUUID().toString().replace("-", "") + suffix;
-        Path root = root();
-        Path target = root.resolve(storedName).normalize();
-        try {
-            Files.createDirectories(root);
-            try (InputStream inputStream = file.getInputStream()) {
-                Files.copy(inputStream, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException ex) {
-            throw new ServiceException("附件保存失败");
-        }
+        FileStorageService.StoredFile stored = fileStorageService.store(file, "resource-attachments");
+        String storedName = stored.storedName();
         ResourceAttachment attachment = new ResourceAttachment();
         attachment.setOrgId(support.currentOrgId());
         attachment.setBizType(bizType);
@@ -120,11 +113,7 @@ public class ResourceAttachmentService {
             attachmentMapper.insert(attachment);
         } catch (RuntimeException ex) {
             // 数据库写入失败时回收已落盘的物理文件，避免留下孤儿文件
-            try {
-                Files.deleteIfExists(target);
-            } catch (IOException ioEx) {
-                log.warn("资源附件回滚删除失败：{}", target, ioEx);
-            }
+            fileStorageService.delete("resource-attachments/" + storedName);
             throw ex;
         }
         log.info("资源附件上传：bizType={}，bizId={}，id={}", bizType, bizId, attachment.getAttachmentId());
@@ -145,15 +134,7 @@ public class ResourceAttachmentService {
             throw new ServiceException("只能删除本人上传的附件");
         }
         attachmentMapper.deleteById(attachmentId);
-        Path root = root();
-        Path file = root.resolve(attachment.getStoredName()).normalize();
-        if (file.startsWith(root)) {
-            try {
-                Files.deleteIfExists(file);
-            } catch (IOException ex) {
-                log.warn("附件文件删除失败：{}", file, ex);
-            }
-        }
+        fileStorageService.delete("resource-attachments/" + attachment.getStoredName());
     }
 
     public ResponseEntity<Resource> download(Long attachmentId) {
@@ -162,11 +143,7 @@ public class ResourceAttachmentService {
             throw new ServiceException("附件不存在");
         }
         assertReadableBiz(attachment.getBizType(), attachment.getBizId());
-        Path root = root();
-        Path file = root.resolve(attachment.getStoredName()).normalize();
-        if (!file.startsWith(root) || !Files.exists(file)) {
-            throw new ServiceException("附件文件不存在");
-        }
+        Path file = fileStorageService.load("resource-attachments/" + attachment.getStoredName());
         try {
             InputStream inputStream = Files.newInputStream(file);
             // 不再透传数据库里的客户端 contentType：按扩展名映射安全类型 + 防嗅探头

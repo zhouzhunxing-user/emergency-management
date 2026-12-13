@@ -5,6 +5,10 @@ import cn.hutool.core.text.csv.CsvReadConfig;
 import cn.hutool.core.text.csv.CsvRow;
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalPort;
+import com.jtzn.emergency.common.notice.NoticeService;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.jtzn.emergency.common.page.PageResult;
@@ -107,6 +111,24 @@ public class ResourceLedgerService {
     private final com.jtzn.emergency.resource.mapper.ResourceWarehouseMapper warehouseMapper;
     private final ResourceSettingService settingService;
     private final ResourceSupport support;
+    private final ApprovalPort approvalPort;
+    private final NoticeService noticeService;
+    private final CommonTemplateService templateService;
+
+    /** 7 类台账各自的审核权限码，编辑已审记录时用于判断是否可直接保持生效。 */
+    private static final java.util.Map<String, String> AUDIT_PERMISSIONS = java.util.Map.of(
+            "org", "resource:org:audit",
+            "team", "resource:team:audit",
+            "staff", "resource:staff:audit",
+            "expert", "resource:expert:audit",
+            "company", "resource:transport:audit",
+            "vehicle", "resource:transport:audit",
+            "driver", "resource:transport:audit");
+
+    /** 台账类型中文名，用于审核通知文案。 */
+    private static final java.util.Map<String, String> LEDGER_LABELS = java.util.Map.of(
+            "org", "应急机构", "team", "救援队伍", "staff", "救援人员", "expert", "应急专家",
+            "company", "运输企业", "vehicle", "运输车辆", "driver", "驾驶员");
 
     // ------------------------------------------------------------------ 查询
 
@@ -388,6 +410,7 @@ public class ResourceLedgerService {
             entity.setAuditRemark(null);
             entity.setDataSource("MANUAL");
             orgMapper.insert(entity);
+            notifyAuditPending("org", entity.getEmergencyOrgId(), entity.getOrgName());
             log.info("新增应急机构：orgId={}，id={}", entity.getOrgId(), entity.getEmergencyOrgId());
             return entity.getEmergencyOrgId();
         }
@@ -408,8 +431,9 @@ public class ResourceLedgerService {
                 .set(EmergencyOrg::getCoverage, request.getCoverage())
                 .set(EmergencyOrg::getEventTypes, request.getEventTypes())
                 .set(EmergencyOrg::getStaffCount, request.getStaffCount())
-                .set(EmergencyOrg::getAuditStatus, "PENDING")
+                .set(EmergencyOrg::getAuditStatus, auditStatusOnEdit("org", entity.getAuditStatus()))
                 .set(EmergencyOrg::getAuditRemark, null));
+        recordAutoRecheck("org", entity.getEmergencyOrgId(), entity.getAuditStatus(), entity.getOrgName());
         return entity.getEmergencyOrgId();
     }
 
@@ -471,6 +495,7 @@ public class ResourceLedgerService {
             request.setOrgId(support.currentOrgId());
             request.setAuditStatus("PENDING");
             teamMapper.insert(request);
+            notifyAuditPending("team", request.getTeamId(), request.getTeamName());
             return request.getTeamId();
         }
         RescueTeam entity = requireTeam(request.getTeamId());
@@ -489,8 +514,9 @@ public class ResourceLedgerService {
                 .set(RescueTeam::getExpertNames, request.getExpertNames())
                 .set(RescueTeam::getTechLevel, request.getTechLevel())
                 .set(RescueTeam::getTeamStatus, request.getTeamStatus())
-                .set(RescueTeam::getAuditStatus, "PENDING")
+                .set(RescueTeam::getAuditStatus, auditStatusOnEdit("team", entity.getAuditStatus()))
                 .set(RescueTeam::getAuditRemark, null));
+        recordAutoRecheck("team", entity.getTeamId(), entity.getAuditStatus(), entity.getTeamName());
         return entity.getTeamId();
     }
 
@@ -536,6 +562,7 @@ public class ResourceLedgerService {
             request.setDataSource("MANUAL");
             request.setTaskBusy(0);
             staffMapper.insert(request);
+            notifyAuditPending("staff", request.getStaffId(), request.getStaffName());
             return request.getStaffId();
         }
         RescueStaff entity = requireStaff(request.getStaffId());
@@ -553,8 +580,9 @@ public class ResourceLedgerService {
                 .set(RescueStaff::getPost, request.getPost())
                 .set(RescueStaff::getStaffStatus, request.getStaffStatus())
                 .set(RescueStaff::getLeaveEndDate, request.getLeaveEndDate())
-                .set(RescueStaff::getAuditStatus, "PENDING")
+                .set(RescueStaff::getAuditStatus, auditStatusOnEdit("staff", entity.getAuditStatus()))
                 .set(RescueStaff::getAuditRemark, null));
+        recordAutoRecheck("staff", entity.getStaffId(), entity.getAuditStatus(), entity.getStaffName());
         return entity.getStaffId();
     }
 
@@ -1058,6 +1086,7 @@ public class ResourceLedgerService {
             request.setAuditStatus("PENDING");
             request.setDataSource("MANUAL");
             expertMapper.insert(request);
+            notifyAuditPending("expert", request.getExpertId(), request.getExpertName());
             return request.getExpertId();
         }
         EmergencyExpert entity = requireExpert(request.getExpertId());
@@ -1073,8 +1102,9 @@ public class ResourceLedgerService {
                 .set(EmergencyExpert::getAddress, request.getAddress())
                 .set(EmergencyExpert::getField, request.getField())
                 .set(EmergencyExpert::getSpecialties, request.getSpecialties())
-                .set(EmergencyExpert::getAuditStatus, "PENDING")
+                .set(EmergencyExpert::getAuditStatus, auditStatusOnEdit("expert", entity.getAuditStatus()))
                 .set(EmergencyExpert::getAuditRemark, null));
+        recordAutoRecheck("expert", entity.getExpertId(), entity.getAuditStatus(), entity.getExpertName());
         return entity.getExpertId();
     }
 
@@ -1095,6 +1125,7 @@ public class ResourceLedgerService {
             request.setOrgId(support.currentOrgId());
             request.setAuditStatus("PENDING");
             companyMapper.insert(request);
+            notifyAuditPending("company", request.getCompanyId(), request.getCompanyName());
             return request.getCompanyId();
         }
         TransportCompany entity = requireCompany(request.getCompanyId());
@@ -1111,8 +1142,9 @@ public class ResourceLedgerService {
                 .set(TransportCompany::getLatitude, request.getLatitude())
                 .set(TransportCompany::getVehicleCount, request.getVehicleCount())
                 .set(TransportCompany::getDriverCount, request.getDriverCount())
-                .set(TransportCompany::getAuditStatus, "PENDING")
+                .set(TransportCompany::getAuditStatus, auditStatusOnEdit("company", entity.getAuditStatus()))
                 .set(TransportCompany::getAuditNote, null));
+        recordAutoRecheck("company", entity.getCompanyId(), entity.getAuditStatus(), entity.getCompanyName());
         return entity.getCompanyId();
     }
 
@@ -1154,6 +1186,7 @@ public class ResourceLedgerService {
             request.setAuditStatus("PENDING");
             request.setAuditRemark(null);
             vehicleMapper.insert(request);
+            notifyAuditPending("vehicle", request.getVehicleId(), request.getPlate());
             return request.getVehicleId();
         }
         vehicleMapper.update(null, new LambdaUpdateWrapper<TransportVehicle>()
@@ -1170,8 +1203,9 @@ public class ResourceLedgerService {
                 .set(TransportVehicle::getMileage, request.getMileage())
                 .set(TransportVehicle::getInsuranceExpire, request.getInsuranceExpire())
                 .set(TransportVehicle::getInspectionExpire, request.getInspectionExpire())
-                .set(TransportVehicle::getAuditStatus, "PENDING")
+                .set(TransportVehicle::getAuditStatus, auditStatusOnEdit("vehicle", entity.getAuditStatus()))
                 .set(TransportVehicle::getAuditRemark, null));
+        recordAutoRecheck("vehicle", entity.getVehicleId(), entity.getAuditStatus(), entity.getPlate());
         return entity.getVehicleId();
     }
 
@@ -1198,6 +1232,7 @@ public class ResourceLedgerService {
             request.setOrgId(support.currentOrgId());
             request.setAuditStatus("PENDING");
             driverMapper.insert(request);
+            notifyAuditPending("driver", request.getDriverId(), request.getDriverName());
             return request.getDriverId();
         }
         TransportDriver entity = requireDriver(request.getDriverId());
@@ -1214,8 +1249,9 @@ public class ResourceLedgerService {
                 .set(TransportDriver::getLicenseNo, request.getLicenseNo())
                 .set(TransportDriver::getLicenseExpire, request.getLicenseExpire())
                 .set(TransportDriver::getDriverStatus, request.getDriverStatus())
-                .set(TransportDriver::getAuditStatus, "PENDING")
+                .set(TransportDriver::getAuditStatus, auditStatusOnEdit("driver", entity.getAuditStatus()))
                 .set(TransportDriver::getAuditRemark, null));
+        recordAutoRecheck("driver", entity.getDriverId(), entity.getAuditStatus(), entity.getDriverName());
         return entity.getDriverId();
     }
 
@@ -1241,10 +1277,12 @@ public class ResourceLedgerService {
             throw new ServiceException("不支持的审核类型");
         }
         String status = approved ? "APPROVED" : "REJECTED";
+        String itemName;
         switch (type) {
             case "org" -> {
                 EmergencyOrg entity = requireOrg(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
+                itemName = entity.getOrgName();
                 entity.setAuditStatus(status);
                 entity.setAuditRemark(remark);
                 orgMapper.updateById(entity);
@@ -1252,6 +1290,7 @@ public class ResourceLedgerService {
             case "team" -> {
                 RescueTeam entity = requireTeam(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
+                itemName = entity.getTeamName();
                 entity.setAuditStatus(status);
                 entity.setAuditRemark(remark);
                 teamMapper.updateById(entity);
@@ -1259,6 +1298,7 @@ public class ResourceLedgerService {
             case "staff" -> {
                 RescueStaff entity = requireStaff(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
+                itemName = entity.getStaffName();
                 entity.setAuditStatus(status);
                 entity.setAuditRemark(remark);
                 staffMapper.updateById(entity);
@@ -1266,6 +1306,7 @@ public class ResourceLedgerService {
             case "expert" -> {
                 EmergencyExpert entity = requireExpert(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
+                itemName = entity.getExpertName();
                 entity.setAuditStatus(status);
                 entity.setAuditRemark(remark);
                 expertMapper.updateById(entity);
@@ -1273,6 +1314,7 @@ public class ResourceLedgerService {
             case "company" -> {
                 TransportCompany entity = requireCompany(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
+                itemName = entity.getCompanyName();
                 entity.setAuditStatus(status);
                 entity.setAuditNote(remark);
                 companyMapper.updateById(entity);
@@ -1280,6 +1322,7 @@ public class ResourceLedgerService {
             case "vehicle" -> {
                 TransportVehicle entity = requireVehicle(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
+                itemName = entity.getPlate();
                 entity.setAuditStatus(status);
                 entity.setAuditRemark(remark);
                 vehicleMapper.updateById(entity);
@@ -1287,11 +1330,183 @@ public class ResourceLedgerService {
             default -> {
                 TransportDriver entity = requireDriver(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
+                itemName = entity.getDriverName();
                 entity.setAuditStatus(status);
                 entity.setAuditRemark(remark);
                 driverMapper.updateById(entity);
             }
         }
+        writeAuditApproval(type, id, itemName, "PENDING", status, remark);
+        notifyAuditResult(type, id, itemName, status, remark);
+    }
+
+    /**
+     * 新增台账进入待审后，通知拥有对应审核权限的人员。
+     *
+     * @param type     台账类型
+     * @param id       对象ID
+     * @param itemName 对象名称
+     */
+    private void notifyAuditPending(String type, Long id, String itemName) {
+        try {
+            String permission = AUDIT_PERMISSIONS.get(type);
+            var receivers = noticeService.receiversByPermission(support.currentOrgId(), permission);
+            if (receivers == null || receivers.isEmpty()) {
+                return;
+            }
+            var vars = new java.util.LinkedHashMap<String, String>();
+            vars.put("orgName", support.orgName(support.currentOrgId()));
+            vars.put("itemName", itemName == null ? "资源台账" : itemName);
+            vars.put("ledgerType", LEDGER_LABELS.getOrDefault(type, "资源台账"));
+            vars.put("action", "已提交待审核");
+            String title = templateService.title(support.currentOrgId(), "RESOURCE_AUDIT_FLOW", vars);
+            if (!StringUtils.hasText(title)) {
+                return;
+            }
+            noticeService.push(com.jtzn.emergency.common.notice.NoticeMessage.builder()
+                    .sceneCode("RESOURCE_AUDIT_FLOW")
+                    .orgId(support.currentOrgId())
+                    .bizType("RESOURCE_" + type.toUpperCase(java.util.Locale.ROOT))
+                    .bizId(id)
+                    .bizPath("/resource/ledger")
+                    .title(title)
+                    .content(templateService.content(support.currentOrgId(), "RESOURCE_AUDIT_FLOW", vars))
+                    .dedupKey("RES_AUDIT_PENDING:" + type + ":" + id)
+                    .receiverIds(receivers)
+                    .build());
+        } catch (RuntimeException ex) {
+            log.warn("资源台账待审通知失败：type={}，id={}", type, id, ex);
+        }
+    }
+
+    /**
+     * 台账编辑时判定审核状态：已审记录由有审核权人员维护，直接保持生效并写自动复核留痕，
+     * 避免正在服役的救援人员与车辆「一改即下架」从调度池和一张图消失。
+     *
+     * @param type          台账类型
+     * @param currentStatus 编辑前审核状态
+     * @return 编辑后审核状态
+     */
+    private String auditStatusOnEdit(String type, String currentStatus) {
+        if ("APPROVED".equals(currentStatus) && support.hasPermission(AUDIT_PERMISSIONS.get(type))) {
+            return "APPROVED";
+        }
+        return "PENDING";
+    }
+
+    /**
+     * 有审核权人员编辑已审记录后补一条自动复核留痕。
+     *
+     * @param type           台账类型
+     * @param id             对象ID
+     * @param previousStatus 编辑前审核状态
+     * @param itemName       对象名称
+     */
+    private void recordAutoRecheck(String type, Long id, String previousStatus, String itemName) {
+        if (!"APPROVED".equals(previousStatus) || !support.hasPermission(AUDIT_PERMISSIONS.get(type))) {
+            return;
+        }
+        writeAuditApproval(type, id, itemName, "APPROVED", "APPROVED",
+                "有审核权人员编辑已审记录，系统自动复核通过，保持生效不下架");
+    }
+
+    /**
+     * 写台账审批留痕。
+     *
+     * @param type       台账类型
+     * @param id         对象ID
+     * @param itemName   对象名称
+     * @param fromStatus 动作前状态
+     * @param toStatus   动作后状态
+     * @param remark     审批意见
+     */
+    private void writeAuditApproval(String type, Long id, String itemName, String fromStatus,
+                                    String toStatus, String remark) {
+        ApprovalCommand cmd = ApprovalCommand.builder()
+                .orgId(support.currentOrgId())
+                .bizType("RESOURCE_" + type.toUpperCase(java.util.Locale.ROOT))
+                .bizId(id)
+                .bizNo("LEDGER-" + type + "-" + id)
+                .bizTitle(itemName)
+                .fromStatus(fromStatus)
+                .toStatus(toStatus)
+                .operatorId(support.userId())
+                .operatorName(support.userName())
+                .remark(remark)
+                .build();
+        if ("APPROVED".equals(toStatus)) {
+            approvalPort.approve(cmd);
+        } else {
+            approvalPort.reject(cmd);
+        }
+    }
+
+    /**
+     * 台账审核结果通知创建/修改人（按可定位的用户ID），失败不影响主流程。
+     *
+     * @param type     台账类型
+     * @param id       对象ID
+     * @param itemName 对象名称
+     * @param status   审核结果
+     * @param remark   审核意见
+     */
+    private void notifyAuditResult(String type, Long id, String itemName, String status, String remark) {
+        try {
+            String action = "APPROVED".equals(status) ? "审核通过" : "审核退回";
+            var vars = new java.util.LinkedHashMap<String, String>();
+            vars.put("orgName", support.orgName(support.currentOrgId()));
+            vars.put("itemName", itemName == null ? "资源台账" : itemName);
+            vars.put("ledgerType", LEDGER_LABELS.getOrDefault(type, "资源台账"));
+            vars.put("action", action);
+            String title = templateService.title(support.currentOrgId(), "RESOURCE_AUDIT_FLOW", vars);
+            if (!StringUtils.hasText(title)) {
+                return;
+            }
+            Long receiver = auditReceiverOf(type, id);
+            if (receiver == null) {
+                return;
+            }
+            noticeService.push(com.jtzn.emergency.common.notice.NoticeMessage.builder()
+                    .sceneCode("RESOURCE_AUDIT_FLOW")
+                    .orgId(support.currentOrgId())
+                    .bizType("RESOURCE_" + type.toUpperCase(java.util.Locale.ROOT))
+                    .bizId(id)
+                    .bizPath("/resource/ledger")
+                    .title(title)
+                    .content(templateService.content(support.currentOrgId(), "RESOURCE_AUDIT_FLOW", vars)
+                            + (StringUtils.hasText(remark) ? " 审核意见：" + remark : ""))
+                    .dedupKey("RES_AUDIT:" + type + ":" + id + ":" + status + ":" + System.currentTimeMillis())
+                    .receiverIds(java.util.List.of(receiver))
+                    .build());
+        } catch (RuntimeException ex) {
+            log.warn("资源台账审核通知失败：type={}，id={}", type, id, ex);
+        }
+    }
+
+    /**
+     * 定位台账记录的创建人用户ID（手机号/创建人字段），定位不到返回 null。
+     *
+     * @param type 台账类型
+     * @param id   对象ID
+     * @return 用户ID
+     */
+    private Long auditReceiverOf(String type, Long id) {
+        return switch (type) {
+            case "staff" -> userByPhone(requireStaff(id).getPhone());
+            case "driver" -> userByPhone(requireDriver(id).getPhone());
+            default -> null;
+        };
+    }
+
+    private Long userByPhone(String phone) {
+        if (!StringUtils.hasText(phone)) {
+            return null;
+        }
+        SysUser user = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getPhone, phone.strip())
+                .eq(SysUser::getStatus, 1)
+                .last("LIMIT 1"));
+        return user == null ? null : user.getUserId();
     }
 
     /**
@@ -1993,11 +2208,8 @@ public class ResourceLedgerService {
         return value != null && value.contains(keyword);
     }
 
+    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
     private String safe(String value) {
-        if (value == null) {
-            return "";
-        }
-        String stripped = value.stripLeading();
-        return (!stripped.isEmpty() && "=+-@＝＋－＠".indexOf(stripped.charAt(0)) >= 0) ? "'" + value : value;
+        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
     }
 }

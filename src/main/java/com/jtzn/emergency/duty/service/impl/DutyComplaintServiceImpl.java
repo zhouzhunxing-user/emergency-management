@@ -271,7 +271,7 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         Long actorId = currentUser();
         DutyComplaint ticket = intakeService.registerDirectComplaint(currentOrg(), actorId,
                 request.callerName(), request.contactNumber(), request.title(), request.content(),
-                request.sourceOrderNo(), request.assigneeId(), request.focusFlag());
+                request.sourceOrderNo(), request.assigneeId(), request.focusFlag(), request.callId());
         return detail(ticket.getComplaintId());
     }
 

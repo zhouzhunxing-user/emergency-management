@@ -143,8 +143,9 @@ public class ResourceAutoShareService {
         shareRecordMapper.insert(record);
         // 与 ResourceKnowledgeService.exportShare 完全一致的结果口径
         PortResult result = crossProvinceSharePort.push(record.getRecordId());
+        // 与手工共享口径一致：模拟推送落 SIMULATED，绝不再永久卡 PENDING
         String status = PortResult.SUCCESS.equals(result.result()) ? "SENT"
-                : PortResult.FAILED.equals(result.result()) ? "FAILED" : "PENDING";
+                : PortResult.FAILED.equals(result.result()) ? "FAILED" : "SIMULATED";
         record.setRecordStatus(status);
         shareRecordMapper.updateById(record);
         log.info("资源变更自动共享：orgId={}，target={}，materialId={}，status={}",

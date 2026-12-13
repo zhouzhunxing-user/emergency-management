@@ -6,10 +6,10 @@ import com.jtzn.emergency.duty.entity.DutyNotice;
 import com.jtzn.emergency.duty.entity.DutyNoticeRule;
 import com.jtzn.emergency.duty.mapper.DutyNoticeMapper;
 import com.jtzn.emergency.duty.mapper.DutyNoticeRuleMapper;
-import com.jtzn.emergency.duty.pojo.response.dutyNotice.DutyNoticeVO;
+import com.jtzn.emergency.common.notice.NoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeVO;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
 import com.jtzn.emergency.duty.support.DutyNoticeCsv;
-import com.jtzn.emergency.duty.support.DutyNoticeMessage;
 import com.jtzn.emergency.integration.port.SmsEmailPort;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
@@ -51,7 +51,7 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
     private final SmsEmailPort smsEmailPort;
 
     @Override
-    public void push(DutyNoticeMessage message) {
+    public void push(NoticeMessage message) {
         if (message == null || !StringUtils.hasText(message.getSceneCode())
                 || message.getOrgId() == null || !StringUtils.hasText(message.getDedupKey())) {
             return;
@@ -92,7 +92,7 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
     /**
      * 投递站内通知，同一接收人同一去重键只投递一次。
      */
-    private List<SysUser> pushSiteNotices(DutyNoticeRule rule, DutyNoticeMessage message, List<SysUser> users) {
+    private List<SysUser> pushSiteNotices(DutyNoticeRule rule, NoticeMessage message, List<SysUser> users) {
         List<SysUser> delivered = new ArrayList<>();
         for (SysUser user : users) {
             DutyNotice notice = new DutyNotice();
@@ -122,7 +122,7 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
     /**
      * 短信、邮件、企业微信走接入层出站端口；未接入时如实记录模拟结果，不再静默忽略。
      */
-    private void pushExternalNotices(DutyNoticeMessage message, List<SysUser> users, List<String> channels) {
+    private void pushExternalNotices(NoticeMessage message, List<SysUser> users, List<String> channels) {
         for (String channel : channels) {
             // 按通道取真实接收地址：短信取手机号；系统暂无邮箱与企业微信账号字段，缺失即跳过并告警
             List<String> receivers = users.stream()
@@ -159,7 +159,7 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
     }
 
     @Override
-    public List<DutyNoticeVO> list(Boolean unreadOnly, Integer limit) {
+    public List<NoticeVO> list(Boolean unreadOnly, Integer limit) {
         Long userId = requireUserId();
         int size = limit == null || limit <= 0 ? DEFAULT_LIST_LIMIT : Math.min(limit, LIST_LIMIT);
         LambdaQueryWrapper<DutyNotice> wrapper = new LambdaQueryWrapper<DutyNotice>()
@@ -246,7 +246,7 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
      * @param message 通知参数
      * @return 接收人ID
      */
-    private Set<Long> resolveReceivers(DutyNoticeRule rule, DutyNoticeMessage message) {
+    private Set<Long> resolveReceivers(DutyNoticeRule rule, NoticeMessage message) {
         Set<Long> receivers = new LinkedHashSet<>();
         if (message.isEscalate()) {
             if (rule.getEscalateMinutes() == null || rule.getEscalateMinutes() <= 0) {
@@ -281,8 +281,8 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
         return noticeMapper.selectUserIdsByRoleCodes(orgId, codes);
     }
 
-    private DutyNoticeVO toVO(DutyNotice entity) {
-        DutyNoticeVO vo = new DutyNoticeVO();
+    private NoticeVO toVO(DutyNotice entity) {
+        NoticeVO vo = new NoticeVO();
         vo.setNoticeId(entity.getNoticeId());
         vo.setSceneCode(entity.getSceneCode());
         vo.setLevel(entity.getLevel());

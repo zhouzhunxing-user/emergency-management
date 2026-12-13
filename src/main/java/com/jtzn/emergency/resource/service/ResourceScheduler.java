@@ -1,8 +1,8 @@
 package com.jtzn.emergency.resource.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.jtzn.emergency.duty.service.DutyNoticeService;
-import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeService;
+import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.resource.entity.ResourceSetting;
 import com.jtzn.emergency.resource.entity.ResourceWarehouse;
 import com.jtzn.emergency.resource.mapper.ResourceSettingMapper;
@@ -34,7 +34,7 @@ public class ResourceScheduler {
     private final ResourceSettingMapper settingMapper;
     private final ResourceWarehouseMapper warehouseMapper;
     private final ResourceMaterialService materialService;
-    private final DutyNoticeService noticeService;
+    private final NoticeService noticeService;
     private final TemplateService templateService;
     private final ResourceSupport support;
 
@@ -103,7 +103,7 @@ public class ResourceScheduler {
         if (title == null) {
             return;
         }
-        noticeService.push(DutyNoticeMessage.builder()
+        noticeService.push(NoticeMessage.builder()
                 .sceneCode("RESOURCE_CHECK_TASK")
                 .orgId(orgId)
                 .bizType("RESOURCE_CHECK")

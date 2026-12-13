@@ -5,8 +5,8 @@ import com.jtzn.emergency.duty.entity.DutyHandover;
 import com.jtzn.emergency.duty.entity.DutyPatrolTask;
 import com.jtzn.emergency.duty.mapper.DutyHandoverMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
-import com.jtzn.emergency.duty.support.DutyNoticeMessage;
-import com.jtzn.emergency.resource.service.TemplateService;
+import com.jtzn.emergency.common.notice.NoticeMessage;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -58,7 +58,7 @@ public class DutyAlertScheduler {
     private final DutyPatrolTaskMapper patrolTaskMapper;
     private final DutyNoticeService dutyNoticeService;
     private final NamedParameterJdbcTemplate jdbc;
-    private final TemplateService templateService;
+    private final CommonTemplateService templateService;
 
     /**
      * 每分钟扫描一次到期事项，单个场景失败不影响其他场景。
@@ -137,7 +137,7 @@ public class DutyAlertScheduler {
             if (receivers.isEmpty()) {
                 continue;
             }
-            dutyNoticeService.push(DutyNoticeMessage.builder()
+            dutyNoticeService.push(NoticeMessage.builder()
                     .sceneCode(SCENE_SCHEDULE_DUE)
                     .orgId(orgId)
                     .bizType("DUTY_SCHEDULE")
@@ -205,7 +205,7 @@ public class DutyAlertScheduler {
             vars.put("warnDays", String.valueOf(days));
             String title = templateService.title(orgId, SCENE_RESOURCE_CERT, vars);
             String content = templateService.content(orgId, SCENE_RESOURCE_CERT, vars);
-            dutyNoticeService.push(DutyNoticeMessage.builder()
+            dutyNoticeService.push(NoticeMessage.builder()
                     .sceneCode(SCENE_RESOURCE_CERT)
                     .orgId(orgId)
                     .bizType("RESOURCE_CERT")
@@ -298,7 +298,7 @@ public class DutyAlertScheduler {
             };
             String name = row.get("userName") == null ? "员工" : String.valueOf(row.get("userName"));
             String shift = row.get("shiftName") == null ? "当日班次" : String.valueOf(row.get("shiftName"));
-            dutyNoticeService.push(DutyNoticeMessage.builder()
+            dutyNoticeService.push(NoticeMessage.builder()
                     .sceneCode(SCENE_ATTENDANCE_EXCEPTION)
                     .orgId(orgId)
                     .bizType("ATTENDANCE")
@@ -340,7 +340,7 @@ public class DutyAlertScheduler {
                 continue;
             }
             long hours = Math.max(2, Duration.between(toLocalDateTime(doc.get("updateTime")), now).toHours());
-            dutyNoticeService.push(DutyNoticeMessage.builder()
+            dutyNoticeService.push(NoticeMessage.builder()
                     .sceneCode(SCENE_DOCUMENT_OVERDUE)
                     .orgId(orgId)
                     .bizType("DOCUMENT")
@@ -408,7 +408,7 @@ public class DutyAlertScheduler {
                 + "，确认截止 " + handover.getDueAt().format(TIME_FORMAT);
         String path = "/duty/handovers?handoverId=" + handover.getHandoverId();
         if (!receivers.isEmpty()) {
-            dutyNoticeService.push(DutyNoticeMessage.builder()
+            dutyNoticeService.push(NoticeMessage.builder()
                     .sceneCode(SCENE_HANDOVER_OVERDUE)
                     .orgId(handover.getOrgId())
                     .bizType("HANDOVER")
@@ -423,7 +423,7 @@ public class DutyAlertScheduler {
 
         int escalateMinutes = dutyNoticeService.escalateMinutes(handover.getOrgId(), SCENE_HANDOVER_OVERDUE);
         if (escalateMinutes > 0 && overdue >= escalateMinutes) {
-            dutyNoticeService.push(DutyNoticeMessage.builder()
+            dutyNoticeService.push(NoticeMessage.builder()
                     .sceneCode(SCENE_HANDOVER_OVERDUE)
                     .orgId(handover.getOrgId())
                     .bizType("HANDOVER")
@@ -455,7 +455,7 @@ public class DutyAlertScheduler {
                 .orderByAsc(DutyPatrolTask::getPlanTime)
                 .last("LIMIT " + BATCH_LIMIT));
         for (DutyPatrolTask task : tasks) {
-            dutyNoticeService.push(DutyNoticeMessage.builder()
+            dutyNoticeService.push(NoticeMessage.builder()
                     .sceneCode(SCENE_PATROL_OVERDUE)
                     .orgId(task.getOrgId())
                     .bizType("PATROL_TASK")
@@ -483,7 +483,7 @@ public class DutyAlertScheduler {
                 .orderByAsc(DutyPatrolTask::getDeadline)
                 .last("LIMIT " + BATCH_LIMIT));
         for (DutyPatrolTask task : tasks) {
-            dutyNoticeService.push(DutyNoticeMessage.builder()
+            dutyNoticeService.push(NoticeMessage.builder()
                     .sceneCode(SCENE_PATROL_RECTIFY)
                     .orgId(task.getOrgId())
                     .bizType("PATROL_TASK")
@@ -510,7 +510,8 @@ public class DutyAlertScheduler {
         return "/duty/patrols?date=" + date + "&taskId=" + task.getTaskId();
     }
 
-    private String safe(String text) {
-        return text == null ? "" : text;
+    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
+    private String safe(String value) {
+        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
     }
 }

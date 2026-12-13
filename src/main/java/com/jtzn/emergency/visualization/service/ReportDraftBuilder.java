@@ -19,7 +19,7 @@ import com.jtzn.emergency.event.entity.EventOutcome;
 import com.jtzn.emergency.event.mapper.EventOutcomeMapper;
 import com.jtzn.emergency.plan.entity.PlanDoc;
 import com.jtzn.emergency.plan.mapper.PlanDocMapper;
-import com.jtzn.emergency.resource.service.TemplateService;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.system.entity.SysOrg;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import lombok.RequiredArgsConstructor;
@@ -67,7 +67,7 @@ public class ReportDraftBuilder {
     private final EventOutcomeMapper outcomeMapper;
     private final PlanDocMapper planDocMapper;
     private final SysOrgMapper orgMapper;
-    private final TemplateService templateService;
+    private final CommonTemplateService templateService;
     private final ObjectMapper objectMapper;
 
     public record Draft(String reportType, String title, String summary, String contentJson,
@@ -415,8 +415,9 @@ public class ReportDraftBuilder {
         return value == null ? "—" : value.replace('T', ' ');
     }
 
+    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
     private String safe(String value) {
-        return value == null ? "" : value;
+        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
     }
 
     private String toJson(Object value) {

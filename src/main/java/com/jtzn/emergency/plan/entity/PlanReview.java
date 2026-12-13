@@ -24,10 +24,20 @@ public class PlanReview extends BaseEntity {
     @TableId(type = IdType.AUTO)
     private Long reviewId;
     private Long orgId;
+    /** 预案ID：上级指导意见必填，专家评价为空 */
+    private Long planId;
+    /** 类型：EXPERT 专家评价 / GUIDANCE 上级指导意见 */
+    private String reviewType;
     private Long eventId;
     private Long disposalId;
     private String expertName;
     private String expertField;
+    /** 指导人所在上级机构ID */
+    private Long superiorOrgId;
+    /** 指导人所在上级机构名称快照 */
+    private String superiorOrgName;
+    /** 指导人姓名快照 */
+    private String reviewerName;
     private BigDecimal score;
     private String opinion;
     @JsonFormat(pattern = "yyyy-MM-dd", timezone = "GMT+8")

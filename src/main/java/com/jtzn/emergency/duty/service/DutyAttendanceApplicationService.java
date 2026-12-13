@@ -1,6 +1,11 @@
 package com.jtzn.emergency.duty.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalPort;
+import com.jtzn.emergency.common.notice.NoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeService;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.duty.entity.DutyAttendance;
 import com.jtzn.emergency.duty.entity.DutyAttendanceApplication;
 import com.jtzn.emergency.duty.entity.DutyAttendanceRule;
@@ -45,6 +50,13 @@ public class DutyAttendanceApplicationService {
     private final SysOrgMapper orgMapper;
     private final OrgScopeService orgScopeService;
     private final DutyConfigService configService;
+    private final ApprovalPort approvalPort;
+    private final NoticeService noticeService;
+    private final CommonTemplateService templateService;
+
+    /** 申请类型中文名，用于通知文案与审批留痕标题。 */
+    private static final java.util.Map<String, String> TYPE_LABELS = java.util.Map.of(
+            "LEAVE", "请假", "OVERTIME", "加班", "APPEAL", "异常申诉");
 
     public List<DutyAttendanceApplication> list(boolean team, String month) {
         AuthPrincipal actor = principal();
@@ -105,6 +117,8 @@ public class DutyAttendanceApplicationService {
             }
         }
         mapper.insert(application);
+        writeApproval(application, "SUBMIT", null, "PENDING", null);
+        notifyReviewers(application);
         return application.getApplicationId();
     }
 
@@ -158,6 +172,7 @@ public class DutyAttendanceApplicationService {
         row.setStatus("WITHDRAWN");
         row.setWithdrawnAt(now());
         mapper.updateById(row);
+        writeApproval(row, "WITHDRAW", "PENDING", "WITHDRAWN", null);
     }
 
     /** 销假：已批准的请假由本人或有审批权人员撤销，并恢复对应班次考勤。 */
@@ -183,6 +198,7 @@ public class DutyAttendanceApplicationService {
         row.setReviewRemark(StringUtils.hasText(row.getReviewRemark())
                 ? row.getReviewRemark().trim() + "（已销假）" : "已销假");
         mapper.updateById(row);
+        writeApproval(row, "CANCEL", "APPROVED", "CANCELLED", "已销假");
         revertLeaveAttendance(row);
     }
 
@@ -250,6 +266,9 @@ public class DutyAttendanceApplicationService {
         row.setReviewRemark(StringUtils.hasText(request.remark()) ? request.remark().trim() : null);
         row.setReviewedAt(now());
         mapper.updateById(row);
+        writeApproval(row, "APPROVED".equals(row.getStatus()) ? "APPROVE" : "REJECT",
+                "PENDING", row.getStatus(), row.getReviewRemark());
+        notifyApplicant(row);
         applyApproved(row, actor);
     }
 
@@ -353,6 +372,106 @@ public class DutyAttendanceApplicationService {
 
     private AuthPrincipal principal() {
         return SecurityUtils.getCurrentPrincipal().orElseThrow(() -> new AccessDeniedException("登录已失效"));
+    }
+
+    /**
+     * 写统一审批留痕：历次提交、审批、撤回、销假全部可追溯，不再只留最后一条主表状态。
+     *
+     * @param row        申请
+     * @param action     审批动作
+     * @param fromStatus 动作前状态
+     * @param toStatus   动作后状态
+     * @param remark     审批意见
+     */
+    private void writeApproval(DutyAttendanceApplication row, String action, String fromStatus,
+                               String toStatus, String remark) {
+        ApprovalCommand cmd = ApprovalCommand.builder()
+                .orgId(row.getOrgId())
+                .bizType("ATTENDANCE_APP")
+                .bizId(row.getApplicationId())
+                .bizNo("ATT-" + row.getApplicationId())
+                .bizTitle(typeLabel(row.getApplicationType()) + "申请")
+                .fromStatus(fromStatus)
+                .toStatus(toStatus)
+                .operatorId(SecurityUtils.getCurrentUserId().orElse(null))
+                .remark(remark)
+                .build();
+        switch (action) {
+            case "SUBMIT" -> approvalPort.submit(cmd);
+            case "APPROVE" -> approvalPort.approve(cmd);
+            case "REJECT" -> approvalPort.reject(cmd);
+            case "WITHDRAW" -> approvalPort.withdraw(cmd);
+            default -> approvalPort.cancel(cmd);
+        }
+    }
+
+    /** 提交申请后通知拥有考勤审批权限的人员。 */
+    private void notifyReviewers(DutyAttendanceApplication row) {
+        var vars = vars(row);
+        String title = templateService.title(row.getOrgId(), "ATTENDANCE_APP_REVIEW", vars);
+        if (!StringUtils.hasText(title)) {
+            return;
+        }
+        noticeService.push(NoticeMessage.builder()
+                .sceneCode("ATTENDANCE_APP_REVIEW")
+                .orgId(row.getOrgId())
+                .bizType("ATTENDANCE_APP")
+                .bizId(row.getApplicationId())
+                .bizPath("/duty/attendance")
+                .title(title)
+                .content(templateService.content(row.getOrgId(), "ATTENDANCE_APP_REVIEW", vars))
+                .dedupKey("ATT_APP_REVIEW:" + row.getApplicationId())
+                .receiverIds(noticeService.receiversByPermission(row.getOrgId(), "emg:duty:attendance:approve"))
+                .excludeUserId(row.getApplicantId())
+                .build());
+    }
+
+    /** 审批通过/驳回后立即通知申请人本人。 */
+    private void notifyApplicant(DutyAttendanceApplication row) {
+        var vars = vars(row);
+        vars.put("result", "APPROVED".equals(row.getStatus()) ? "审批通过" : "被驳回");
+        vars.put("remark", StringUtils.hasText(row.getReviewRemark()) ? row.getReviewRemark() : "无");
+        String title = templateService.title(row.getOrgId(), "ATTENDANCE_APP_RESULT", vars);
+        if (!StringUtils.hasText(title)) {
+            return;
+        }
+        noticeService.push(NoticeMessage.builder()
+                .sceneCode("ATTENDANCE_APP_RESULT")
+                .orgId(row.getOrgId())
+                .bizType("ATTENDANCE_APP")
+                .bizId(row.getApplicationId())
+                .bizPath("/duty/attendance")
+                .title(title)
+                .content(templateService.content(row.getOrgId(), "ATTENDANCE_APP_RESULT", vars))
+                .dedupKey("ATT_APP_RESULT:" + row.getApplicationId() + ":" + row.getStatus())
+                .receiverIds(List.of(row.getApplicantId()))
+                .build());
+    }
+
+    private java.util.Map<String, String> vars(DutyAttendanceApplication row) {
+        var vars = new java.util.LinkedHashMap<String, String>();
+        vars.put("orgName", orgName(row.getOrgId()));
+        vars.put("appType", typeLabel(row.getApplicationType()));
+        vars.put("applicantName", applicantName(row.getApplicantId()));
+        vars.put("startDate", row.getStartTime() == null ? "—"
+                : row.getStartTime().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
+        vars.put("endDate", row.getEndTime() == null ? "—"
+                : row.getEndTime().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
+        return vars;
+    }
+
+    private String typeLabel(String type) {
+        return TYPE_LABELS.getOrDefault(type, type);
+    }
+
+    private String applicantName(Long userId) {
+        SysUser user = userId == null ? null : userMapper.selectById(userId);
+        return user == null ? "—" : user.getNickName();
+    }
+
+    private String orgName(Long orgId) {
+        SysOrg org = orgId == null ? null : orgMapper.selectById(orgId);
+        return org == null ? "" : org.getOrgName();
     }
 
     private LocalDateTime now() {

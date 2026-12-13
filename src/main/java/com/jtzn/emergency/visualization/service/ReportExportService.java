@@ -121,7 +121,8 @@ public class ReportExportService {
         return index < SECTION.length ? SECTION[index] : String.valueOf(index + 1);
     }
 
+    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
     private String safe(String value) {
-        return value == null ? "" : value;
+        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
     }
 }

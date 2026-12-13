@@ -8,7 +8,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
-import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeMessage;
+import com.jtzn.emergency.common.sequence.BizNoGenerator;
 import com.jtzn.emergency.evaluation.calculator.CalcResult;
 import com.jtzn.emergency.evaluation.calculator.EvalCalculatorContext;
 import com.jtzn.emergency.evaluation.calculator.IndicatorCalculator;
@@ -29,7 +30,7 @@ import com.jtzn.emergency.plan.entity.PlanDoc;
 import com.jtzn.emergency.plan.entity.PlanEvent;
 import com.jtzn.emergency.plan.mapper.PlanDocMapper;
 import com.jtzn.emergency.plan.mapper.PlanEventMapper;
-import com.jtzn.emergency.resource.service.TemplateService;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.system.entity.SysOrg;
 import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
@@ -103,11 +104,12 @@ public class EvalTaskService {
     private final EvalScoreEngine scoreEngine;
     private final List<IndicatorCalculator> calculators;
     private final DutyNoticeService noticeService;
-    private final TemplateService templateService;
+    private final CommonTemplateService templateService;
     private final BizScope bizScope;
     private final ObjectMapper objectMapper;
     private final ReportService reportService;
     private final ReportMapper reportMapper;
+    private final BizNoGenerator bizNoGenerator;
 
     public record CreateRequest(String evalType, Long objectId, String period) {
     }
@@ -1408,19 +1410,8 @@ public class EvalTaskService {
     }
 
     private String nextTaskNo(String type) {
-        String prefix = TYPE_PREFIX.get(type) + "-" + LocalDate.now(BUSINESS_ZONE).format(MONTH) + "-";
-        // 取含已删记录的最大号并递增，避免删任务或并发闭环时撞 uk_eval_task_no
-        String max = taskMapper.selectMaxTaskNo(prefix);
-        int next = 1;
-        if (StringUtils.hasText(max) && max.length() > prefix.length()) {
-            try {
-                next = Integer.parseInt(max.substring(prefix.length()).trim()) + 1;
-            } catch (NumberFormatException ignored) {
-                next = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
-                        .likeRight(EvalTask::getTaskNo, prefix)).intValue() + 1;
-            }
-        }
-        return prefix + String.format("%03d", next);
+        // 统一号段发号：task_no 全局唯一，按全局号段原子递增
+        return bizNoGenerator.nextMonthlyNo(TYPE_PREFIX.get(type), 0L, 3);
     }
 
     /**
@@ -1540,7 +1531,7 @@ public class EvalTaskService {
         List<Long> libraryViewers = noticeService.receiversByPermission(task.getOrgId(), "plan:doc:list");
         for (Long userId : receivers) {
             String path = libraryViewers.contains(userId) ? "/plan/library" : "/dashboard";
-            noticeService.push(DutyNoticeMessage.builder()
+            noticeService.push(NoticeMessage.builder()
                     .sceneCode("EVAL_PLAN_LOW_SCORE")
                     .orgId(task.getOrgId())
                     .bizType("EVAL_TASK")
@@ -1567,7 +1558,7 @@ public class EvalTaskService {
         if (receivers.isEmpty()) {
             return;
         }
-        noticeService.push(DutyNoticeMessage.builder()
+        noticeService.push(NoticeMessage.builder()
                 .sceneCode(scene)
                 .orgId(orgId)
                 .bizType("EVAL_TASK")
@@ -1593,8 +1584,9 @@ public class EvalTaskService {
         return value != null && value.contains(keyword);
     }
 
+    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
     private String safe(String value) {
-        return value == null ? "" : value;
+        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
     }
 
     private List<EvalIndicator> safeChildren(EvalIndicator dimension) {

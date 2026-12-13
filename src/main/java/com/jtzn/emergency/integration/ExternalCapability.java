@@ -25,7 +25,7 @@ public enum ExternalCapability {
     KNOWLEDGE_SHARE("行业知识文献共享", "数据中台", "拉取", "知识文献", Kind.OUTBOUND, MockBehavior.UNAVAILABLE, null, false),
     CROSS_PROVINCE_SHARE("跨省应急资源共享", "数据中台", "推送与拉取", "资源共享", Kind.OUTBOUND, MockBehavior.SIMULATED, null, false),
     GIS_BASEMAP("GIS空间底图数据", "数据中台", "调用", "资源一张图、事件一张图", Kind.NONE, MockBehavior.NONE, null, false),
-    LOGISTICS_FINANCE("外部物流与财务系统", "数据中台", "推送", "调拨成本、处置成本", Kind.NONE, MockBehavior.NONE, null, false),
+    LOGISTICS_FINANCE("外部物流与财务系统", "数据中台", "推送", "调拨成本、处置成本", Kind.OUTBOUND, MockBehavior.SIMULATED, null, false),
     ASR_SUMMARY("语音识别与内容摘要", "AI中台", "调用", "语音记录转写、摘要", Kind.OUTBOUND, MockBehavior.SIMULATED, null, false),
     FUSION_COMM("融合通信服务", "业务中台", "订阅推送加调用", "语音记录、语音调度台", Kind.OUTBOUND, MockBehavior.SIMULATED, null, false),
     WORKFLOW("审批流程服务", "业务中台", "调用", "本系统内各审批", Kind.SELF, MockBehavior.NONE, null, false),

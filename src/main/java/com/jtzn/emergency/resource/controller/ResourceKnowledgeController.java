@@ -4,6 +4,7 @@ import com.jtzn.emergency.common.ApiResult;
 import com.jtzn.emergency.resource.entity.KnowledgeDoc;
 import com.jtzn.emergency.resource.entity.ResourceShareRecord;
 import com.jtzn.emergency.resource.entity.ResourceShareRule;
+import com.jtzn.emergency.resource.entity.ResourceShareTarget;
 import com.jtzn.emergency.resource.service.ResourceKnowledgeService;
 import jakarta.annotation.Resource;
 import org.springframework.http.HttpHeaders;
@@ -38,6 +39,19 @@ public class ResourceKnowledgeController {
     }
 
     public record ShareRequest(List<Long> materialIds, String target, String channel, String mode, String format) {
+    }
+
+    /**
+     * 一键共享请求。
+     *
+     * @param materialIds 选中的物资
+     * @param targets     目标单位（平台内机构带 targetOrgId，外部单位只带名称与类型）
+     * @param channel     渠道
+     * @param remark      备注
+     */
+    public record SharePushRequest(List<Long> materialIds,
+                                   List<ResourceKnowledgeService.ShareTarget> targets,
+                                   String channel, String remark) {
     }
 
     // ------------------------------------------------------------------ 文献
@@ -123,6 +137,42 @@ public class ResourceKnowledgeController {
     public ApiResult<Void> deleteShareRule(@PathVariable Long id) {
         knowledgeService.deleteShareRule(id);
         return ApiResult.ok();
+    }
+
+    /**
+     * 共享目标目录：平台内机构 + 预置/自建外部协作单位，供前端分组多选下拉。
+     *
+     * @return 分组目标列表
+     */
+    @GetMapping("/share/targets")
+    @PreAuthorize("hasAnyAuthority('resource:share:view', 'resource:share:export', 'resource:knowledge:list')")
+    public ApiResult<Map<String, Object>> shareTargets() {
+        return ApiResult.ok(knowledgeService.shareTargets());
+    }
+
+    /**
+     * 维护本机构常用外部协作单位。
+     *
+     * @param request 单位信息
+     * @return 主键ID
+     */
+    @PostMapping("/share/targets")
+    @PreAuthorize("hasAuthority('resource:share:rule')")
+    public ApiResult<Long> addShareTarget(@RequestBody ResourceShareTarget request) {
+        return ApiResult.ok(knowledgeService.saveShareTarget(request));
+    }
+
+    /**
+     * 一键发起共享：逐目标推送并落共享台账。
+     *
+     * @param request 共享请求
+     * @return 推送结果汇总
+     */
+    @PostMapping("/share/push")
+    @PreAuthorize("hasAuthority('resource:share:export')")
+    public ApiResult<Map<String, Object>> pushShare(@RequestBody SharePushRequest request) {
+        return ApiResult.ok(knowledgeService.pushShare(request.materialIds(), request.targets(),
+                request.channel(), request.remark()));
     }
 
     @GetMapping("/share/records")

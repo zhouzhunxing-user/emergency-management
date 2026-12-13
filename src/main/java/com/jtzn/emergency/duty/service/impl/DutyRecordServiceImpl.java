@@ -10,6 +10,8 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
+import com.jtzn.emergency.common.file.FileStorageService;
+import com.jtzn.emergency.common.sequence.BizNoGenerator;
 import com.jtzn.emergency.duty.entity.DutyGroup;
 import com.jtzn.emergency.duty.entity.DutyGroupMember;
 import com.jtzn.emergency.duty.entity.DutyHandoverItem;
@@ -135,6 +137,8 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private final ObjectMapper objectMapper;
     private final PlanEventService planEventService;
     private final EventQueryService eventQueryService;
+    private final BizNoGenerator bizNoGenerator;
+    private final FileStorageService fileStorageService;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -546,17 +550,8 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         if (dot >= 0) {
             suffix = originalName.substring(dot);
         }
-        String storedName = UUID.randomUUID().toString().replace("-", "") + suffix;
-        Path root = attachmentRoot();
-        Path target = root.resolve(storedName);
-        try {
-            Files.createDirectories(root);
-            try (InputStream inputStream = file.getInputStream()) {
-                Files.copy(inputStream, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException e) {
-            throw new ServiceException("附件保存失败");
-        }
+        FileStorageService.StoredFile stored = fileStorageService.store(file, "duty-record");
+        String storedName = stored.storedName();
         DutyRecordAttachment attachment = new DutyRecordAttachment();
         attachment.setFileName(originalName);
         attachment.setStoredName(storedName);
@@ -568,11 +563,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
             attachmentMapper.insert(attachment);
         } catch (RuntimeException ex) {
             // 台账入库失败必须回滚已落盘文件，否则每次失败都留一个孤儿文件
-            try {
-                Files.deleteIfExists(target);
-            } catch (IOException ignored) {
-                // 清理失败不覆盖原始异常，避免掩盖真实入库错误
-            }
+            fileStorageService.delete("duty-record/" + storedName);
             throw ex;
         }
         return toAttachmentVO(attachment);
@@ -585,10 +576,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
             throw new ServiceException("附件不存在");
         }
         assertReadableRecord(getRequired(attachment.getRecordId()));
-        Path file = attachmentRoot().resolve(attachment.getStoredName()).normalize();
-        if (!file.startsWith(attachmentRoot()) || !Files.exists(file)) {
-            throw new ServiceException("附件文件不存在");
-        }
+        Path file = fileStorageService.load("duty-record/" + attachment.getStoredName());
         try {
             InputStream inputStream = Files.newInputStream(file);
             // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType（可能是 text/html）
@@ -971,18 +959,8 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
      * @return 事项编号
      */
     private String nextRecordNo(Long orgId, LocalDateTime happenTime) {
-        String prefix = "XX-" + happenTime.format(DateTimeFormatter.BASIC_ISO_DATE) + "-";
-        String latest = this.getBaseMapper().selectMaxRecordNo(orgId, prefix);
-        int next = 1;
-        if (StringUtils.hasText(latest)) {
-            String suffix = latest.substring(latest.lastIndexOf('-') + 1);
-            try {
-                next = Integer.parseInt(suffix) + 1;
-            } catch (NumberFormatException ignored) {
-                next = 1;
-            }
-        }
-        return prefix + String.format("%03d", next);
+        // 统一号段发号：按机构、按业务日期原子递增，不再扫最大号（并发下会撞号）
+        return bizNoGenerator.nextDailyNo("XX", orgId, 3, happenTime.toLocalDate());
     }
 
     private void syncAttachments(Long recordId, List<Long> attachmentIds) {
@@ -1020,14 +998,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     }
 
     private void deleteAttachmentFile(DutyRecordAttachment attachment) {
-        try {
-            Path file = attachmentRoot().resolve(attachment.getStoredName()).normalize();
-            if (file.startsWith(attachmentRoot())) {
-                Files.deleteIfExists(file);
-            }
-        } catch (IOException ignored) {
-            // 文件清理失败不阻断业务数据删除
-        }
+        fileStorageService.delete("duty-record/" + attachment.getStoredName());
     }
 
     @Override

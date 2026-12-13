@@ -29,13 +29,16 @@ import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyHandoverVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPendingShiftVO;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyShiftContextVO;
 import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
+import com.jtzn.emergency.common.file.FileStorageService;
 import com.jtzn.emergency.duty.service.DutyConfigService;
 import com.jtzn.emergency.duty.service.DutyHandoverService;
+import com.jtzn.emergency.duty.service.DutyDocumentService;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
 import com.jtzn.emergency.duty.service.DutyRecordService;
 import com.jtzn.emergency.duty.service.DutyScheduleService;
-import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.duty.support.DutyTime;
+import com.jtzn.emergency.common.sequence.BizNoGenerator;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
@@ -112,10 +115,15 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     private final SysUserRoleMapper userRoleMapper;
     private final OrgScopeService orgScopeService;
     private final DutyNoticeService dutyNoticeService;
+    private final BizNoGenerator bizNoGenerator;
     private final DutyRecordService recordService;
     private final DutyScheduleService scheduleService;
     private final DutyConfigService dutyConfigService;
     private final PasswordEncoder passwordEncoder;
+    private final FileStorageService fileStorageService;
+    private final com.jtzn.emergency.duty.mapper.DutyAssuranceTaskMapper assuranceTaskMapper;
+    private final com.jtzn.emergency.duty.mapper.DutyTransferTaskMapper transferTaskMapper;
+    private final DutyDocumentService documentService;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -526,7 +534,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         if (handover.getIncomingLeaderId() == null) {
             return;
         }
-        dutyNoticeService.push(DutyNoticeMessage.builder()
+        dutyNoticeService.push(NoticeMessage.builder()
                 .sceneCode("HANDOVER_APPROVED")
                 .orgId(handover.getOrgId())
                 .bizType("HANDOVER")
@@ -650,7 +658,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         // 放开自审后交接双方也可能持有审核权，仅排除操作人自己
         Long actorId = requireUserId();
         reviewers.remove(actorId);
-        dutyNoticeService.push(DutyNoticeMessage.builder()
+        dutyNoticeService.push(NoticeMessage.builder()
                 .sceneCode("HANDOVER_SUBMIT")
                 .orgId(handover.getOrgId())
                 .bizType("HANDOVER")
@@ -675,7 +683,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         if (handover.getIncomingLeaderId() == null) {
             return;
         }
-        dutyNoticeService.push(DutyNoticeMessage.builder()
+        dutyNoticeService.push(NoticeMessage.builder()
                 .sceneCode("HANDOVER_APPROVED")
                 .orgId(handover.getOrgId())
                 .bizType("HANDOVER")
@@ -699,7 +707,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         if (handover.getOutgoingLeaderId() == null) {
             return;
         }
-        dutyNoticeService.push(DutyNoticeMessage.builder()
+        dutyNoticeService.push(NoticeMessage.builder()
                 .sceneCode("HANDOVER_RETURNED")
                 .orgId(handover.getOrgId())
                 .bizType("HANDOVER")
@@ -844,17 +852,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         if (dot >= 0) {
             suffix = originalName.substring(dot);
         }
-        String storedName = UUID.randomUUID().toString().replace("-", "") + suffix;
-        Path root = attachmentRoot();
-        Path target = root.resolve(storedName);
-        try {
-            Files.createDirectories(root);
-            try (InputStream inputStream = file.getInputStream()) {
-                Files.copy(inputStream, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException e) {
-            throw new ServiceException("附件保存失败");
-        }
+        FileStorageService.StoredFile stored = fileStorageService.store(file, "duty-handover");
+        String storedName = stored.storedName();
         DutyHandoverAttachment attachment = new DutyHandoverAttachment();
         attachment.setHandoverId(handoverId);
         attachment.setFileName(originalName);
@@ -867,11 +866,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             attachmentMapper.insert(attachment);
         } catch (RuntimeException ex) {
             // 附件表登记失败必须清理已落盘文件，避免孤儿文件堆积
-            try {
-                Files.deleteIfExists(target);
-            } catch (IOException ignored) {
-                // 清理失败不覆盖原始异常
-            }
+            fileStorageService.delete("duty-handover/" + storedName);
             throw ex;
         }
         return toAttachmentVO(attachment);
@@ -884,10 +879,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             throw new ServiceException("附件不存在");
         }
         getReadable(attachment.getHandoverId());
-        Path file = attachmentRoot().resolve(attachment.getStoredName()).normalize();
-        if (!file.startsWith(attachmentRoot()) || !Files.exists(file)) {
-            throw new ServiceException("附件文件不存在");
-        }
+        Path file = fileStorageService.load("duty-handover/" + attachment.getStoredName());
         try {
             InputStream inputStream = Files.newInputStream(file);
             // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType
@@ -1042,10 +1034,167 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
                 focus++;
             }
         }
+        int sortAfterPatrol = sort + total;
         total += collectPendingPatrolTasks(handover, activeIds, sort);
+        sortAfterPatrol = sort + total;
+        // 保障任务 / 转接咨诉 / 待办公文一并交班，彻底杜绝交接漏项
+        total += collectOpenAssuranceTasks(handover, activeIds, sortAfterPatrol);
+        sortAfterPatrol = sort + total;
+        total += collectOpenTransfers(handover, activeIds, sortAfterPatrol);
+        sortAfterPatrol = sort + total;
+        total += collectPendingDocuments(handover, activeIds, sortAfterPatrol);
         handover.setItemTotal(total);
         handover.setFocusTotal(focus);
         handoverMapper.updateById(handover);
+    }
+
+    /**
+     * 未办结的保障任务一并交班。
+     *
+     * @param handover         交接单
+     * @param activeHandoverIds 其它在途交接单
+     * @param sortOrder        起始排序
+     * @return 新增条数
+     */
+    private int collectOpenAssuranceTasks(DutyHandover handover, Set<Long> activeHandoverIds, int sortOrder) {
+        Set<Long> claimed = activeHandoverIds.isEmpty() ? Set.of()
+                : itemMapper.selectList(new LambdaQueryWrapper<DutyHandoverItem>()
+                        .in(DutyHandoverItem::getHandoverId, activeHandoverIds)
+                        .eq(DutyHandoverItem::getSource, "ASSURANCE")
+                        .isNotNull(DutyHandoverItem::getSourceRefId))
+                .stream().map(DutyHandoverItem::getSourceRefId).filter(Objects::nonNull).collect(Collectors.toSet());
+        List<com.jtzn.emergency.duty.entity.DutyAssuranceTask> tasks = assuranceTaskMapper.selectList(
+                new LambdaQueryWrapper<com.jtzn.emergency.duty.entity.DutyAssuranceTask>()
+                        .eq(com.jtzn.emergency.duty.entity.DutyAssuranceTask::getOrgId, handover.getOrgId())
+                        .in(com.jtzn.emergency.duty.entity.DutyAssuranceTask::getStatus,
+                                List.of("ASSIGNED", "IN_PROGRESS", "RETURNED", "PENDING_ACCEPT"))
+                        .orderByAsc(com.jtzn.emergency.duty.entity.DutyAssuranceTask::getDueAt));
+        int count = 0;
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        for (com.jtzn.emergency.duty.entity.DutyAssuranceTask task : tasks) {
+            if (claimed.contains(task.getTaskId())) {
+                continue;
+            }
+            DutyHandoverItem item = new DutyHandoverItem();
+            item.setHandoverId(handover.getHandoverId());
+            item.setSourceRefId(task.getTaskId());
+            item.setItemGroup("UNCLOSED");
+            item.setManualFlag(false);
+            item.setRecordNo(task.getTaskNo());
+            item.setRecordTitle(task.getTitle());
+            item.setRecordStatus(task.getStatus());
+            item.setSource("ASSURANCE");
+            item.setOwnerName(task.getOwnerName());
+            item.setAssigneeName(task.getOwnerName());
+            item.setFocusFlag(false);
+            item.setCheckedFlag(false);
+            item.setRemark(task.getDueAt() == null ? "保障任务未办结"
+                    : "时限 " + task.getDueAt().format(DateTimeFormatter.ofPattern("MM-dd HH:mm")) + "，尚未办结");
+            item.setSortOrder(sortOrder++);
+            item.setCreateTime(now);
+            itemMapper.insert(item);
+            count++;
+        }
+        return count;
+    }
+
+    /**
+     * 未闭环的转接咨诉一并交班。
+     *
+     * @param handover          交接单
+     * @param activeHandoverIds 其它在途交接单
+     * @param sortOrder         起始排序
+     * @return 新增条数
+     */
+    private int collectOpenTransfers(DutyHandover handover, Set<Long> activeHandoverIds, int sortOrder) {
+        Set<Long> claimed = activeHandoverIds.isEmpty() ? Set.of()
+                : itemMapper.selectList(new LambdaQueryWrapper<DutyHandoverItem>()
+                        .in(DutyHandoverItem::getHandoverId, activeHandoverIds)
+                        .eq(DutyHandoverItem::getSource, "TRANSFER")
+                        .isNotNull(DutyHandoverItem::getSourceRefId))
+                .stream().map(DutyHandoverItem::getSourceRefId).filter(Objects::nonNull).collect(Collectors.toSet());
+        List<com.jtzn.emergency.duty.entity.DutyTransferTask> tasks = transferTaskMapper.selectList(
+                new LambdaQueryWrapper<com.jtzn.emergency.duty.entity.DutyTransferTask>()
+                        .eq(com.jtzn.emergency.duty.entity.DutyTransferTask::getOrgId, handover.getOrgId())
+                        .notIn(com.jtzn.emergency.duty.entity.DutyTransferTask::getStatus,
+                                List.of("CLOSED", "CANCELLED"))
+                        .orderByAsc(com.jtzn.emergency.duty.entity.DutyTransferTask::getDueAt));
+        int count = 0;
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        for (com.jtzn.emergency.duty.entity.DutyTransferTask task : tasks) {
+            if (claimed.contains(task.getTaskId())) {
+                continue;
+            }
+            DutyHandoverItem item = new DutyHandoverItem();
+            item.setHandoverId(handover.getHandoverId());
+            item.setSourceRefId(task.getTaskId());
+            item.setItemGroup("UNCLOSED");
+            item.setManualFlag(false);
+            item.setRecordNo(task.getTaskNo());
+            item.setRecordTitle(task.getTitle());
+            item.setRecordStatus(task.getStatus());
+            item.setSource("TRANSFER");
+            item.setAssigneeName(task.getAssigneeName());
+            item.setFocusFlag(false);
+            item.setCheckedFlag(false);
+            item.setRemark(task.getDueAt() == null ? "转接咨诉未闭环"
+                    : "时限 " + task.getDueAt().format(DateTimeFormatter.ofPattern("MM-dd HH:mm")) + "，尚未闭环");
+            item.setSortOrder(sortOrder++);
+            item.setCreateTime(now);
+            itemMapper.insert(item);
+            count++;
+        }
+        return count;
+    }
+
+    /**
+     * 待审批/待签收的收发文一并交班。
+     *
+     * @param handover          交接单
+     * @param activeHandoverIds 其它在途交接单
+     * @param sortOrder         起始排序
+     * @return 新增条数
+     */
+    private int collectPendingDocuments(DutyHandover handover, Set<Long> activeHandoverIds, int sortOrder) {
+        Set<Long> claimed = activeHandoverIds.isEmpty() ? Set.of()
+                : itemMapper.selectList(new LambdaQueryWrapper<DutyHandoverItem>()
+                        .in(DutyHandoverItem::getHandoverId, activeHandoverIds)
+                        .eq(DutyHandoverItem::getSource, "DOCUMENT")
+                        .isNotNull(DutyHandoverItem::getSourceRefId))
+                .stream().map(DutyHandoverItem::getSourceRefId).filter(Objects::nonNull).collect(Collectors.toSet());
+        List<Map<String, Object>> docs;
+        try {
+            docs = documentService.pendingHandoverDocs(handover.getOrgId());
+        } catch (RuntimeException ex) {
+            // 收发文异常绝不阻断交接单生成
+            return 0;
+        }
+        int count = 0;
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        for (Map<String, Object> doc : docs) {
+            Object idValue = doc.get("documentId");
+            Long docId = idValue instanceof Number number ? number.longValue() : null;
+            if (docId == null || claimed.contains(docId)) {
+                continue;
+            }
+            DutyHandoverItem item = new DutyHandoverItem();
+            item.setHandoverId(handover.getHandoverId());
+            item.setSourceRefId(docId);
+            item.setItemGroup("UNCLOSED");
+            item.setManualFlag(false);
+            item.setRecordNo(String.valueOf(doc.getOrDefault("documentNo", "")));
+            item.setRecordTitle(String.valueOf(doc.getOrDefault("title", "收发文")));
+            item.setRecordStatus(String.valueOf(doc.getOrDefault("status", "")));
+            item.setSource("DOCUMENT");
+            item.setFocusFlag(false);
+            item.setCheckedFlag(false);
+            item.setRemark("待审批".equals(String.valueOf(doc.get("status"))) ? "收发文待审批" : "收发文待签收");
+            item.setSortOrder(sortOrder++);
+            item.setCreateTime(now);
+            itemMapper.insert(item);
+            count++;
+        }
+        return count;
     }
 
     /**
@@ -1139,17 +1288,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     }
 
     private String nextHandoverNo(Long orgId, LocalDateTime now) {
-        String prefix = "JJ-" + now.format(DateTimeFormatter.BASIC_ISO_DATE) + "-";
-        String latest = handoverMapper.selectMaxHandoverNo(orgId, prefix);
-        int next = 1;
-        if (StringUtils.hasText(latest)) {
-            try {
-                next = Integer.parseInt(latest.substring(latest.lastIndexOf('-') + 1)) + 1;
-            } catch (NumberFormatException ignored) {
-                next = 1;
-            }
-        }
-        return prefix + String.format("%03d", next);
+        // 统一号段发号：按机构、按交接日期原子递增，不再扫最大号
+        return bizNoGenerator.nextDailyNo("JJ", orgId, 3, now.toLocalDate());
     }
 
     private DutyHandover getReadable(Long handoverId) {
@@ -1327,14 +1467,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
                 new LambdaQueryWrapper<DutyHandoverAttachment>()
                         .eq(DutyHandoverAttachment::getHandoverId, handoverId));
         for (DutyHandoverAttachment attachment : attachments) {
-            try {
-                Path file = attachmentRoot().resolve(attachment.getStoredName()).normalize();
-                if (file.startsWith(attachmentRoot())) {
-                    Files.deleteIfExists(file);
-                }
-            } catch (IOException ignored) {
-                // 文件清理失败不阻断业务数据删除
-            }
+            fileStorageService.delete("duty-handover/" + attachment.getStoredName());
             attachmentMapper.deleteById(attachment.getAttachmentId());
         }
     }

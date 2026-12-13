@@ -36,7 +36,9 @@ public class OperationLogAspect {
     /** 对象ID候选读取方法，按优先级排序 */
     private static final List<String> ID_GETTERS = List.of("getRecordId", "getHandoverId", "getScheduleId",
             "getTaskId", "getCallId", "getItemId", "getUserId", "getRoleId", "getMenuId", "getDeptId",
-            "getOrgId", "getShiftId", "getGroupId", "getDictTypeId", "getDictDataId", "getId");
+            "getOrgId", "getShiftId", "getGroupId", "getDictTypeId", "getDictDataId",
+            "getPlanId", "getEventId", "getMaterialId", "getTransferId", "getReportId", "getDocId",
+            "getTemplateId", "getMoveId", "getCheckId", "getId");
 
     private final SysOperationLogService operationLogService;
     private final OperationLogRouteResolver routeResolver;

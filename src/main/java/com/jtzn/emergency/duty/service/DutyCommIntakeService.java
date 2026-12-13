@@ -69,35 +69,70 @@ public class DutyCommIntakeService {
      * @param sourceOrderNo 外部工单号
      * @param assigneeId    直接分派对象
      * @param focusFlag     是否重点关注
+     * @param callId        关联来电ID（从通信受理一键转投诉时复用原通话）
      * @return 投诉工单
      */
     @Transactional(rollbackFor = Exception.class)
     public DutyComplaint registerDirectComplaint(Long orgId, Long actorId, String callerName,
                                                  String contactNumber, String title, String content,
-                                                 String sourceOrderNo, Long assigneeId, Boolean focusFlag) {
+                                                 String sourceOrderNo, Long assigneeId, Boolean focusFlag,
+                                                 Long callId) {
         String orderNo = blankToNull(sourceOrderNo);
         if (orderNo != null && complaintMapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
                 .eq(DutyComplaint::getOrgId, orgId)
                 .eq(DutyComplaint::getSourceOrderNo, orderNo)) > 0) {
             throw new ServiceException("该外部工单号已登记，请在投诉工单中查询");
         }
-        DutyCall call = createCall(orgId, "CUSTOMER", LocalDateTime.now(BUSINESS_ZONE),
-                blankToNull(callerName), blankToNull(contactNumber), orderNo, "MANUAL", "REGISTERED", null);
-        // 用户填的详情说明必须落到来电摘要与分类上，否则投诉详情抽屉只显示 summary = null
         String summary = StringUtils.hasText(content) ? content.strip()
                 : StringUtils.hasText(title) ? title.strip() : "投诉工单";
-        call.setCallSummary(abbreviate(summary, 500));
-        call.setEventCategory("COMPLAINT");
-        call.setReceiverId(actorId);
-        SysUser receiver = actorId == null ? null : userMapper.selectById(actorId);
-        call.setReceiverName(receiver == null ? null : receiver.getNickName());
-        DutyRecordVO record = createRecord(call, orgId, actorId, title, content, "CUSTOMER",
-                orderNo == null ? blankToNull(contactNumber) : orderNo,
-                "投诉工单手工登记", assigneeId, focusFlag);
-        call.setRecordId(record.getRecordId());
-        callMapper.updateById(call);
+        DutyCall call;
+        if (callId != null) {
+            // 一键转投诉：复用通信受理里的原通话，绝不重复生成一通新来电
+            call = callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
+                    .eq(DutyCall::getOrgId, orgId)
+                    .eq(DutyCall::getCallId, callId)
+                    .last("LIMIT 1"));
+            if (call == null) {
+                throw new ServiceException("关联来电不存在或不在当前机构");
+            }
+            if (complaintMapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
+                    .eq(DutyComplaint::getCallId, callId)) > 0) {
+                throw new ServiceException("该来电已转投诉工单，请在投诉工单中查询");
+            }
+            call.setCallSummary(abbreviate(summary, 500));
+            call.setEventCategory("COMPLAINT");
+            call.setCallStatus("REGISTERED");
+            call.setReceiverId(actorId);
+            SysUser receiver = actorId == null ? null : userMapper.selectById(actorId);
+            call.setReceiverName(receiver == null ? null : receiver.getNickName());
+            callMapper.updateById(call);
+        } else {
+            call = createCall(orgId, "CUSTOMER", LocalDateTime.now(BUSINESS_ZONE),
+                    blankToNull(callerName), blankToNull(contactNumber), orderNo, "MANUAL", "REGISTERED", null);
+            // 用户填的详情说明必须落到来电摘要与分类上，否则投诉详情抽屉只显示 summary = null
+            call.setCallSummary(abbreviate(summary, 500));
+            call.setEventCategory("COMPLAINT");
+            call.setReceiverId(actorId);
+            SysUser receiver = actorId == null ? null : userMapper.selectById(actorId);
+            call.setReceiverName(receiver == null ? null : receiver.getNickName());
+            callMapper.updateById(call);
+        }
+        DutyRecordVO record;
+        if (call.getRecordId() != null) {
+            record = new DutyRecordVO();
+            record.setRecordId(call.getRecordId());
+        } else {
+            record = createRecord(call, orgId, actorId, title, content,
+                    "VOICE".equals(call.getChannel()) ? "VOICE" : "CUSTOMER",
+                    orderNo == null ? blankToNull(call.getContactNumber()) : orderNo,
+                    "投诉工单手工登记", assigneeId, focusFlag);
+            call.setRecordId(record.getRecordId());
+            callMapper.updateById(call);
+        }
         DutyComplaint ticket = createTicket(orgId, call, record.getRecordId(), orderNo,
-                SOURCE_MANUAL, title, blankToNull(content), actorId);
+                callId == null ? SOURCE_MANUAL
+                        : ("VOICE".equals(call.getChannel()) ? SOURCE_VOICE_CALL : SOURCE_CUSTOMER_PUSH),
+                title, blankToNull(content), actorId);
         if (assigneeId != null) {
             var candidate = complaintMapper.selectCandidates(orgId, assigneeId).stream().findFirst()
                     .orElseThrow(() -> new ServiceException("请选择本级具有办理权限的启用人员"));

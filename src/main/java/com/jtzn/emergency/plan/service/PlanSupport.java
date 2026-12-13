@@ -2,11 +2,12 @@ package com.jtzn.emergency.plan.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.jtzn.emergency.duty.service.DutyNoticeService;
-import com.jtzn.emergency.duty.support.DutyNoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeService;
+import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.plan.entity.PlanTemplate;
 import com.jtzn.emergency.resource.service.ResourceSupport;
-import com.jtzn.emergency.resource.service.TemplateService;
+import com.jtzn.emergency.common.sequence.BizNoGenerator;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.system.entity.SysOrg;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import lombok.RequiredArgsConstructor;
@@ -30,9 +31,10 @@ public class PlanSupport {
 
     private final ResourceSupport support;
     private final ObjectMapper objectMapper;
-    private final DutyNoticeService noticeService;
-    private final TemplateService templateService;
+    private final NoticeService noticeService;
+    private final CommonTemplateService templateService;
     private final SysOrgMapper orgMapper;
+    private final BizNoGenerator bizNoGenerator;
 
     public Long currentOrgId() {
         return support.currentOrgId();
@@ -190,7 +192,7 @@ public class PlanSupport {
         if (!StringUtils.hasText(title)) {
             return;
         }
-        noticeService.push(DutyNoticeMessage.builder()
+        noticeService.push(NoticeMessage.builder()
                 .sceneCode(scene)
                 .orgId(orgId)
                 .bizType(bizType)
@@ -215,7 +217,7 @@ public class PlanSupport {
         if (!StringUtils.hasText(title)) {
             return;
         }
-        noticeService.push(DutyNoticeMessage.builder()
+        noticeService.push(NoticeMessage.builder()
                 .sceneCode(scene)
                 .orgId(orgId)
                 .bizType(bizType)
@@ -260,19 +262,21 @@ public class PlanSupport {
 
     /**
      * 生成业务编号，如 YA-20261201-003。
+     * <p>
+     * 统一走号段发号器：全局递增，删除历史单据后也不会重号。
      */
-    public String nextNo(String prefix, long count) {
-        String date = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).format(DateTimeFormatter.ofPattern("yyyyMMdd"));
-        return "%s-%s-%03d".formatted(prefix, date, count + 1);
+    public String nextNo(String prefix) {
+        return bizNoGenerator.nextDailyNo(prefix, 0L, 3);
     }
 
     /**
-     * 按已有最大主键生成业务编号，避免删除后按数量生成造成重号。
+     * 按已有最大主键生成业务编号。
+     *
+     * @deprecated 已由统一号段发号器取代，仅为兼容历史调用保留，新代码请用 {@link #nextNo(String)}。
      */
+    @Deprecated
     public String nextNoByMaxId(String prefix, Long maxId) {
-        String date = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).format(DateTimeFormatter.ofPattern("yyyyMMdd"));
-        long next = maxId == null ? 1 : maxId + 1;
-        return "%s-%s-%03d".formatted(prefix, date, next);
+        return nextNo(prefix);
     }
 
     /**
