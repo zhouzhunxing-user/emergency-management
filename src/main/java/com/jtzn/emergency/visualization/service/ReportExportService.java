@@ -31,7 +31,16 @@ public class ReportExportService {
      * @return docx 字节
      */
     public byte[] word(Long reportId) {
-        Report report = reportService.get(reportId);
+        return word(reportService.get(reportId));
+    }
+
+    /**
+     * 按已加载的报告导出 Word 文件内容，避免调用方先查一次后又重复查库。
+     *
+     * @param report 报告
+     * @return docx 字节
+     */
+    public byte[] word(Report report) {
         ReportContent content = parseContent(report);
         try (WordWriter writer = new WordWriter()) {
             String title = report.getTitle();
@@ -92,7 +101,16 @@ public class ReportExportService {
      * @return pdf 字节
      */
     public byte[] pdf(Long reportId) {
-        Report report = reportService.get(reportId);
+        return pdf(reportService.get(reportId));
+    }
+
+    /**
+     * 按已加载的报告导出真实 PDF 文件内容，避免调用方先查一次后又重复查库。
+     *
+     * @param report 报告
+     * @return pdf 字节
+     */
+    public byte[] pdf(Report report) {
         ReportContent content = parseContent(report);
         try (PdfWriter writer = new PdfWriter()) {
             String title = report.getTitle();

@@ -10,6 +10,7 @@ import com.jtzn.emergency.system.mapper.SysScheduledJobMapper;
 import com.jtzn.emergency.system.mapper.SysScheduledJobRunMapper;
 import com.jtzn.emergency.system.mapper.SysScheduledJobStateMapper;
 import com.jtzn.emergency.system.pojo.response.ScheduledJobRunVO;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -24,6 +25,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 统一动态调度引擎：全系统唯一保留 @Scheduled 的心跳入口。
@@ -44,6 +51,10 @@ public class ScheduledJobEngine {
     private static final String STATUS_FAILED = "FAILED";
     private static final String SCOPE_GLOBAL = "GLOBAL";
     private static final String TRIGGER_DAILY = "DAILY";
+    /** 自动调度工作线程数：慢任务在独立守护线程执行，不阻塞心跳继续巡查其他到点任务 */
+    private static final int WORKER_THREADS = 4;
+    /** 等待队列上限：队列打满时拒绝提交并立即释放重入占位，由下一轮心跳重试 */
+    private static final int WORKER_QUEUE_CAPACITY = 256;
 
     private final SysScheduledJobMapper jobMapper;
     private final SysScheduledJobStateMapper stateMapper;
@@ -53,6 +64,44 @@ public class ScheduledJobEngine {
 
     /** (orgId:jobCode) 非阻塞重入锁，防止同一机构同一任务并发重入 */
     private final ConcurrentHashMap<String, Boolean> running = new ConcurrentHashMap<>();
+
+    /** 到期自动任务的执行器；单测可通过 {@link #setExecutorForTest(Executor)} 注入同步执行器 */
+    private Executor executor = newWorkerPool();
+
+    private static ExecutorService newWorkerPool() {
+        AtomicInteger sequence = new AtomicInteger(1);
+        return new ThreadPoolExecutor(
+                WORKER_THREADS,
+                WORKER_THREADS,
+                60L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(WORKER_QUEUE_CAPACITY),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "scheduled-job-worker-" + sequence.getAndIncrement());
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    /**
+     * 单测注入点：注入同步执行器（如 {@code Runnable::run}）让 tickAt 的断言稳定、无异步竞态。
+     *
+     * @param executor 执行器，为空时退回同步执行
+     */
+    void setExecutorForTest(Executor executor) {
+        this.executor = executor == null ? Runnable::run : executor;
+    }
+
+    /**
+     * 应用关闭时优雅停掉工作线程池，等待已提交任务收尾。
+     */
+    @PreDestroy
+    public void shutdown() {
+        if (executor instanceof ExecutorService service) {
+            service.shutdown();
+        }
+    }
 
     /**
      * 心跳入口：每 60 秒（可配）合并判定一次。
@@ -97,7 +146,7 @@ public class ScheduledJobEngine {
         for (SysScheduledJob template : templates.values()) {
             if (SCOPE_GLOBAL.equals(template.getScopeType())) {
                 if (isDue(template, states.get(lockKey(0L, template.getJobCode())), now)) {
-                    runSafely(template, 0L, SOURCE_AUTO, null, null, now);
+                    dispatchAuto(template, 0L, now);
                 }
                 continue;
             }
@@ -108,7 +157,7 @@ public class ScheduledJobEngine {
                     continue;
                 }
                 if (isDue(effective, states.get(lockKey(org.getOrgId(), template.getJobCode())), now)) {
-                    runSafely(effective, org.getOrgId(), SOURCE_AUTO, null, null, now);
+                    dispatchAuto(effective, org.getOrgId(), now);
                 }
             }
         }
@@ -165,13 +214,34 @@ public class ScheduledJobEngine {
         return runJob(job, orgId, SOURCE_MANUAL, operatorId, operatorName, LocalDateTime.now(BUSINESS_ZONE));
     }
 
-    private void runSafely(SysScheduledJob job, Long orgId, String triggerSource,
-                           Long operatorId, String operatorName, LocalDateTime now) {
+    /**
+     * 到期自动任务：提交前原子占位防重入，异步执行结束（含提交异常）必定释放占位。
+     *
+     * @param job   生效配置
+     * @param orgId 目标机构ID（GLOBAL任务为0）
+     * @param now   判定时间
+     */
+    private void dispatchAuto(SysScheduledJob job, Long orgId, LocalDateTime now) {
+        String key = lockKey(orgId, job.getJobCode());
+        if (running.putIfAbsent(key, Boolean.TRUE) != null) {
+            // 上一轮尚未结束，跳过本次心跳，等待下一轮再判定
+            return;
+        }
         try {
-            runJob(job, orgId, triggerSource, operatorId, operatorName, now);
+            executor.execute(() -> {
+                try {
+                    runJobLocked(job, orgId, SOURCE_AUTO, null, null, now);
+                } catch (RuntimeException ex) {
+                    // 单机构/单任务隔离：此处兜底写库等非执行体异常，绝不中断其他机构与其他任务
+                    log.error("定时任务执行异常：jobCode={}，orgId={}", job.getJobCode(), orgId, ex);
+                } finally {
+                    running.remove(key);
+                }
+            });
         } catch (RuntimeException ex) {
-            // 单机构/单任务隔离：此处兜底写库等非执行体异常，绝不中断其他机构与其他任务
-            log.error("定时任务执行异常：jobCode={}，orgId={}", job.getJobCode(), orgId, ex);
+            // 线程池拒绝/已关闭等提交异常：必须立即释放占位，严禁锁永久泄漏
+            running.remove(key);
+            log.error("定时任务提交失败：jobCode={}，orgId={}", job.getJobCode(), orgId, ex);
         }
     }
 
@@ -182,62 +252,70 @@ public class ScheduledJobEngine {
             throw new IllegalStateException("任务正在执行中，请稍后重试");
         }
         try {
-            LocalDateTime startedAt = LocalDateTime.now(BUSINESS_ZONE);
-            long begin = System.currentTimeMillis();
-            int affected = 0;
-            String status;
-            String message;
-            try {
-                ScheduledJobHandler handler = handlers.handler(job.getJobCode());
-                if (handler == null) {
-                    throw new IllegalStateException("未注册任务处理器：" + job.getJobCode());
-                }
-                affected = handler.execute(orgId, execAt);
-                status = STATUS_SUCCESS;
-                message = "处理 " + affected + " 条";
-            } catch (RuntimeException ex) {
-                status = STATUS_FAILED;
-                message = truncate(ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
-                log.warn("定时任务执行失败：jobCode={}，orgId={}", job.getJobCode(), orgId, ex);
-            }
-            long durationMs = Math.max(0L, System.currentTimeMillis() - begin);
-            LocalDateTime finishedAt = LocalDateTime.now(BUSINESS_ZONE);
-            SysScheduledJobRun run = new SysScheduledJobRun();
-            run.setOrgId(orgId);
-            run.setJobCode(job.getJobCode());
-            run.setTriggerSource(triggerSource);
-            run.setStatus(status);
-            run.setAffectedCount(affected);
-            run.setDurationMs(durationMs);
-            run.setMessage(message);
-            run.setStartedAt(startedAt);
-            run.setFinishedAt(finishedAt);
-            run.setOperatorId(operatorId);
-            run.setOperatorName(operatorName);
-            runMapper.insert(run);
-            if (SOURCE_AUTO.equals(triggerSource)) {
-                stateMapper.upsertAuto(orgId, job.getJobCode(), startedAt, status, affected, durationMs, message);
-            } else {
-                // 手动执行不覆盖 last_auto_run_at，避免打乱定时节奏
-                stateMapper.upsertManual(orgId, job.getJobCode(), startedAt, status, affected, durationMs, message);
-            }
-            ScheduledJobRunVO vo = new ScheduledJobRunVO();
-            vo.setRunId(run.getRunId());
-            vo.setOrgId(orgId);
-            vo.setJobCode(job.getJobCode());
-            vo.setTriggerSource(triggerSource);
-            vo.setStatus(status);
-            vo.setAffectedCount(affected);
-            vo.setDurationMs(durationMs);
-            vo.setMessage(message);
-            vo.setStartedAt(startedAt);
-            vo.setFinishedAt(finishedAt);
-            vo.setOperatorId(operatorId);
-            vo.setOperatorName(operatorName);
-            return vo;
+            return runJobLocked(job, orgId, triggerSource, operatorId, operatorName, execAt);
         } finally {
             running.remove(key);
         }
+    }
+
+    /**
+     * 已持有重入占位后执行任务并落流水；调用方负责释放 {@code running} 占位。
+     */
+    private ScheduledJobRunVO runJobLocked(SysScheduledJob job, Long orgId, String triggerSource,
+                                           Long operatorId, String operatorName, LocalDateTime execAt) {
+        LocalDateTime startedAt = LocalDateTime.now(BUSINESS_ZONE);
+        long begin = System.currentTimeMillis();
+        int affected = 0;
+        String status;
+        String message;
+        try {
+            ScheduledJobHandler handler = handlers.handler(job.getJobCode());
+            if (handler == null) {
+                throw new IllegalStateException("未注册任务处理器：" + job.getJobCode());
+            }
+            affected = handler.execute(orgId, execAt);
+            status = STATUS_SUCCESS;
+            message = "处理 " + affected + " 条";
+        } catch (RuntimeException ex) {
+            status = STATUS_FAILED;
+            message = truncate(ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+            log.warn("定时任务执行失败：jobCode={}，orgId={}", job.getJobCode(), orgId, ex);
+        }
+        long durationMs = Math.max(0L, System.currentTimeMillis() - begin);
+        LocalDateTime finishedAt = LocalDateTime.now(BUSINESS_ZONE);
+        SysScheduledJobRun run = new SysScheduledJobRun();
+        run.setOrgId(orgId);
+        run.setJobCode(job.getJobCode());
+        run.setTriggerSource(triggerSource);
+        run.setStatus(status);
+        run.setAffectedCount(affected);
+        run.setDurationMs(durationMs);
+        run.setMessage(message);
+        run.setStartedAt(startedAt);
+        run.setFinishedAt(finishedAt);
+        run.setOperatorId(operatorId);
+        run.setOperatorName(operatorName);
+        runMapper.insert(run);
+        if (SOURCE_AUTO.equals(triggerSource)) {
+            stateMapper.upsertAuto(orgId, job.getJobCode(), startedAt, status, affected, durationMs, message);
+        } else {
+            // 手动执行不覆盖 last_auto_run_at，避免打乱定时节奏
+            stateMapper.upsertManual(orgId, job.getJobCode(), startedAt, status, affected, durationMs, message);
+        }
+        ScheduledJobRunVO vo = new ScheduledJobRunVO();
+        vo.setRunId(run.getRunId());
+        vo.setOrgId(orgId);
+        vo.setJobCode(job.getJobCode());
+        vo.setTriggerSource(triggerSource);
+        vo.setStatus(status);
+        vo.setAffectedCount(affected);
+        vo.setDurationMs(durationMs);
+        vo.setMessage(message);
+        vo.setStartedAt(startedAt);
+        vo.setFinishedAt(finishedAt);
+        vo.setOperatorId(operatorId);
+        vo.setOperatorName(operatorName);
+        return vo;
     }
 
     private static String lockKey(Long orgId, String jobCode) {

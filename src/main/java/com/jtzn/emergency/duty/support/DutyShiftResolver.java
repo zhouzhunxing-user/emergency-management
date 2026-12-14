@@ -51,7 +51,10 @@ public class DutyShiftResolver {
             return null;
         }
         DutyShift selected = shiftMapper.selectById(explicitShiftId);
-        return selected != null && Objects.equals(selected.getOrgId(), orgId) ? selected : null;
+        // 显式指定但已停用的班次不采用，自动降级为按时间匹配启用班次
+        return selected != null
+                && Objects.equals(selected.getOrgId(), orgId)
+                && Integer.valueOf(1).equals(selected.getStatus()) ? selected : null;
     }
 
     private DutyShift findCoveringShift(Long orgId, LocalTime time) {

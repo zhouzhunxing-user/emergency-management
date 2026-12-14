@@ -107,7 +107,7 @@ public class ReportController {
     @PreAuthorize("hasAuthority('visual:report:export')")
     public ResponseEntity<byte[]> exportWord(@PathVariable Long id) {
         Report report = reportService.get(id);
-        byte[] content = exportService.word(id);
+        byte[] content = exportService.word(report);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         "attachment; filename=\"report-" + report.getReportNo() + ".docx\"")
@@ -125,7 +125,7 @@ public class ReportController {
     @PreAuthorize("hasAuthority('visual:report:export')")
     public ResponseEntity<byte[]> exportPdf(@PathVariable Long id) {
         Report report = reportService.get(id);
-        byte[] content = exportService.pdf(id);
+        byte[] content = exportService.pdf(report);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         "attachment; filename=\"report-" + report.getReportNo() + ".pdf\"")

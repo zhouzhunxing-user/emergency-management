@@ -71,6 +71,8 @@ public class SysScheduledJobServiceImpl implements SysScheduledJobService {
         Long orgId = bizScope.currentOrgId();
         boolean allowGlobal = allowGlobal();
         List<SysScheduledJob> all = jobMapper.selectList(new LambdaQueryWrapper<SysScheduledJob>()
+                // 仅取平台模板行与当前机构覆盖行，避免全表拉取其他机构的覆盖配置
+                .in(SysScheduledJob::getOrgId, List.of(0L, orgId))
                 .orderByAsc(SysScheduledJob::getSortOrder)
                 .orderByAsc(SysScheduledJob::getJobId));
         Map<String, SysScheduledJob> templates = new LinkedHashMap<>();

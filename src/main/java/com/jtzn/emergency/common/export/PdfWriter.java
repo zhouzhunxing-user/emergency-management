@@ -13,6 +13,7 @@ import com.lowagie.text.pdf.PdfPCell;
 import com.lowagie.text.pdf.PdfPTable;
 import com.lowagie.text.pdf.PdfPageEventHelper;
 import com.lowagie.text.pdf.PdfContentByte;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.StringUtils;
 
 import java.awt.Color;
@@ -28,6 +29,7 @@ import java.util.List;
  * 全部缺失时退回内建 Helvetica —— 此时中文会显示为占位符，但<b>绝不抛异常</b>，
  * 保证任何环境都能导出结构完整的 PDF 存档。
  */
+@Slf4j
 public final class PdfWriter implements AutoCloseable {
 
     /** 候选中文字体：路径 + 是否 TTC 集合（需带索引）。 */
@@ -61,6 +63,7 @@ public final class PdfWriter implements AutoCloseable {
         BaseFont base = detectBaseFont();
         this.cjkReady = base != null;
         if (base == null) {
+            log.warn("当前环境缺少可用中文字体（已尝试微软雅黑/黑体/宋体/思源黑体/文泉驿），PDF 退回 Helvetica 兜底，中文可能显示为占位符");
             // 兜底：内建 Helvetica，保证结构完整不抛异常
             this.titleFont = new Font(Font.HELVETICA, 20, Font.BOLD, Color.BLACK);
             this.headingFont = new Font(Font.HELVETICA, 13, Font.BOLD, BRAND);

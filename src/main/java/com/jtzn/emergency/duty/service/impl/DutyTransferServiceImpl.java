@@ -107,8 +107,12 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         DutyCall linkedCall = null;
         if (request.callId() != null) {
             linkedCall = callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
-                    .eq(DutyCall::getOrgId, currentOrg()).eq(DutyCall::getCallId, request.callId()));
+                    .eq(DutyCall::getOrgId, currentOrg()).eq(DutyCall::getCallId, request.callId())
+                    .last("FOR UPDATE"));
             if (linkedCall == null) throw new ServiceException("关联来电不存在或不在当前机构");
+            if ("IGNORED".equals(linkedCall.getCallStatus())) {
+                throw new ServiceException("已忽略的来电不能发起转接咨诉");
+            }
             task.setRecordId(linkedCall.getRecordId()); task.setChannel(linkedCall.getChannel());
         }
         task.setTaskNo("ZB-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase());
@@ -122,8 +126,10 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         notifyTransferFlow(task, "已提交审批，等待审批", "PENDING_APPROVAL",
                 noticeService.receiversByPermission(task.getOrgId(), APPROVE), true);
         if (linkedCall != null) {
-            // 一键转接咨诉：同一通电话标记为已受理，避免仍挂在「待登记」里重复提醒
-            if (linkedCall.getRecordId() == null) {
+            // 一键转接咨诉：同一通电话关联已生成的受理记录；外呼/会议/群呼建单即 REGISTERED 但无记录，只补建记录
+            boolean waiting = "WAITING".equals(linkedCall.getCallStatus());
+            boolean missingRecord = linkedCall.getRecordId() == null;
+            if (missingRecord) {
                 DutyRecordVO record = createCallRecord(linkedCall, candidate.userId());
                 task.setRecordId(record.getRecordId());
                 // 转接单先于记录创建入库，此处必须回写，确保 task.record_id 与通话表同步落库
@@ -132,11 +138,16 @@ public class DutyTransferServiceImpl implements DutyTransferService {
             } else {
                 task.setRecordId(linkedCall.getRecordId());
             }
-            SysUser receiver = userMapper.selectById(userId());
-            linkedCall.setCallStatus("REGISTERED");
-            linkedCall.setReceiverId(userId());
-            linkedCall.setReceiverName(receiver == null ? null : receiver.getNickName());
-            callMapper.updateById(linkedCall);
+            // 仅待登记来电标记为已受理并写入当前受理人；已登记的外呼/会议/群呼保留原受理人与状态，绝不覆盖
+            if (waiting) {
+                SysUser receiver = userMapper.selectById(userId());
+                linkedCall.setCallStatus("REGISTERED");
+                linkedCall.setReceiverId(userId());
+                linkedCall.setReceiverName(receiver == null ? null : receiver.getNickName());
+            }
+            if (waiting || missingRecord) {
+                callMapper.updateById(linkedCall);
+            }
         }
         return detail(task.getTaskId());
     }
@@ -197,7 +208,14 @@ public class DutyTransferServiceImpl implements DutyTransferService {
             case "RESUBMIT" -> {
                 permission = DISPATCH; requireState("RETURNED".equals(status)); requireRequester(task);
                 next = "PENDING_APPROVAL"; task.setApprovalOpinion("");
-                // 退回后可按审批意见修正内容与承办人再提交
+                // 退回后可按审批意见修正内容与承办人再提交；优先级与截止时间先校验后落值
+                if (StringUtils.hasText(request.priority()) && !PRIORITIES.contains(request.priority())) {
+                    throw new ServiceException("优先级无效");
+                }
+                if (request.dueAt() != null
+                        && !request.dueAt().isAfter(LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")))) {
+                    throw new ServiceException("截止时间必须晚于当前时间");
+                }
                 if (StringUtils.hasText(request.title())) task.setTitle(request.title().strip());
                 if (StringUtils.hasText(request.description())) task.setDescription(request.description().strip());
                 if (StringUtils.hasText(request.priority())) task.setPriority(request.priority());

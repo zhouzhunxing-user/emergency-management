@@ -52,6 +52,8 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class DutyCallServiceImpl implements DutyCallService {
 
+    /** 调度台外呼 / 多人会议 / 群呼方向：建单即 REGISTERED，但 recordId 为空，可结束通话后补登 */
+    private static final Set<String> DISPATCHER_DIRECTIONS = Set.of("OUTBOUND", "CONFERENCE", "GROUP_CALL");
 
     private final DutyCallMapper callMapper;
     private final DutyRecordMapper recordMapper;
@@ -125,8 +127,18 @@ public class DutyCallServiceImpl implements DutyCallService {
         DutyCall call = callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
                 .eq(DutyCall::getOrgId, requireCurrentOrgId()).eq(DutyCall::getCallId, callId).last("FOR UPDATE"));
         if (call == null) throw new ServiceException("本级来电不存在或已被删除");
-        if (!"WAITING".equals(call.getCallStatus())) {
+        if ("IGNORED".equals(call.getCallStatus())) {
+            throw new ServiceException("已忽略的来电不能登记");
+        }
+        if (call.getRecordId() != null) {
             throw new ServiceException("该来电已登记，请到信息记录中处理");
+        }
+        // 外呼 / 多人会议 / 群呼由调度台直接落为 REGISTERED 但尚未生成值守记录，允许结束通话后补登
+        boolean dispatcherCall = call.getRecordId() == null
+                && call.getCallDirection() != null
+                && DISPATCHER_DIRECTIONS.contains(call.getCallDirection());
+        if (!"WAITING".equals(call.getCallStatus()) && !dispatcherCall) {
+            throw new ServiceException("该来电当前状态不可登记");
         }
         return registerCall(call, userId, request);
     }

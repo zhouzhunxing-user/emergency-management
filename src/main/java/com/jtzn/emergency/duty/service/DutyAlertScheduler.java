@@ -333,11 +333,17 @@ public class DutyAlertScheduler {
      */
     public int scanContactBirthdays(Long orgId, LocalDateTime now) {
         LocalDate today = now.toLocalDate();
+        // 只筛出落在 [今天, 今天+预警天数] 窗口内的生日，避免 LIMIT 200 被全年其他日期的联系人占满导致漏报
+        List<String> monthDays = new ArrayList<>();
+        for (int i = 0; i <= BIRTHDAY_WARN_DAYS; i++) {
+            monthDays.add(today.plusDays(i).format(BIRTHDAY_FORMAT));
+        }
         // emg_duty_contact 为物理删除表（无 deleted 列），删除即移出通讯录，不能再按软删除过滤
-        MapSqlParameterSource params = new MapSqlParameterSource();
+        MapSqlParameterSource params = new MapSqlParameterSource("monthDays", monthDays);
         String sql = "SELECT contact_id contactId,org_id orgId,owner_id ownerId,display_name displayName,"
                 + "birthday,category FROM emg_duty_contact"
-                + " WHERE owner_id IS NOT NULL AND birthday IS NOT NULL";
+                + " WHERE owner_id IS NOT NULL AND birthday IS NOT NULL"
+                + " AND DATE_FORMAT(birthday, '%m-%d') IN (:monthDays)";
         if (orgId != null) {
             sql += " AND org_id = :orgId";
             params.addValue("orgId", orgId);
@@ -376,7 +382,8 @@ public class DutyAlertScheduler {
                     .bizPath("/duty/communications?tab=DIRECTORY")
                     .title(title == null ? "通讯录生日提醒：" + row.get("displayName") : title)
                     .content(content == null ? row.get("displayName") + " " + birthdayText : content)
-                    .dedupKey("CONTACT_BIRTHDAY:" + contactId + ":" + today.getYear())
+                    // 年份取目标生日实际落点年份：12 月底预警 1 月初生日时落在下一年，避免跨年重复推送
+                    .dedupKey("CONTACT_BIRTHDAY:" + contactId + ":" + today.plusDays(offset).getYear())
                     .receiverIds(List.of(ownerId))
                     .build());
             count++;
