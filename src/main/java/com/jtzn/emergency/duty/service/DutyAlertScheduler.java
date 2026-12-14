@@ -325,10 +325,11 @@ public class DutyAlertScheduler {
      */
     private void scanContactBirthdays(LocalDateTime now) {
         LocalDate today = now.toLocalDate();
+        // emg_duty_contact 为物理删除表（无 deleted 列），删除即移出通讯录，不能再按软删除过滤
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT contact_id contactId,org_id orgId,owner_id ownerId,display_name displayName,"
                         + "birthday,category FROM emg_duty_contact"
-                        + " WHERE deleted=0 AND owner_id IS NOT NULL AND birthday IS NOT NULL"
+                        + " WHERE owner_id IS NOT NULL AND birthday IS NOT NULL"
                         + " ORDER BY contact_id LIMIT " + BATCH_LIMIT,
                 new MapSqlParameterSource());
         for (Map<String, Object> row : rows) {
