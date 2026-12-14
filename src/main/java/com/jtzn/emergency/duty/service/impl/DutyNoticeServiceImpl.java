@@ -24,6 +24,7 @@ import org.springframework.util.StringUtils;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -91,10 +92,32 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
 
     /**
      * 投递站内通知，同一接收人同一去重键只投递一次。
+     * <p>
+     * 先按 (dedup_key, receiver_id) 批量查出已投递者直接跳过，避免每分钟扫描反复撞唯一键、白耗自增ID；
+     * 保留 DuplicateKeyException 兜底并发场景。
      */
     private List<SysUser> pushSiteNotices(DutyNoticeRule rule, NoticeMessage message, List<SysUser> users) {
         List<SysUser> delivered = new ArrayList<>();
+        if (users == null || users.isEmpty()) {
+            return delivered;
+        }
+        String dedupKey = truncate(message.getDedupKey(), 160);
+        List<Long> receiverIds = users.stream()
+                .map(SysUser::getUserId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.toList());
+        Set<Long> deliveredIds = new HashSet<>();
+        if (!receiverIds.isEmpty()) {
+            List<Long> exists = noticeMapper.selectDeliveredReceiverIds(dedupKey, receiverIds);
+            if (exists != null && !exists.isEmpty()) {
+                deliveredIds.addAll(exists);
+            }
+        }
         for (SysUser user : users) {
+            if (deliveredIds.contains(user.getUserId())) {
+                continue;
+            }
             DutyNotice notice = new DutyNotice();
             notice.setOrgId(message.getOrgId());
             notice.setReceiverId(user.getUserId());
@@ -105,13 +128,13 @@ public class DutyNoticeServiceImpl implements DutyNoticeService {
             notice.setBizType(message.getBizType());
             notice.setBizId(message.getBizId());
             notice.setBizPath(message.getBizPath());
-            notice.setDedupKey(truncate(message.getDedupKey(), 160));
+            notice.setDedupKey(dedupKey);
             notice.setReadFlag(0);
             try {
                 noticeMapper.insert(notice);
                 delivered.add(user);
             } catch (DuplicateKeyException ex) {
-                log.debug("通知已投递，跳过重复：{}", message.getDedupKey());
+                // 并发兜底：其他线程刚插入同一 (receiver_id, dedup_key)，静默跳过
             } catch (RuntimeException ex) {
                 log.warn("通知投递失败，场景={}，接收人={}", message.getSceneCode(), user.getUserId(), ex);
             }

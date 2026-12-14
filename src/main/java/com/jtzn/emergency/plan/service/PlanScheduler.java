@@ -9,7 +9,6 @@ import com.jtzn.emergency.system.entity.SysOrg;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
@@ -18,6 +17,8 @@ import java.util.List;
 
 /**
  * 应急预案调度：复审到期提醒、演练计划提醒。
+ * <p>
+ * 调度入口统一由 {@code system.scheduler.ScheduledJobEngine} 按机构触发，本类不再持有 @Scheduled。
  */
 @Slf4j
 @Component
@@ -36,31 +37,41 @@ public class PlanScheduler {
     private final PlanSupport support;
 
     /**
-     * 每天 08:30 扫描全量启用机构的待复审预案与临近演练计划（不漏扫尚未单独保存配置的新机构）。
+     * 兼容旧调用：扫描全量启用机构的待复审预案与临近演练计划（不再自动调度）。
      */
-    @Scheduled(cron = "${emergency.plan.remind-cron:0 30 8 * * ?}", zone = "Asia/Shanghai")
     public void scanReminders() {
         LocalDate today = LocalDate.now(BUSINESS_ZONE);
         List<SysOrg> orgs = orgMapper.selectList(new LambdaQueryWrapper<SysOrg>()
                 .eq(SysOrg::getStatus, 1));
         for (SysOrg org : orgs) {
             try {
-                PlanSetting setting = settingService.of(org.getOrgId());
-                scanReview(setting, today);
-                scanDrill(setting, today);
+                scanRemindersForOrg(org.getOrgId());
             } catch (RuntimeException ex) {
                 log.warn("预案提醒扫描失败，orgId={}", org.getOrgId(), ex);
             }
         }
     }
 
-    private void scanReview(PlanSetting setting, LocalDate today) {
+    /**
+     * 按单机构扫描待复审预案与临近演练计划，严格限定 org_id。
+     *
+     * @param orgId 机构ID
+     * @return 本次提醒的预案/演练条数
+     */
+    public int scanRemindersForOrg(Long orgId) {
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
+        PlanSetting setting = settingService.of(orgId);
+        return scanReview(setting, today) + scanDrill(setting, today);
+    }
+
+    private int scanReview(PlanSetting setting, LocalDate today) {
         int warnDays = setting.getReviewWarnDays() == null ? 30 : setting.getReviewWarnDays();
         List<PlanDoc> plans = planDocMapper.selectList(new LambdaQueryWrapper<PlanDoc>()
                 .eq(PlanDoc::getOrgId, setting.getOrgId())
                 .eq(PlanDoc::getStatus, "PUBLISHED")
                 .isNotNull(PlanDoc::getReviewDueDate)
                 .le(PlanDoc::getReviewDueDate, today.plusDays(warnDays)));
+        int count = 0;
         for (PlanDoc plan : plans) {
             java.util.LinkedHashSet<Long> receivers = new java.util.LinkedHashSet<>();
             receivers.addAll(support.receiversByPermission(plan.getOrgId(), "plan:doc:approve"));
@@ -74,11 +85,13 @@ public class PlanScheduler {
                 support.notifyToUser(plan.getOrgId(), userId, "PLAN_REVIEW_REMIND", "PLAN_DOC", plan.getPlanId(),
                         "/plan/library", "PLAN_REVIEW_REMIND:%d:%s:%d".formatted(plan.getPlanId(),
                                 today.format(MONTH), userId), vars);
+                count++;
             }
         }
+        return count;
     }
 
-    private void scanDrill(PlanSetting setting, LocalDate today) {
+    private int scanDrill(PlanSetting setting, LocalDate today) {
         int warnDays = setting.getDrillWarnDays() == null ? 7 : setting.getDrillWarnDays();
         List<PlanDrill> drills = drillService.upcoming(setting.getOrgId(), today, today.plusDays(warnDays));
         for (PlanDrill drill : drills) {
@@ -89,5 +102,6 @@ public class PlanScheduler {
                             "plannedDate", String.valueOf(drill.getPlannedDate()),
                             "organizer", drill.getOrganizer()));
         }
+        return drills.size();
     }
 }

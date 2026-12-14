@@ -2,11 +2,12 @@ package com.jtzn.emergency.evaluation.service;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
  * 评估调度：按周期创建体系与能力评估任务，并提醒即将到期和逾期任务。
+ * <p>
+ * 调度入口统一由 {@code system.scheduler.ScheduledJobEngine} 按机构触发，本类不再持有 @Scheduled。
  */
 @Slf4j
 @Component
@@ -16,9 +17,8 @@ public class EvalScheduler {
     private final EvalTaskService taskService;
 
     /**
-     * 每天 08:40 执行。
+     * 兼容旧调用：不分机构执行（不再自动调度）。
      */
-    @Scheduled(cron = "${emergency.eval.cron:0 40 8 * * ?}", zone = "Asia/Shanghai")
     public void scan() {
         try {
             int created = taskService.createPeriodicTasks();
@@ -29,5 +29,15 @@ public class EvalScheduler {
         } catch (Exception ex) {
             log.error("评估调度执行失败", ex);
         }
+    }
+
+    /**
+     * 按单机构创建周期任务并扫描截止提醒。
+     *
+     * @param orgId 机构ID
+     * @return 新建任务数 + 提醒条数
+     */
+    public int scanForOrg(Long orgId) {
+        return taskService.createPeriodicTasksForOrg(orgId) + taskService.scanDeadlinesForOrg(orgId);
     }
 }

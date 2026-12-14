@@ -51,4 +51,24 @@ public interface DutyNoticeMapper extends BaseMapper<DutyNotice> {
             WHERE u.org_id = #{orgId} AND u.status = 1 AND u.deleted = 0 AND m.perms = #{perms}
             """)
     List<Long> selectUserIdsByPermission(@Param("orgId") Long orgId, @Param("perms") String perms);
+
+    /**
+     * 按去重键查询已投递的接收人，供「先查后插」避免重复插入撞唯一键。
+     * <p>
+     * 唯一键 uk_duty_notice_dedup(receiver_id, dedup_key) 不含 deleted，因此严禁追加 deleted = 0 条件。
+     *
+     * @param dedupKey    去重键
+     * @param receiverIds 待投递接收人
+     * @return 已投递的接收人ID
+     */
+    @Select("""
+            <script>
+            SELECT DISTINCT receiver_id FROM emg_duty_notice
+            WHERE dedup_key = #{dedupKey}
+              AND receiver_id IN
+              <foreach collection="receiverIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    List<Long> selectDeliveredReceiverIds(@Param("dedupKey") String dedupKey,
+                                         @Param("receiverIds") Collection<Long> receiverIds);
 }

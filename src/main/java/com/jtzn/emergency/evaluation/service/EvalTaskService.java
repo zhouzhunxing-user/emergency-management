@@ -1187,23 +1187,48 @@ public class EvalTaskService {
         int count = 0;
         List<SysOrg> orgs = orgMapper.selectList(new LambdaQueryWrapper<SysOrg>().eq(SysOrg::getStatus, 1));
         for (SysOrg org : orgs) {
-            EvalSetting setting = settingOf(org.getOrgId());
-            String period = currentPeriod(setting.getCycleType());
-            for (String type : List.of("SYSTEM", "CAPABILITY")) {
-                long exists = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
-                        .eq(EvalTask::getOrgId, org.getOrgId())
-                        .eq(EvalTask::getEvalType, type)
-                        .eq(EvalTask::getObjectId, org.getOrgId())
-                        .eq(EvalTask::getPeriod, period)
-                        .ne(EvalTask::getStatus, "CANCELLED"));
-                if (exists > 0) {
-                    continue;
-                }
-                // 每个 (机构, 类型) 独立事务：单机构缺指标体系不连坐其他机构
-                boolean created = runPeriodicTask(type, org, period, setting);
-                if (created) {
-                    count++;
-                }
+            try {
+                count += createPeriodicTasksForOrgEntity(org);
+            } catch (RuntimeException ex) {
+                log.warn("周期评估任务创建失败，orgId={}", org.getOrgId(), ex);
+            }
+        }
+        return count;
+    }
+
+    /**
+     * 按单机构创建体系与能力周期评估任务，严格限定 org_id，已存在则跳过。
+     *
+     * @param orgId 机构ID
+     * @return 新建任务数
+     */
+    public int createPeriodicTasksForOrg(Long orgId) {
+        SysOrg org = orgMapper.selectById(orgId);
+        if (org == null || !Integer.valueOf(1).equals(org.getStatus())) {
+            return 0;
+        }
+        return createPeriodicTasksForOrgEntity(org);
+    }
+
+    private int createPeriodicTasksForOrgEntity(SysOrg org) {
+        Long orgId = org.getOrgId();
+        EvalSetting setting = settingOf(orgId);
+        String period = currentPeriod(setting.getCycleType());
+        int count = 0;
+        for (String type : List.of("SYSTEM", "CAPABILITY")) {
+            long exists = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                    .eq(EvalTask::getOrgId, orgId)
+                    .eq(EvalTask::getEvalType, type)
+                    .eq(EvalTask::getObjectId, orgId)
+                    .eq(EvalTask::getPeriod, period)
+                    .ne(EvalTask::getStatus, "CANCELLED"));
+            if (exists > 0) {
+                continue;
+            }
+            // 每个 (机构, 类型) 独立事务：单机构缺指标体系不连坐其他机构
+            boolean created = runPeriodicTask(type, org, period, setting);
+            if (created) {
+                count++;
             }
         }
         return count;
@@ -1247,8 +1272,24 @@ public class EvalTaskService {
      */
     @Transactional(rollbackFor = Exception.class)
     public int scanDeadlines() {
+        return scanDeadlinesInternal(null);
+    }
+
+    /**
+     * 按单机构扫描评估截止提醒，严格限定 org_id。
+     *
+     * @param orgId 机构ID
+     * @return 发送条数
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int scanDeadlinesForOrg(Long orgId) {
+        return scanDeadlinesInternal(orgId);
+    }
+
+    private int scanDeadlinesInternal(Long orgId) {
         LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         List<EvalTask> tasks = taskMapper.selectList(new LambdaQueryWrapper<EvalTask>()
+                .eq(orgId != null, EvalTask::getOrgId, orgId)
                 .eq(EvalTask::getStatus, "DRAFT")
                 .isNotNull(EvalTask::getDeadline));
         int count = 0;
