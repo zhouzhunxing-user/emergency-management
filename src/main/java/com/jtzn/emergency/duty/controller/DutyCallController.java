@@ -63,6 +63,8 @@ public class DutyCallController {
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) String contactNumber,
             @RequestParam(defaultValue = "false") boolean missingNumber,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate shiftDate,
+            @RequestParam(required = false) Long shiftId,
             @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int size) {
         DutyCallQueryRequest param = new DutyCallQueryRequest();
         param.setChannel(channel);
@@ -72,6 +74,8 @@ public class DutyCallController {
         param.setKeyword(keyword);
         param.setContactNumber(contactNumber);
         param.setMissingNumber(missingNumber);
+        param.setShiftDate(shiftDate);
+        param.setShiftId(shiftId);
         return ApiResult.ok(dutyCallService.list(param, page, size));
     }
 
@@ -110,7 +114,7 @@ public class DutyCallController {
 
     /** 融合通信 / 语音识别 / 客服工单接入模式，避免值班员缺配置页权限报 403。 */
     @GetMapping("/integration-mode")
-    @PreAuthorize("hasAuthority('emg:duty:comm:list')")
+    @PreAuthorize("hasAnyAuthority('emg:duty:comm:list', 'emg:duty:complaint:dispatch', 'emg:duty:complaint:work')")
     public ApiResult<VoiceIntegrationModeVO> integrationMode() {
         return ApiResult.ok(dutyVoiceService.integrationMode());
     }

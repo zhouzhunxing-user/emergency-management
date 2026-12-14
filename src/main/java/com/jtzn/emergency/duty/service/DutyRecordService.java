@@ -140,7 +140,7 @@ public interface DutyRecordService extends IService<DutyRecord> {
     DutyRecordVO createFromSource(DutyRecordSourceCommand command);
 
     /**
-     * 外部系统接入（96122 客服工单推送、语音网关事件）登记台账记录。
+     * 外部系统接入（客服工单推送、语音网关事件）登记台账记录。
      * <p>
      * 与 {@link #createFromSource} 的差异：外部推送不携带 JWT 登录态，机构由入参显式指定，
      * 操作人为空时以「系统接入」留痕，且不做「含下级监管视图只读」与可读范围校验。

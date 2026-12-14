@@ -32,6 +32,7 @@ import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolTaskVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
 import com.jtzn.emergency.duty.service.DutyPatrolService;
 import com.jtzn.emergency.duty.service.DutyRecordService;
+import com.jtzn.emergency.duty.support.DutyShiftResolver;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
@@ -93,6 +94,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     private final DutyPatrolAttachmentMapper attachmentMapper;
     private final FileStorageService fileStorageService;
     private final ApprovalPort approvalPort;
+    private final DutyShiftResolver shiftResolver;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -100,11 +102,14 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     @Override
     public List<DutyPatrolTaskVO> list(DutyPatrolQueryRequest param) {
         DutyPatrolQueryRequest safeParam = param == null ? new DutyPatrolQueryRequest() : param;
+        boolean byShift = safeParam.getShiftDate() != null || safeParam.getShiftId() != null;
         LocalDate date = safeParam.getDate() == null ? LocalDate.now(BUSINESS_ZONE) : safeParam.getDate();
         LambdaQueryWrapper<DutyPatrolTask> wrapper = new LambdaQueryWrapper<DutyPatrolTask>()
                 .in(DutyPatrolTask::getOrgId, readableOrgIds())
-                .ge(DutyPatrolTask::getPlanTime, date.atStartOfDay())
-                .lt(DutyPatrolTask::getPlanTime, date.plusDays(1).atStartOfDay())
+                .eq(safeParam.getShiftDate() != null, DutyPatrolTask::getShiftDate, safeParam.getShiftDate())
+                .eq(safeParam.getShiftId() != null, DutyPatrolTask::getShiftId, safeParam.getShiftId())
+                .ge(!byShift, DutyPatrolTask::getPlanTime, date.atStartOfDay())
+                .lt(!byShift, DutyPatrolTask::getPlanTime, date.plusDays(1).atStartOfDay())
                 .orderByAsc(DutyPatrolTask::getPlanTime)
                 .orderByAsc(DutyPatrolTask::getTaskId);
         List<DutyPatrolTask> tasks = taskMapper.selectList(wrapper);
@@ -141,8 +146,18 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         return toVO(task, null);
     }
 
-    private void applyPlan(DutyPatrolTask task, DutyPatrolCreateRequest request) {
-        Long orgId = task.getOrgId();
+    /**
+     * 按计划时间补齐班次软归属快照。
+     */
+    private void fillShift(DutyPatrolTask task) {
+        DutyShiftResolver.ResolvedShift shift =
+                shiftResolver.resolve(task.getOrgId(), task.getPlanTime(), null);
+        task.setShiftId(shift.shiftId());
+        task.setShiftDate(shift.shiftDate());
+        task.setShiftName(shift.shiftName());
+    }
+
+    private void applyPlan(DutyPatrolTask task, DutyPatrolCreateRequest request) {        Long orgId = task.getOrgId();
         SysUser owner = requireOwner(request.getOwnerId(), orgId);
         DutyPatrolCamera camera = request.getCameraId() == null ? null : cameraMapper.selectOne(
                 new LambdaQueryWrapper<DutyPatrolCamera>().eq(DutyPatrolCamera::getCameraId, request.getCameraId())
@@ -155,6 +170,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         task.setPlaybackPath(camera == null ? null : camera.getPlaybackPath());
         task.setPatrolItem(request.getPatrolItem());
         task.setPlanTime(request.getPlanTime());
+        fillShift(task);
         task.setOwnerId(owner.getUserId());
         task.setOwnerName(owner.getNickName());
         String priority = StringUtils.hasText(request.getPriority()) ? request.getPriority() : "NORMAL";
@@ -588,6 +604,9 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         vo.setPointName(task.getPointName());
         vo.setPatrolItem(task.getPatrolItem());
         vo.setPlanTime(task.getPlanTime());
+        vo.setShiftId(task.getShiftId());
+        vo.setShiftDate(task.getShiftDate());
+        vo.setShiftName(task.getShiftName());
         vo.setOwnerId(task.getOwnerId());
         vo.setOwnerName(task.getOwnerName());
         vo.setTaskStatus(task.getTaskStatus());

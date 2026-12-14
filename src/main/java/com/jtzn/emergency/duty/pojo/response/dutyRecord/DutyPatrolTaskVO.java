@@ -3,6 +3,7 @@ package com.jtzn.emergency.duty.pojo.response.dutyRecord;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import lombok.Data;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
@@ -16,6 +17,15 @@ public class DutyPatrolTaskVO {
 
     /** 巡查点位 */
     private String pointName;
+
+    /** 所属班次ID */
+    private Long shiftId;
+
+    /** 所属班次日期（跨天夜班凌晨归前一日） */
+    private LocalDate shiftDate;
+
+    /** 班次名称快照 */
+    private String shiftName;
 
     /** 巡查内容 */
     private String patrolItem;

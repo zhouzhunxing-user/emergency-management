@@ -18,6 +18,7 @@ import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyCallVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyVoiceDetailVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.VoiceIntegrationModeVO;
 import com.jtzn.emergency.duty.service.DutyVoiceService;
+import com.jtzn.emergency.duty.support.DutyShiftResolver;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.integration.ExternalCapability;
 import com.jtzn.emergency.integration.IntegrationProperties;
@@ -79,6 +80,7 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
     private final FusionCommPort fusionCommPort;
     private final AsrSummaryPort asrSummaryPort;
     private final ObjectMapper objectMapper;
+    private final DutyShiftResolver shiftResolver;
 
     @Override
     public VoiceIntegrationModeVO integrationMode() {
@@ -122,6 +124,7 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
         call.setOrgId(currentOrg());
         call.setChannel("VOICE");
         call.setCallTime(LocalDateTime.now(BUSINESS_ZONE));
+        fillShift(call, call.getCallTime());
         call.setCallerName(callerName);
         call.setContactNumber(number);
         call.setCallSummary(abbreviate(summary, 500));
@@ -297,14 +300,24 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
 
     // ------------------------------------------------------------------ 内部方法
 
+    /**
+     * 补充班次软归属快照：按通话时间匹配当前机构启用班次。
+     */
+    private void fillShift(DutyCall call, LocalDateTime callTime) {
+        DutyShiftResolver.ResolvedShift shift = shiftResolver.resolve(call.getOrgId(), callTime, null);
+        call.setShiftId(shift.shiftId());
+        call.setShiftDate(shift.shiftDate());
+        call.setShiftName(shift.shiftName());
+    }
+
     private DutyCall createDispatcherCall(String direction, String voiceState, String summary,
-                                          String contactNumber, String note) {
-        Long operatorId = currentUser();
+                                          String contactNumber, String note) {        Long operatorId = currentUser();
         SysUser operator = userMapper.selectById(operatorId);
         DutyCall call = new DutyCall();
         call.setOrgId(currentOrg());
         call.setChannel("VOICE");
         call.setCallTime(LocalDateTime.now(BUSINESS_ZONE));
+        fillShift(call, call.getCallTime());
         call.setCallDirection(direction);
         call.setVoiceState(voiceState);
         call.setCallStatus("REGISTERED");
@@ -439,6 +452,9 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
         vo.setIntakeMode(call.getIntakeMode());
         vo.setEventCategory(call.getEventCategory());
         vo.setChannel(call.getChannel());
+        vo.setShiftId(call.getShiftId());
+        vo.setShiftDate(call.getShiftDate());
+        vo.setShiftName(call.getShiftName());
         vo.setCallTime(call.getCallTime());
         vo.setContactNumber(call.getContactNumber());
         vo.setCallerName(call.getCallerName());

@@ -4,7 +4,7 @@ import com.jtzn.emergency.duty.entity.DutyComplaint;
 import com.jtzn.emergency.integration.pojo.PortResult;
 
 /**
- * 客服工单系统（96122）端口：把本系统投诉办结结果回写外部客服。
+ * 客服工单系统端口：把本系统投诉办结结果回写外部客服。
  */
 public interface ComplaintWorkorderPort {
 

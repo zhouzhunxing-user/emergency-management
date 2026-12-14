@@ -18,7 +18,10 @@ import com.jtzn.emergency.duty.mapper.DutyTransferLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyTransferTaskMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyTransferActionRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyTransferCreateRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordSourceCommand;
+import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyTransferVO;
+import com.jtzn.emergency.duty.service.DutyRecordService;
 import com.jtzn.emergency.duty.service.DutyTransferService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
@@ -52,6 +55,7 @@ public class DutyTransferServiceImpl implements DutyTransferService {
     private final DutyTransferTaskMapper taskMapper;
     private final DutyTransferLogMapper logMapper;
     private final DutyCallMapper callMapper;
+    private final DutyRecordService recordService;
     private final SysUserMapper userMapper;
     private final OrgScopeService orgScopeService;
     private final ApprovalPort approvalPort;
@@ -119,11 +123,51 @@ public class DutyTransferServiceImpl implements DutyTransferService {
                 noticeService.receiversByPermission(task.getOrgId(), APPROVE), true);
         if (linkedCall != null) {
             // 一键转接咨诉：同一通电话标记为已受理，避免仍挂在「待登记」里重复提醒
+            if (linkedCall.getRecordId() == null) {
+                DutyRecordVO record = createCallRecord(linkedCall, candidate.userId());
+                task.setRecordId(record.getRecordId());
+                // 转接单先于记录创建入库，此处必须回写，确保 task.record_id 与通话表同步落库
+                taskMapper.updateById(task);
+                linkedCall.setRecordId(record.getRecordId());
+            } else {
+                task.setRecordId(linkedCall.getRecordId());
+            }
+            SysUser receiver = userMapper.selectById(userId());
             linkedCall.setCallStatus("REGISTERED");
             linkedCall.setReceiverId(userId());
+            linkedCall.setReceiverName(receiver == null ? null : receiver.getNickName());
             callMapper.updateById(linkedCall);
         }
         return detail(task.getTaskId());
+    }
+
+    /**
+     * 未登记来电转接咨诉时同步生成值守记录，保证沟通与台账不脱节。
+     *
+     * @param call       关联来电
+     * @param assigneeId 承办人ID
+     * @return 新建的值班记录
+     */
+    private DutyRecordVO createCallRecord(DutyCall call, Long assigneeId) {
+        DutyRecordSourceCommand command = new DutyRecordSourceCommand();
+        String summary = StringUtils.hasText(call.getCallSummary()) ? call.getCallSummary() : "来电转接咨诉";
+        command.setRecordType("PHONE");
+        command.setRecordTitle(abbreviate(
+                (StringUtils.hasText(call.getCallerName()) ? call.getCallerName() : "值班来电") + " · " + summary, 100));
+        command.setRecordContent(summary);
+        command.setSource(call.getChannel());
+        command.setSourceNo(StringUtils.hasText(call.getWorkOrderNo()) ? call.getWorkOrderNo() : call.getContactNumber());
+        command.setSourceSummary("CUSTOMER".equals(call.getChannel()) ? "客服转接咨诉" : "语音来电转接咨诉");
+        command.setSourceRefId(call.getCallId());
+        command.setHappenTime(call.getCallTime());
+        command.setContactName(call.getCallerName());
+        command.setContactPhone(call.getContactNumber());
+        command.setAssigneeId(assigneeId);
+        return recordService.createFromSource(command);
+    }
+
+    private String abbreviate(String value, int maxLength) {
+        return value.length() <= maxLength ? value : value.substring(0, maxLength) + "…";
     }
 
     @Override

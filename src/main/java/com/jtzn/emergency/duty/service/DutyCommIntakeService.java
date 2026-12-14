@@ -10,6 +10,7 @@ import com.jtzn.emergency.duty.mapper.DutyComplaintLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyComplaintMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordSourceCommand;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
+import com.jtzn.emergency.duty.support.DutyShiftResolver;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
@@ -56,6 +57,7 @@ public class DutyCommIntakeService {
     private final DutyComplaintMapper complaintMapper;
     private final DutyComplaintLogMapper complaintLogMapper;
     private final SysUserMapper userMapper;
+    private final DutyShiftResolver shiftResolver;
 
     /**
      * 直接登记投诉工单：同一事务创建来电、信息记录与投诉工单。
@@ -266,6 +268,16 @@ public class DutyCommIntakeService {
                                    Integer durationSeconds, String recordingRef, String summary) {
     }
 
+    /**
+     * 补充班次软归属快照：按业务发生时间匹配机构启用班次。
+     */
+    private void fillShift(DutyCall call, LocalDateTime callTime) {
+        DutyShiftResolver.ResolvedShift shift = shiftResolver.resolve(call.getOrgId(), callTime, null);
+        call.setShiftId(shift.shiftId());
+        call.setShiftDate(shift.shiftDate());
+        call.setShiftName(shift.shiftName());
+    }
+
     private DutyCall createCall(Long orgId, String channel, LocalDateTime callTime, String callerName,
                                 String contactNumber, String workOrderNo, String intakeMode,
                                 String callStatus, String sourceRecordId) {
@@ -273,6 +285,7 @@ public class DutyCommIntakeService {
         call.setOrgId(orgId);
         call.setChannel(channel);
         call.setCallTime(callTime);
+        fillShift(call, callTime);
         call.setCallerName(callerName);
         call.setContactNumber(contactNumber);
         call.setWorkOrderNo(workOrderNo);

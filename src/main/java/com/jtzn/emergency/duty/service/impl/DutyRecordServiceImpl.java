@@ -19,7 +19,6 @@ import com.jtzn.emergency.duty.entity.DutyPatrolTask;
 import com.jtzn.emergency.duty.entity.DutyRecord;
 import com.jtzn.emergency.duty.entity.DutyRecordAttachment;
 import com.jtzn.emergency.duty.entity.DutyRecordLog;
-import com.jtzn.emergency.duty.entity.DutyShift;
 import com.jtzn.emergency.duty.mapper.DutyGroupMapper;
 import com.jtzn.emergency.duty.mapper.DutyGroupMemberMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverItemMapper;
@@ -27,7 +26,6 @@ import com.jtzn.emergency.duty.mapper.DutyRecordAttachmentMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
-import com.jtzn.emergency.duty.mapper.DutyShiftMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordAddRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordLinkEventRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordAssignRequest;
@@ -43,6 +41,7 @@ import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordSummaryVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordTypeCountVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
 import com.jtzn.emergency.duty.service.DutyRecordService;
+import com.jtzn.emergency.duty.support.DutyShiftResolver;
 import com.jtzn.emergency.event.service.EventQueryService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanEvent;
@@ -125,7 +124,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
 
     private final SysUserRoleMapper userRoleMapper;
     private final SysUserMapper userMapper;
-    private final DutyShiftMapper shiftMapper;
+    private final DutyShiftResolver shiftResolver;
     private final DutyGroupMemberMapper groupMemberMapper;
     private final DutyGroupMapper groupMapper;
     private final DutyHandoverItemMapper handoverItemMapper;
@@ -915,40 +914,11 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
      * @param happenTime 发生时间
      */
     private void fillShift(DutyRecord entity, Long shiftId, LocalDateTime happenTime) {
-        DutyShift shift = null;
-        if (shiftId != null) {
-            DutyShift selected = shiftMapper.selectById(shiftId);
-            if (selected != null && Objects.equals(selected.getOrgId(), entity.getOrgId())) {
-                shift = selected;
-            }
-        }
-        if (shift == null) {
-            List<DutyShift> shifts = shiftMapper.selectList(new LambdaQueryWrapper<DutyShift>()
-                    .eq(DutyShift::getOrgId, entity.getOrgId())
-                    .eq(DutyShift::getStatus, 1)
-                    .orderByAsc(DutyShift::getSortOrder));
-            LocalTime time = happenTime.toLocalTime();
-            shift = shifts.stream().filter(item -> covers(item, time)).findFirst().orElse(null);
-        }
-        entity.setShiftId(shift == null ? null : shift.getShiftId());
-        entity.setShiftName(shift == null ? "未匹配班次" : shift.getShiftName());
-        LocalDate shiftDate = happenTime.toLocalDate();
-        // 跨天夜班次日凌晨段归属前一日值班日期
-        if (shift != null && Integer.valueOf(1).equals(shift.getCrossDay())
-                && shift.getEndTime() != null && happenTime.toLocalTime().isBefore(shift.getEndTime())) {
-            shiftDate = shiftDate.minusDays(1);
-        }
-        entity.setShiftDate(shiftDate);
-    }
-
-    private boolean covers(DutyShift shift, LocalTime time) {
-        if (shift.getStartTime() == null || shift.getEndTime() == null) {
-            return false;
-        }
-        if (Integer.valueOf(1).equals(shift.getCrossDay())) {
-            return !time.isBefore(shift.getStartTime()) || time.isBefore(shift.getEndTime());
-        }
-        return !time.isBefore(shift.getStartTime()) && time.isBefore(shift.getEndTime());
+        DutyShiftResolver.ResolvedShift shift =
+                shiftResolver.resolve(entity.getOrgId(), happenTime, shiftId);
+        entity.setShiftId(shift.shiftId());
+        entity.setShiftDate(shift.shiftDate());
+        entity.setShiftName(shift.shiftName());
     }
 
     /**

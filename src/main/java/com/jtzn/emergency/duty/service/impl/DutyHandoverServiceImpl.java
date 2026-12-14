@@ -12,6 +12,7 @@ import com.jtzn.emergency.duty.entity.DutyShift;
 import com.jtzn.emergency.duty.mapper.DutyHandoverAttachmentMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverItemMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverMapper;
+import com.jtzn.emergency.duty.mapper.DutyCallMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.duty.mapper.DutyShiftMapper;
@@ -108,6 +109,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     private final DutyHandoverAttachmentMapper attachmentMapper;
     private final DutyRecordMapper recordMapper;
     private final DutyPatrolTaskMapper patrolTaskMapper;
+    private final DutyCallMapper callMapper;
     private final DutyShiftMapper shiftMapper;
     private final SysOrgMapper orgMapper;
     private final SysRoleMenuMapper roleMenuMapper;
@@ -1037,6 +1039,9 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         int sortAfterPatrol = sort + total;
         total += collectPendingPatrolTasks(handover, activeIds, sort);
         sortAfterPatrol = sort + total;
+        // 待登记来电必须交班，否则下一班看不到尚未登记的来电
+        total += collectWaitingCalls(handover, activeIds, sortAfterPatrol);
+        sortAfterPatrol = sort + total;
         // 保障任务 / 转接咨诉 / 待办公文一并交班，彻底杜绝交接漏项
         total += collectOpenAssuranceTasks(handover, activeIds, sortAfterPatrol);
         sortAfterPatrol = sort + total;
@@ -1046,6 +1051,64 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         handover.setItemTotal(total);
         handover.setFocusTotal(focus);
         handoverMapper.updateById(handover);
+    }
+
+    /**
+     * 待登记来电一并交班：只汇总当前机构仍为 WAITING 的通话，
+     * 并排除已被其他在途交接单以 source = CALL 认领的来电，避免重复交接。
+     *
+     * @param handover          交接单
+     * @param activeHandoverIds 其它在途交接单
+     * @param sortOrder         起始排序
+     * @return 新增条数
+     */
+    private int collectWaitingCalls(DutyHandover handover, Set<Long> activeHandoverIds, int sortOrder) {
+        Set<Long> claimed = activeHandoverIds.isEmpty() ? Set.of()
+                : itemMapper.selectList(new LambdaQueryWrapper<DutyHandoverItem>()
+                        .in(DutyHandoverItem::getHandoverId, activeHandoverIds)
+                        .eq(DutyHandoverItem::getSource, "CALL")
+                        .isNotNull(DutyHandoverItem::getSourceRefId))
+                .stream().map(DutyHandoverItem::getSourceRefId).filter(Objects::nonNull).collect(Collectors.toSet());
+        List<com.jtzn.emergency.duty.entity.DutyCall> calls = callMapper.selectList(
+                new LambdaQueryWrapper<com.jtzn.emergency.duty.entity.DutyCall>()
+                        .eq(com.jtzn.emergency.duty.entity.DutyCall::getOrgId, handover.getOrgId())
+                        .eq(com.jtzn.emergency.duty.entity.DutyCall::getCallStatus, "WAITING")
+                        .orderByAsc(com.jtzn.emergency.duty.entity.DutyCall::getCallTime));
+        int count = 0;
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        for (com.jtzn.emergency.duty.entity.DutyCall call : calls) {
+            if (claimed.contains(call.getCallId())) {
+                continue;
+            }
+            DutyHandoverItem item = new DutyHandoverItem();
+            item.setHandoverId(handover.getHandoverId());
+            item.setSource("CALL");
+            item.setSourceRefId(call.getCallId());
+            item.setItemGroup("UNCLOSED");
+            item.setManualFlag(false);
+            item.setRecordNo(StringUtils.hasText(call.getWorkOrderNo())
+                    ? call.getWorkOrderNo() : "CALL-" + call.getCallId());
+            item.setRecordTitle((StringUtils.hasText(call.getCallerName()) ? call.getCallerName() : "未知来电")
+                    + " · " + (StringUtils.hasText(call.getCallSummary())
+                    ? abbreviate(call.getCallSummary(), 40) : "待登记通话"));
+            item.setRecordStatus("WAITING");
+            item.setOwnerName(call.getReceiverName());
+            item.setRemark(("CUSTOMER".equals(call.getChannel()) ? "客服" : "语音") + "来电尚未登记");
+            item.setFocusFlag(false);
+            item.setCheckedFlag(false);
+            item.setSortOrder(sortOrder++);
+            item.setCreateTime(now);
+            itemMapper.insert(item);
+            count++;
+        }
+        return count;
+    }
+
+    /**
+     * 截断长文本，避免交接事项标题超出列宽。
+     */
+    private String abbreviate(String value, int maxLength) {
+        return value.length() <= maxLength ? value : value.substring(0, maxLength) + "…";
     }
 
     /**

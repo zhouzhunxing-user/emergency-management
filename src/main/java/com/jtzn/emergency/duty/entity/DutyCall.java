@@ -8,6 +8,7 @@ import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
@@ -25,6 +26,15 @@ public class DutyCall extends BaseEntity {
 
     /** 所属机构ID */
     private Long orgId;
+
+    /** 所属班次ID */
+    private Long shiftId;
+
+    /** 所属班次日期（跨天夜班凌晨归前一日） */
+    private LocalDate shiftDate;
+
+    /** 班次名称快照 */
+    private String shiftName;
 
     /** 受理渠道：VOICE/CUSTOMER */
     private String channel;

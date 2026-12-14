@@ -3,6 +3,7 @@ package com.jtzn.emergency.duty.pojo.response.dutyRecord;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import lombok.Data;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
@@ -16,6 +17,15 @@ public class DutyCallVO {
 
     /** 渠道：VOICE/CUSTOMER */
     private String channel;
+
+    /** 所属班次ID */
+    private Long shiftId;
+
+    /** 所属班次日期（跨天夜班凌晨归前一日） */
+    private LocalDate shiftDate;
+
+    /** 班次名称快照 */
+    private String shiftName;
 
     /** 呼入时间 */
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")

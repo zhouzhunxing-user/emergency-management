@@ -27,6 +27,15 @@ public class DutyPatrolTask extends BaseEntity {
     /** 所属机构ID */
     private Long orgId;
 
+    /** 所属班次ID */
+    private Long shiftId;
+
+    /** 所属班次日期（跨天夜班凌晨归前一日） */
+    private LocalDate shiftDate;
+
+    /** 班次名称快照 */
+    private String shiftName;
+
     /** 巡查点位 */
     private String pointName;
 

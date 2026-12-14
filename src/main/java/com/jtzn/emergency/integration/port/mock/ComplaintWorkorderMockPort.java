@@ -14,7 +14,7 @@ import org.springframework.util.StringUtils;
 /**
  * 客服工单系统的模拟实现。
  * <p>
- * MOCK 模式生成回写内容并记出站审计（明确标注模拟），LIVE 模式未接真实 96122 时直接报错。
+ * MOCK 模式生成回写内容并记出站审计（明确标注模拟），LIVE 模式未接真实客服系统时直接报错。
  */
 @Service
 @RequiredArgsConstructor
@@ -35,7 +35,7 @@ public class ComplaintWorkorderMockPort implements ComplaintWorkorderPort {
         String feedback = StringUtils.hasText(ticket.getPublicFeedback())
                 ? ticket.getPublicFeedback() : "工单已办结";
         String content = "工单 " + orderNo + " 回写状态：" + ticket.getStatus() + "；对外反馈：" + feedback;
-        PortResult result = PortResult.simulated("回写内容已生成，未真正推送到 96122 客服系统");
+        PortResult result = PortResult.simulated("回写内容已生成，未真正推送到外部客服系统");
         outboundLogService.record(ExternalCapability.COMPLAINT_WORKORDER, "COMPLAINT_FEEDBACK",
                 ticket.getComplaintId(), orderNo, content, result);
         return result;

@@ -20,6 +20,6 @@ public interface DutyComplaintService {
     /** 直接登记投诉工单，同事务创建来电、信息记录与投诉单。 */
     DutyComplaintVO.Detail registerDirect(DutyComplaintDirectRequest request);
 
-    /** 模拟接收 96122 客服工单（仅 MOCK 模式）。 */
+    /** 模拟接收客服工单（仅 MOCK 模式）。 */
     DutyComplaintVO.Detail simulatePush();
 }

@@ -15,4 +15,10 @@ public class DutyPatrolQueryRequest {
 
     /** TODO/RECTIFYING/ACCEPTED */
     private String taskStatus;
+
+    /** 按班次日期筛选（跨天夜班凌晨归前一日），传入时优先于 date */
+    private LocalDate shiftDate;
+
+    /** 按班次ID筛选 */
+    private Long shiftId;
 }

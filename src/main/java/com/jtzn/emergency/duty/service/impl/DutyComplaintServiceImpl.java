@@ -362,9 +362,9 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         record.setWorkOrderNo(orderNo);
         record.setCallTime(LocalDateTime.now(BUSINESS_ZONE)
                 .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
-        record.setCallerName("96122模拟来电人");
-        // 5 位随机后缀用线程本地随机数，System.nanoTime() 取模在并发下分布不均且易撞号
-        record.setContactNumber("96122" + String.format("%05d", ThreadLocalRandom.current().nextInt(100000)));
+        record.setCallerName("客服模拟来电人");
+        // 8 位随机后缀用线程本地随机数，System.nanoTime() 取模在并发下分布不均且易撞号
+        record.setContactNumber("138" + String.format("%08d", ThreadLocalRandom.current().nextInt(100000000)));
         record.setTitle("收费站通行服务投诉");
         record.setContent("司乘反映出口车道排队时间较长，要求核实放行效率并反馈处理结果。");
         IngestResult ingest = complaintWorkorderInboundHandler.handle(List.of(record),
@@ -408,9 +408,9 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         ticket.setCallbackRemark(remark != null && remark.length() > 500 ? remark.substring(0, 500) : remark);
     }
 
-    /** 生成不与存量冲突的 96122 模拟工单号 */
+    /** 生成不与存量冲突的客服模拟工单号 */
     private String nextSimulatedOrderNo(Long orgId) {
-        String base = "96122-" + LocalDateTime.now(BUSINESS_ZONE)
+        String base = "KF-" + LocalDateTime.now(BUSINESS_ZONE)
                 .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
         String orderNo = base;
         int suffix = 1;

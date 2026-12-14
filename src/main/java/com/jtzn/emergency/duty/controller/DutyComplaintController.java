@@ -23,7 +23,7 @@ public class DutyComplaintController {
     private final DutyComplaintService service;
 
     @GetMapping("/emgDutyComplaint/list")
-    @PreAuthorize("hasAuthority('emg:duty:comm:list')")
+    @PreAuthorize("hasAnyAuthority('emg:duty:comm:list', 'emg:duty:complaint:dispatch', 'emg:duty:complaint:work')")
     public ApiResult<PageResult<DutyComplaint>> list(@RequestParam(required = false) String status,
             @RequestParam(required = false) String keyword, @RequestParam(defaultValue = "false") boolean mine,
             @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int size) {
@@ -31,7 +31,7 @@ public class DutyComplaintController {
     }
 
     @GetMapping("/emgDutyComplaint/{id}")
-    @PreAuthorize("hasAuthority('emg:duty:comm:list')")
+    @PreAuthorize("hasAnyAuthority('emg:duty:comm:list', 'emg:duty:complaint:dispatch', 'emg:duty:complaint:work')")
     public ApiResult<DutyComplaintVO.Detail> detail(@PathVariable Long id) {
         return ApiResult.ok(service.detail(id));
     }
@@ -51,7 +51,7 @@ public class DutyComplaintController {
         return ApiResult.ok(service.registerDirect(request));
     }
 
-    /** 模拟接收 96122 客服工单，仅 MOCK 模式可用。 */
+    /** 模拟接收客服工单，仅 MOCK 模式可用。 */
     @PostMapping("/emgDutyComplaint/simulate-push")
     @PreAuthorize("hasAuthority('emg:duty:complaint:dispatch')")
     public ApiResult<DutyComplaintVO.Detail> simulatePush(HttpServletResponse response) {
@@ -60,7 +60,7 @@ public class DutyComplaintController {
     }
 
     @PostMapping("/emgDutyComplaint/{id}/actions")
-    @PreAuthorize("hasAuthority('emg:duty:comm:list') and hasAnyAuthority('emg:duty:complaint:dispatch','emg:duty:complaint:work')")
+    @PreAuthorize("hasAnyAuthority('emg:duty:complaint:dispatch','emg:duty:complaint:work')")
     public ApiResult<DutyComplaintVO.ActionResult> act(@PathVariable Long id, @Valid @RequestBody DutyComplaintActionRequest request,
                                                        HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");

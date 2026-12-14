@@ -558,7 +558,7 @@ public class DashboardServiceImpl implements DashboardService {
                     .eq(DutyTransferTask::getOrgId, orgId)
                     .eq(DutyTransferTask::getStatus, "PENDING_APPROVAL"));
             addTodo(vo, "transfer-approve", "转接咨诉待审批", "咨询转办、工作协调与事项转接", count,
-                    "/duty/records?transfers=1&transferStatus=PENDING_APPROVAL");
+                    "/duty/communications?tab=TRANSFER&transferStatus=PENDING_APPROVAL");
         }
         if (authorities.contains("emg:duty:transfer:work")) {
             long count = transferTaskMapper.selectCount(new LambdaQueryWrapper<DutyTransferTask>()
@@ -566,7 +566,7 @@ public class DashboardServiceImpl implements DashboardService {
                     .in(DutyTransferTask::getStatus, List.of("ASSIGNED", "IN_PROGRESS"))
                     .eq(DutyTransferTask::getAssigneeId, userId));
             addTodo(vo, "transfer-work", "转接咨诉待办理", "按办理要求反馈承办结果", count,
-                    "/duty/records?transfers=1&transferMine=1");
+                    "/duty/communications?tab=TRANSFER&transferMine=1");
         }
         if (authorities.contains("emg:duty:complaint:dispatch")
                 && authorities.contains("emg:duty:comm:list")) {

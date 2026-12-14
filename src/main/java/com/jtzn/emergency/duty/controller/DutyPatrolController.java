@@ -51,10 +51,14 @@ public class DutyPatrolController {
     @GetMapping("/list")
     @PreAuthorize("hasAuthority('emg:duty:patrol:list')")
     public ApiResult<List<DutyPatrolTaskVO>> list(@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
-                                                  @RequestParam(required = false) String taskStatus) {
+                                                  @RequestParam(required = false) String taskStatus,
+                                                  @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate shiftDate,
+                                                  @RequestParam(required = false) Long shiftId) {
         DutyPatrolQueryRequest param = new DutyPatrolQueryRequest();
         param.setDate(date);
         param.setTaskStatus(taskStatus);
+        param.setShiftDate(shiftDate);
+        param.setShiftId(shiftId);
         return ApiResult.ok(dutyPatrolService.list(param));
     }
 

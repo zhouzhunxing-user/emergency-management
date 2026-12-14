@@ -23,6 +23,7 @@ import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
 import com.jtzn.emergency.duty.service.DutyCallService;
 import com.jtzn.emergency.duty.service.DutyComplaintService;
 import com.jtzn.emergency.duty.service.DutyRecordService;
+import com.jtzn.emergency.duty.support.DutyShiftResolver;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
@@ -60,20 +61,26 @@ public class DutyCallServiceImpl implements DutyCallService {
     private final SysUserRoleMapper userRoleMapper;
     private final OrgScopeService orgScopeService;
     private final ObjectMapper objectMapper;
+    private final DutyShiftResolver shiftResolver;
 
     @Override
     public PageResult<DutyCallVO> list(DutyCallQueryRequest param, int page, int size) {
+        boolean byShift = param.getShiftDate() != null || param.getShiftId() != null;
         LocalDate date = param.getDate() == null ? LocalDate.now(BUSINESS_ZONE) : param.getDate();
         LocalDate end = param.getEndDate() == null ? date : param.getEndDate();
-        validateCallRange(date, end, 1);
+        if (!byShift) {
+            validateCallRange(date, end, 1);
+        }
         String number = validateContactNumber(param.getContactNumber());
         if (param.isMissingNumber() && number != null) throw new ServiceException("号码与无号码条件不能同时使用");
         String keyword = blankToNull(param.getKeyword());
         if (keyword != null && keyword.length() > 100) throw new ServiceException("关键词不能超过100字");
         LambdaQueryWrapper<DutyCall> wrapper = new LambdaQueryWrapper<DutyCall>()
                 .in(DutyCall::getOrgId, readableOrgIds())
-                .ge(DutyCall::getCallTime, date.atStartOfDay())
-                .lt(DutyCall::getCallTime, end.plusDays(1).atStartOfDay())
+                .eq(param.getShiftDate() != null, DutyCall::getShiftDate, param.getShiftDate())
+                .eq(param.getShiftId() != null, DutyCall::getShiftId, param.getShiftId())
+                .ge(!byShift, DutyCall::getCallTime, date.atStartOfDay())
+                .lt(!byShift, DutyCall::getCallTime, end.plusDays(1).atStartOfDay())
                 .eq(StringUtils.hasText(param.getChannel()), DutyCall::getChannel, param.getChannel())
                 .eq(StringUtils.hasText(param.getCallStatus()), DutyCall::getCallStatus, param.getCallStatus());
         if (number != null) wrapper.apply("TRIM(contact_number) = {0}", number);
@@ -140,6 +147,7 @@ public class DutyCallServiceImpl implements DutyCallService {
         call.setOrgId(requireCurrentOrgId());
         call.setChannel(request.channel());
         call.setCallTime(request.callTime());
+        fillShift(call, request.callTime());
         call.setCallerName(blankToNull(request.callerName()));
         call.setContactNumber(number);
         call.setWorkOrderNo("CUSTOMER".equals(request.channel()) ? order : null);
@@ -305,6 +313,9 @@ public class DutyCallServiceImpl implements DutyCallService {
         vo.setCreateTime(call.getCreateTime());
         vo.setUpdateTime(call.getUpdateTime());
         vo.setChannel(call.getChannel());
+        vo.setShiftId(call.getShiftId());
+        vo.setShiftDate(call.getShiftDate());
+        vo.setShiftName(call.getShiftName());
         vo.setCallTime(call.getCallTime());
         vo.setContactNumber(call.getContactNumber());
         vo.setCallerName(call.getCallerName());
@@ -344,5 +355,15 @@ public class DutyCallServiceImpl implements DutyCallService {
 
     private String nullToEmpty(String value) {
         return value == null ? "" : value;
+    }
+
+    /**
+     * 补充班次软归属快照：按来电时间匹配当前机构启用班次。
+     */
+    private void fillShift(DutyCall call, LocalDateTime callTime) {
+        DutyShiftResolver.ResolvedShift shift = shiftResolver.resolve(call.getOrgId(), callTime, null);
+        call.setShiftId(shift.shiftId());
+        call.setShiftDate(shift.shiftDate());
+        call.setShiftName(shift.shiftName());
     }
 }
