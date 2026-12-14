@@ -148,6 +148,18 @@ public class PlanEventController {
         return ApiResult.ok();
     }
 
+    /**
+     * 机构协同联动参考：按事件类别匹配应急机构协同台账，供处置方案展示。
+     *
+     * @param id 事件ID
+     * @return 协同关系列表
+     */
+    @GetMapping("/{id}/synergy-links")
+    @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:event:view', 'plan:doc:list')")
+    public ApiResult<List<Map<String, Object>>> synergyLinks(@PathVariable Long id) {
+        return ApiResult.ok(eventService.synergyLinks(id));
+    }
+
     @GetMapping("/{id}/timeline")
     @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:trace:view')")
     public ApiResult<List<PlanEventLog>> timeline(@PathVariable Long id) {

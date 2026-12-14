@@ -1,6 +1,7 @@
 package com.jtzn.emergency.duty.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.duty.entity.DutyAttendanceApplication;
 import com.jtzn.emergency.duty.entity.DutyGroup;
 import com.jtzn.emergency.duty.entity.DutyGroupMember;
@@ -93,6 +94,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
     private static final String STATUS_DRAFT = "DRAFT";
     private static final String STATUS_PUBLISHED = "PUBLISHED";
 
+    private final BizScope bizScope;
     private final DutyGroupMapper groupMapper;
     private final DutyGroupMemberMapper groupMemberMapper;
     private final DutyScheduleMapper scheduleMapper;
@@ -1998,7 +2000,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
     }
 
     private Long currentOrgId() {
-        return SecurityUtils.getCurrentOrgId()
-                .orElseThrow(() -> new AccessDeniedException("当前机构信息缺失"));
+        // 统一委托 BizScope
+        return bizScope.currentOrgId();
     }
 }

@@ -11,6 +11,9 @@ import com.jtzn.emergency.evaluation.entity.EvalLossStandard;
 import com.jtzn.emergency.evaluation.entity.EvalReward;
 import com.jtzn.emergency.evaluation.entity.EvalRewardLog;
 import com.jtzn.emergency.evaluation.entity.EvalSetting;
+import com.jtzn.emergency.evaluation.entity.EvalIndicator;
+import com.jtzn.emergency.evaluation.entity.EvalIndicatorSystem;
+import com.jtzn.emergency.evaluation.entity.EvalScore;
 import com.jtzn.emergency.evaluation.entity.EvalTask;
 import com.jtzn.emergency.evaluation.mapper.EvalCostItemMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalLossItemMapper;
@@ -24,6 +27,7 @@ import com.jtzn.emergency.event.entity.EventOutcome;
 import com.jtzn.emergency.event.mapper.EventOutcomeMapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanDisposal;
+import com.jtzn.emergency.plan.entity.PlanEvent;
 import com.jtzn.emergency.plan.mapper.PlanDisposalMapper;
 import com.jtzn.emergency.plan.mapper.PlanEventMapper;
 import com.jtzn.emergency.resource.entity.ResourceCategory;
@@ -89,6 +93,10 @@ public class EvalLossService {
     private final SysUserMapper userMapper;
     private final BizScope bizScope;
     private final ObjectMapper objectMapper;
+    private final com.jtzn.emergency.evaluation.mapper.EvalIndicatorMapper indicatorMapper;
+    private final com.jtzn.emergency.evaluation.mapper.EvalScoreMapper scoreMapper;
+    private final EvalScoreEngine scoreEngine;
+    private final com.jtzn.emergency.evaluation.mapper.EvalIndicatorSystemMapper indicatorSystemMapper;
 
     public record CostInput(Long costItemId, String category, String itemName, String spec, BigDecimal quantity,
                             String unit, BigDecimal unitPrice, String sourceType, String sourceRef,
@@ -573,6 +581,152 @@ public class EvalLossService {
     }
 
     // ------------------------------------------------------------------ 奖励与责任
+    /**
+     * 同事件处置效果摘要：读取 EFFECT 评估任务的总分、等级与各维度得分，标出低于 70% 的薄弱维度。
+     * <p>
+     * 供灾害损失「奖励与责任」页顶部展示，让奖惩建议有据可依，而不是拍脑袋填写。
+     *
+     * @param taskId 灾害损失评估任务ID
+     * @return 摘要，同事件没有处置效果评估时 available=false
+     */
+    public Map<String, Object> effectSummary(Long taskId) {
+        EvalTask lossTask = requireLossTask(taskId);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("available", false);
+        result.put("eventId", lossTask.getEventId());
+        List<EvalTask> effects = taskMapper.selectList(new LambdaQueryWrapper<EvalTask>()
+                .eq(EvalTask::getEventId, lossTask.getEventId())
+                .eq(EvalTask::getEvalType, "EFFECT")
+                .ne(EvalTask::getStatus, "CANCELLED")
+                .orderByDesc(EvalTask::getTaskId));
+        if (effects.isEmpty()) {
+            return result;
+        }
+        EvalTask effect = effects.get(0);
+        List<EvalIndicator> dimensions = indicatorMapper.selectList(new LambdaQueryWrapper<EvalIndicator>()
+                .eq(EvalIndicator::getSystemId, effect.getIndicatorSystemId())
+                .isNull(EvalIndicator::getParentId)
+                .orderByAsc(EvalIndicator::getSortOrder));
+        Map<Long, EvalScore> scores = scoreMapper.selectList(new LambdaQueryWrapper<EvalScore>()
+                        .eq(EvalScore::getTaskId, effect.getTaskId())).stream()
+                .collect(java.util.stream.Collectors.toMap(EvalScore::getIndicatorId, item -> item, (a, b) -> a));
+        EvalIndicatorSystem system = effect.getIndicatorSystemId() == null ? null
+                : indicatorSystemMapper.selectById(effect.getIndicatorSystemId());
+        EvalScoreEngine.Summary summary = scoreEngine.calculate(dimensions, scores,
+                system == null ? null : system.getGradeConfig());
+        List<Map<String, Object>> dimensionRows = new ArrayList<>();
+        List<String> weakNames = new ArrayList<>();
+        for (EvalIndicator dimension : dimensions) {
+            BigDecimal score = summary.dimensionScores().get(dimension.getIndicatorId());
+            if (score == null) {
+                continue;
+            }
+            boolean weak = score.compareTo(BigDecimal.valueOf(70)) < 0;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("indicatorId", dimension.getIndicatorId());
+            row.put("name", dimension.getIndicatorName());
+            row.put("weight", dimension.getWeight());
+            row.put("score", score);
+            row.put("weak", weak);
+            dimensionRows.add(row);
+            if (weak) {
+                weakNames.add(dimension.getIndicatorName() + "（" + score + " 分）");
+            }
+        }
+        result.put("available", true);
+        result.put("taskId", effect.getTaskId());
+        result.put("taskNo", effect.getTaskNo());
+        result.put("title", effect.getTitle());
+        result.put("status", effect.getStatus());
+        result.put("totalScore", summary.totalScore());
+        result.put("grade", summary.grade());
+        result.put("dimensions", dimensionRows);
+        result.put("weakDimensions", weakNames);
+        result.put("weakCount", weakNames.size());
+        return result;
+    }
+
+    /**
+     * 依据同事件处置效果评估自动生成奖惩建议草案（不落库，供人工确认调整后入库）。
+     * <p>
+     * 规则：总分 ≥ 85 或存在满分维度 → 生成奖励建议；存在低于 60 分的维度 → 生成责任整改建议。
+     *
+     * @param taskId 灾害损失评估任务ID
+     * @return 建议草案列表
+     */
+    public List<Map<String, Object>> suggestRewards(Long taskId) {
+        Map<String, Object> summary = effectSummary(taskId);
+        List<Map<String, Object>> drafts = new ArrayList<>();
+        if (!Boolean.TRUE.equals(summary.get("available"))) {
+            return drafts;
+        }
+        EvalTask lossTask = requireLossTask(taskId);
+        PlanEvent event = eventMapper.selectById(lossTask.getEventId());
+        String targetName = event == null || !StringUtils.hasText(event.getOrgName())
+                ? bizScope.orgName(lossTask.getOrgId()) : event.getOrgName();
+        BigDecimal total = (BigDecimal) summary.get("totalScore");
+        String grade = (String) summary.get("grade");
+        String eventTitle = event == null ? "该事件" : event.getTitle();
+
+        boolean fullMark = false;
+        String fullMarkName = null;
+        List<Map<String, Object>> weakDims = new ArrayList<>();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> dimensions = (List<Map<String, Object>>) summary.get("dimensions");
+        for (Map<String, Object> row : dimensions) {
+            BigDecimal score = (BigDecimal) row.get("score");
+            if (score != null && score.compareTo(BigDecimal.valueOf(100)) >= 0) {
+                fullMark = true;
+                fullMarkName = String.valueOf(row.get("name"));
+            }
+            if (score != null && score.compareTo(BigDecimal.valueOf(60)) < 0) {
+                weakDims.add(row);
+            }
+        }
+        if (total != null && total.compareTo(BigDecimal.valueOf(85)) >= 0) {
+            drafts.add(rewardDraft("REWARD", "UNIT", targetName,
+                    eventTitle + "处置效果评估总分 " + total + " 分（" + grade + "），指挥调度与协同处置成效突出",
+                    "处置效果评估总分 ≥ 85 分",
+                    "建议通报表扬并给予专项奖励"));
+        } else if (fullMark) {
+            drafts.add(rewardDraft("REWARD", "UNIT", targetName,
+                    eventTitle + "处置效果评估中「" + fullMarkName + "」维度满分",
+                    "处置效果评估「" + fullMarkName + "」维度得分 100 分",
+                    "建议对相关岗位予以通报表扬"));
+        }
+        for (Map<String, Object> row : weakDims) {
+            drafts.add(rewardDraft("DUTY", "UNIT", targetName,
+                    eventTitle + "处置效果评估中「" + row.get("name") + "」维度仅 "
+                            + row.get("score") + " 分，低于 60 分",
+                    "处置效果评估「" + row.get("name") + "」维度得分 < 60 分",
+                    "建议核实原因，形成整改责任清单并限期闭环"));
+        }
+        return drafts;
+    }
+
+    /**
+     * 组装一条奖惩建议草案。
+     *
+     * @param kind       类型 REWARD 奖励 / DUTY 责任
+     * @param targetType 对象类型 UNIT / PERSON
+     * @param targetName 对象名称
+     * @param deed       主要事迹或问题
+     * @param basis      依据
+     * @param measure    建议措施
+     * @return 草案
+     */
+    private Map<String, Object> rewardDraft(String kind, String targetType, String targetName,
+                                            String deed, String basis, String measure) {
+        Map<String, Object> draft = new LinkedHashMap<>();
+        draft.put("kind", kind);
+        draft.put("targetType", targetType);
+        draft.put("targetName", targetName);
+        draft.put("deed", deed);
+        draft.put("basis", basis);
+        draft.put("measure", measure);
+        return draft;
+    }
+
     public List<EvalReward> rewardList(Long taskId) {
         // 先校验任务存在、为损失评估且在当前可读范围，防止跨机构按 taskId 探测奖励（IDOR）
         requireLossTask(taskId);

@@ -1,6 +1,7 @@
 package com.jtzn.emergency.duty.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.duty.entity.DutyAttendance;
 import com.jtzn.emergency.duty.entity.DutyAttendanceApplication;
 import com.jtzn.emergency.duty.entity.DutyAttendanceRule;
@@ -66,6 +67,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     private static final String NOT_SYNCED = "NOT_SYNCED";
     private static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Shanghai");
 
+    private final BizScope bizScope;
     private final DutyAttendanceMapper attendanceMapper;
     private final DutyAttendanceSyncLogMapper syncLogMapper;
     private final SysUserMapper userMapper;
@@ -776,7 +778,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     }
 
     private Long currentOrgId() {
-        return SecurityUtils.getCurrentOrgId()
-                .orElseThrow(() -> new AccessDeniedException("当前机构信息缺失"));
+        // 统一委托 BizScope
+        return bizScope.currentOrgId();
     }
 }

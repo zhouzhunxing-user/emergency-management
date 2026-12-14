@@ -3,13 +3,17 @@ package com.jtzn.emergency.resource.service;
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.common.attachment.AttachmentBizType;
+import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalPort;
 import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.common.notice.NoticeService;
 import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.common.attachment.service.AttachmentService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.system.entity.SysOrg;
+import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
+import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.integration.pojo.PortResult;
 import com.jtzn.emergency.integration.port.CrossProvinceSharePort;
 import com.jtzn.emergency.resource.entity.KnowledgeDoc;
@@ -65,6 +69,8 @@ public class ResourceKnowledgeService {
     private final SysOrgMapper sysOrgMapper;
     private final NoticeService noticeService;
     private final CommonTemplateService templateService;
+    private final ApprovalPort approvalPort;
+    private final SysUserMapper sysUserMapper;
 
     // ------------------------------------------------------------------ 文献
 
@@ -152,6 +158,10 @@ public class ResourceKnowledgeService {
         }
         doc.setDocStatus("PENDING");
         docMapper.updateById(doc);
+        writeDocApproval(doc, "SUBMIT", "DRAFT", "PENDING", null);
+        // 提交审核：通知具备文献审核权限的人员（排除本人，允许自审但不自己提醒自己）
+        notifyDocFlow(doc, "已提交审核，等待审核", "PENDING",
+                noticeService.receiversByPermission(doc.getOrgId(), "resource:knowledge:review"), true);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -172,6 +182,107 @@ public class ResourceKnowledgeService {
         }
         docMapper.updateById(doc);
         appendVersion(doc, approved ? "审核通过并发布" : "审核退回", doc.getDocStatus());
+        writeDocApproval(doc, approved ? "APPROVE" : "REJECT", "PENDING", doc.getDocStatus(), remark);
+        notifyDocFlow(doc, approved ? "审核通过并已发布" : "审核退回：" + (remark == null ? "请修订后重新提交" : remark),
+                doc.getDocStatus(), authorUserIds(doc), false);
+    }
+
+    /**
+     * 写知识文献统一审批留痕。
+     *
+     * @param doc        文献
+     * @param action     动作
+     * @param fromStatus 动作前状态
+     * @param toStatus   动作后状态
+     * @param remark     审核意见
+     */
+    private void writeDocApproval(KnowledgeDoc doc, String action, String fromStatus, String toStatus, String remark) {
+        ApprovalCommand cmd = ApprovalCommand.builder()
+                .orgId(doc.getOrgId())
+                .bizType("KNOWLEDGE_DOC")
+                .bizId(doc.getDocId())
+                .bizNo("KN-" + doc.getDocId())
+                .bizTitle(doc.getTitle())
+                .fromStatus(fromStatus)
+                .toStatus(toStatus)
+                .operatorId(support.userId())
+                .operatorName(support.userName())
+                .remark(remark)
+                .build();
+        switch (action) {
+            case "SUBMIT" -> approvalPort.submit(cmd);
+            case "APPROVE" -> approvalPort.approve(cmd);
+            default -> approvalPort.reject(cmd);
+        }
+    }
+
+    /**
+     * 知识文献流转站内信（提交审核 / 审核结果），失败不影响主流程。
+     *
+     * @param doc         文献
+     * @param action      动作描述
+     * @param status      当前状态
+     * @param receivers   接收人
+     * @param excludeSelf 是否排除当前操作人
+     */
+    private void notifyDocFlow(KnowledgeDoc doc, String action, String status, java.util.List<Long> receivers,
+                               boolean excludeSelf) {
+        if (receivers == null || receivers.isEmpty()) {
+            return;
+        }
+        java.util.Set<Long> targets = new java.util.LinkedHashSet<>(receivers);
+        if (excludeSelf) {
+            targets.remove(support.userId());
+        }
+        targets.remove(null);
+        if (targets.isEmpty()) {
+            return;
+        }
+        try {
+            Map<String, String> vars = new LinkedHashMap<>();
+            vars.put("orgName", support.orgName(doc.getOrgId()));
+            vars.put("docTitle", doc.getTitle());
+            vars.put("docNo", "KN-" + doc.getDocId());
+            vars.put("action", action);
+            String title = templateService.title(doc.getOrgId(), "KNOWLEDGE_AUDIT_FLOW", vars);
+            if (!StringUtils.hasText(title)) {
+                return;
+            }
+            noticeService.push(NoticeMessage.builder()
+                    .sceneCode("KNOWLEDGE_AUDIT_FLOW")
+                    .orgId(doc.getOrgId())
+                    .bizType("KNOWLEDGE_DOC")
+                    .bizId(doc.getDocId())
+                    .bizPath("/resource/knowledge?docId=" + doc.getDocId())
+                    .title(title)
+                    .content(templateService.content(doc.getOrgId(), "KNOWLEDGE_AUDIT_FLOW", vars))
+                    .dedupKey("KNOWLEDGE_FLOW:" + doc.getDocId() + ":" + status)
+                    .receiverIds(new ArrayList<>(targets))
+                    .build());
+        } catch (RuntimeException ex) {
+            log.warn("知识文献通知失败：docId={}", doc.getDocId(), ex);
+        }
+    }
+
+    /**
+     * 文献作者账号：优先按创建人，其次按维护人姓名在本机构匹配启用账号。
+     *
+     * @param doc 文献
+     * @return 用户ID列表
+     */
+    private java.util.List<Long> authorUserIds(KnowledgeDoc doc) {
+        if (doc.getCreateBy() != null) {
+            return java.util.List.of(doc.getCreateBy());
+        }
+        if (!StringUtils.hasText(doc.getOwnerName())) {
+            return java.util.List.of();
+        }
+        SysUser user = sysUserMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getOrgId, doc.getOrgId())
+                .eq(SysUser::getNickName, doc.getOwnerName())
+                .eq(SysUser::getStatus, 1)
+                .last("LIMIT 1"));
+        return user == null ? java.util.List.of() : java.util.List.of(user.getUserId());
     }
 
     @Transactional(rollbackFor = Exception.class)

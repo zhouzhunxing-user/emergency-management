@@ -3,6 +3,7 @@ package com.jtzn.emergency.common.approval;
 import com.jtzn.emergency.common.ApiResult;
 import com.jtzn.emergency.common.scope.BizScope;
 import jakarta.annotation.Resource;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -48,7 +49,9 @@ public class ApprovalController {
                 .filter(Objects::nonNull)
                 .allMatch(readable::contains);
         if (!allowed) {
-            bizScope.assertReadable(records.get(0).getOrgId());
+            // 混合机构：只要存在任一条不在可读范围内的记录就整体拒绝，
+            // 绝不「只看第一条」放行，否则会连带泄露其它机构的审批意见与操作人。
+            throw new AccessDeniedException("无权访问该审批历史");
         }
         return ApiResult.ok(records);
     }

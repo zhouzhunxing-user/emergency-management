@@ -1,27 +1,25 @@
 package com.jtzn.emergency.resource.service;
 
-import com.jtzn.emergency.security.SecurityUtils;
-import com.jtzn.emergency.system.entity.SysOrg;
-import com.jtzn.emergency.system.entity.SysUser;
-import com.jtzn.emergency.system.mapper.SysOrgMapper;
-import com.jtzn.emergency.system.mapper.SysUserMapper;
+import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
-import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashSet;
 import java.util.Set;
 
 /**
  * 应急资源模块的机构范围与操作人支撑。
+ * <p>
+ * 范围与身份判定<b>全部委托统一底座 {@link BizScope}</b>，本类只保留资源模块特有的
+ * 「可访问机构（跨机构调拨选调入方）」能力，避免与 {@code common.scope} 出现第二套实现。
  */
 @Component
 @RequiredArgsConstructor
 public class ResourceSupport {
 
+    private final BizScope bizScope;
     private final OrgScopeService orgScopeService;
-    private final SysOrgMapper orgMapper;
-    private final SysUserMapper userMapper;
 
     /**
      * 当前登录机构。
@@ -29,8 +27,7 @@ public class ResourceSupport {
      * @return 机构ID
      */
     public Long currentOrgId() {
-        return SecurityUtils.getCurrentOrgId()
-                .orElseThrow(() -> new AccessDeniedException("未获取到当前机构"));
+        return bizScope.currentOrgId();
     }
 
     /**
@@ -39,8 +36,7 @@ public class ResourceSupport {
      * @return 机构ID集合
      */
     public Set<Long> readableOrgIds() {
-        Long orgId = currentOrgId();
-        return includeChildren() ? orgScopeService.getOrgAndDescendantIds(orgId) : Set.of(orgId);
+        return new LinkedHashSet<>(bizScope.readableOrgIds());
     }
 
     /**
@@ -49,7 +45,7 @@ public class ResourceSupport {
      * @return 是否含下级
      */
     public boolean includeChildren() {
-        return SecurityUtils.getCurrentIncludeChildren().orElse(false);
+        return bizScope.includeChildren();
     }
 
     /**
@@ -62,12 +58,28 @@ public class ResourceSupport {
     }
 
     /**
+     * 校验机构在可读范围内。
+     *
+     * @param orgId 机构ID
+     */
+    public void assertReadable(Long orgId) {
+        bizScope.assertReadable(orgId);
+    }
+
+    /**
      * 写操作只允许本级，含下级视图只读。
      */
     public void assertLocalWrite() {
-        if (includeChildren()) {
-            throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再操作");
-        }
+        bizScope.assertLocalWrite();
+    }
+
+    /**
+     * 校验可写机构：本级可写，含下级只读。
+     *
+     * @param orgId 机构ID
+     */
+    public void assertWritable(Long orgId) {
+        bizScope.assertWritable(orgId);
     }
 
     /**
@@ -76,8 +88,7 @@ public class ResourceSupport {
      * @return 用户ID
      */
     public Long userId() {
-        return SecurityUtils.getCurrentUserId()
-                .orElseThrow(() -> new AccessDeniedException("未获取到当前登录用户"));
+        return bizScope.userId();
     }
 
     /**
@@ -86,8 +97,7 @@ public class ResourceSupport {
      * @return 姓名
      */
     public String userName() {
-        SysUser user = userMapper.selectById(userId());
-        return user == null ? "系统" : user.getNickName();
+        return bizScope.userName();
     }
 
     /**
@@ -97,8 +107,7 @@ public class ResourceSupport {
      * @return 机构名称
      */
     public String orgName(Long orgId) {
-        SysOrg org = orgMapper.selectById(orgId);
-        return org == null ? "" : org.getOrgName();
+        return bizScope.orgName(orgId);
     }
 
     /**
@@ -108,6 +117,15 @@ public class ResourceSupport {
      * @return 是否拥有
      */
     public boolean hasPermission(String permission) {
-        return SecurityUtils.getCurrentAuthorities().contains(permission);
+        return bizScope.hasPermission(permission);
+    }
+
+    /**
+     * 要求拥有按钮权限。
+     *
+     * @param permission 权限标识
+     */
+    public void requirePermission(String permission) {
+        bizScope.requirePermission(permission);
     }
 }

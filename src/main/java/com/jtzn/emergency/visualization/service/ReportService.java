@@ -6,7 +6,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.common.attachment.pojo.AttachmentVO;
 import com.jtzn.emergency.common.attachment.service.AttachmentService;
 import com.jtzn.emergency.common.page.PageResult;
+import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalPort;
+import com.jtzn.emergency.common.notice.NoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeService;
 import com.jtzn.emergency.common.scope.BizScope;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.common.sequence.BizNoGenerator;
 import com.jtzn.emergency.evaluation.entity.EvalReplay;
 import com.jtzn.emergency.evaluation.entity.EvalReplayNode;
@@ -70,6 +75,13 @@ public class ReportService {
     private final BizScope bizScope;
     private final ObjectMapper objectMapper;
     private final BizNoGenerator bizNoGenerator;
+    /** 报告类型白名单：与 V151 迁移脚本注释中的枚举保持一致。 */
+    private static final Set<String> REPORT_TYPES = Set.of("EVAL_SYSTEM", "EVAL_CAPABILITY", "EVAL_RESOURCE",
+            "EVAL_PLAN", "EVAL_EFFECT", "EVAL_LOSS", "EXTERNAL");
+
+    private final ApprovalPort approvalPort;
+    private final NoticeService noticeService;
+    private final CommonTemplateService templateService;
 
     /**
      * 从评估任务生成报告草稿：已生成时直接返回原报告。
@@ -380,7 +392,11 @@ public class ReportService {
         }
         if (request != null && StringUtils.hasText(request.getKeyword())) {
             String keyword = request.getKeyword().strip();
-            wrapper.and(item -> item.like(Report::getTitle, keyword).or().like(Report::getReportNo, keyword));
+            // 关键词检索覆盖 标题 / 编号 / 摘要 / 正文 JSON，外部上传报告也能按内容命中
+            wrapper.and(item -> item.like(Report::getTitle, keyword)
+                    .or().like(Report::getReportNo, keyword)
+                    .or().like(Report::getSummary, keyword)
+                    .or().like(Report::getContentJson, keyword));
         }
         long total = reportMapper.selectCount(wrapper);
         wrapper.orderByDesc(Report::getUpdateTime).orderByDesc(Report::getReportId);
@@ -484,6 +500,8 @@ public class ReportService {
         if (updated == 0) {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }
+        writeReportApproval(report, "APPROVE", "DRAFT", "CONFIRMED", note);
+        notifyReportFlow(report, "已审核确认", "CONFIRMED", reportEditors(report), false);
     }
 
     /**
@@ -507,6 +525,8 @@ public class ReportService {
         if (updated == 0) {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }
+        writeReportApproval(report, "WITHDRAW", "CONFIRMED", "DRAFT", null);
+        notifyReportFlow(report, "已撤回确认，退回草稿", "DRAFT", reportEditors(report), false);
     }
 
     /**
@@ -536,6 +556,103 @@ public class ReportService {
                     .in(EvalTask::getStatus, Set.of("CONFIRMED", "REPORTED"))
                     .set(EvalTask::getStatus, "ARCHIVED"));
         }
+        writeReportApproval(report, "CANCEL", "CONFIRMED", "ARCHIVED", null);
+    }
+
+    /**
+     * 评估报告统一审批留痕（bizType = EVAL_REPORT）：确认记 APPROVE、撤回记 WITHDRAW、归档记 CANCEL。
+     *
+     * @param report 报告
+     * @param action 动作
+     * @param from   动作前状态
+     * @param to     动作后状态
+     * @param remark 意见
+     */
+    private void writeReportApproval(Report report, String action, String from, String to, String remark) {
+        ApprovalCommand cmd = ApprovalCommand.builder()
+                .orgId(report.getOrgId())
+                .bizType("EVAL_REPORT")
+                .bizId(report.getReportId())
+                .bizNo(report.getReportNo())
+                .bizTitle(report.getTitle())
+                .fromStatus(from)
+                .toStatus(to)
+                .operatorId(bizScope.userId())
+                .operatorName(bizScope.userName())
+                .remark(remark)
+                .build();
+        switch (action) {
+            case "APPROVE" -> approvalPort.approve(cmd);
+            case "WITHDRAW" -> approvalPort.withdraw(cmd);
+            default -> approvalPort.cancel(cmd);
+        }
+    }
+
+    /**
+     * 报告编辑相关人：作者账号 + 拥有报告编辑权限的人员，合并去重。
+     *
+     * @param report 报告
+     * @return 用户ID列表
+     */
+    private java.util.List<Long> reportEditors(Report report) {
+        java.util.Set<Long> ids = new java.util.LinkedHashSet<>();
+        if (report.getAuthorId() != null) {
+            ids.add(report.getAuthorId());
+        }
+        java.util.List<Long> byPermission = noticeService.receiversByPermission(report.getOrgId(), "visual:report:edit");
+        if (byPermission != null) {
+            ids.addAll(byPermission);
+        }
+        ids.remove(null);
+        return new java.util.ArrayList<>(ids);
+    }
+
+    /**
+     * 评估报告确认流转站内信，失败不影响主流程。
+     *
+     * @param report      报告
+     * @param action      动作描述
+     * @param status      当前状态
+     * @param receivers   接收人
+     * @param excludeSelf 是否排除当前操作人
+     */
+    private void notifyReportFlow(Report report, String action, String status, java.util.List<Long> receivers,
+                                  boolean excludeSelf) {
+        if (receivers == null || receivers.isEmpty()) {
+            return;
+        }
+        java.util.Set<Long> targets = new java.util.LinkedHashSet<>(receivers);
+        if (excludeSelf) {
+            targets.remove(bizScope.userId());
+        }
+        targets.remove(null);
+        if (targets.isEmpty()) {
+            return;
+        }
+        try {
+            java.util.Map<String, String> vars = new java.util.LinkedHashMap<>();
+            vars.put("orgName", bizScope.orgName(report.getOrgId()));
+            vars.put("reportTitle", report.getTitle());
+            vars.put("reportNo", report.getReportNo());
+            vars.put("action", action);
+            String title = templateService.title(report.getOrgId(), "REPORT_CONFIRM_FLOW", vars);
+            if (!StringUtils.hasText(title)) {
+                return;
+            }
+            noticeService.push(NoticeMessage.builder()
+                    .sceneCode("REPORT_CONFIRM_FLOW")
+                    .orgId(report.getOrgId())
+                    .bizType("EVAL_REPORT")
+                    .bizId(report.getReportId())
+                    .bizPath("/visualization/reports?tab=report&reportId=" + report.getReportId())
+                    .title(title)
+                    .content(templateService.content(report.getOrgId(), "REPORT_CONFIRM_FLOW", vars))
+                    .dedupKey("REPORT_CONFIRM:" + report.getReportId() + ":" + status)
+                    .receiverIds(new java.util.ArrayList<>(targets))
+                    .build());
+        } catch (RuntimeException ex) {
+            log.warn("评估报告通知失败：reportId={}", report.getReportId(), ex);
+        }
     }
 
     /**
@@ -546,7 +663,7 @@ public class ReportService {
      * @return 报告ID
      */
     @Transactional(rollbackFor = Exception.class)
-    public Long uploadExternal(String title, MultipartFile file) {
+    public Long uploadExternal(String title, String reportType, MultipartFile file) {
         bizScope.assertLocalWrite();
         if (!StringUtils.hasText(title)) {
             throw new ServiceException("报告标题不能为空");
@@ -562,7 +679,9 @@ public class ReportService {
         Report report = new Report();
         report.setReportNo(nextReportNo());
         report.setOrgId(orgId);
-        report.setReportType("EXTERNAL");
+        // 分类归档：线下盖章 PDF 可精准归入体系/能力/资源/预案/效果/损失目录，默认外部报告
+        report.setReportType(StringUtils.hasText(reportType) && REPORT_TYPES.contains(reportType.strip())
+                ? reportType.strip() : "EXTERNAL");
         report.setTitle(title.strip());
         report.setStatus("DRAFT");
         report.setSource("UPLOADED");

@@ -116,6 +116,9 @@ public class VisualStatExportService {
             case "LEVEL" -> "按事件等级";
             case "TIME_TYPE" -> "时间与类型";
             case "REGION_LEVEL" -> "地域与等级";
+            case "HOUR" -> "高峰时段";
+            case "ORG" -> "责任单位";
+            case "LOSS" -> "损失等级";
             case "TYPE_LOSS" -> "类型与损失";
             default -> "按事件类型";
         };

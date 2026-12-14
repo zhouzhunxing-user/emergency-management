@@ -1,6 +1,7 @@
 package com.jtzn.emergency.duty.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.duty.entity.DutyPatrolCamera;
 import com.jtzn.emergency.duty.entity.DutyPatrolPlan;
 import com.jtzn.emergency.duty.mapper.DutyPatrolCameraMapper;
@@ -28,6 +29,7 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class DutyPatrolPlanService {
+    private final BizScope bizScope;
     private final DutyPatrolPlanMapper planMapper;
     private final SysUserMapper userMapper;
     private final SysOrgMapper orgMapper;
@@ -150,6 +152,7 @@ public class DutyPatrolPlanService {
     }
 
     private Long currentOrg() {
-        return SecurityUtils.getCurrentOrgId().orElseThrow(() -> new AccessDeniedException("当前机构信息缺失"));
+        // 统一委托 BizScope
+        return bizScope.currentOrgId();
     }
 }

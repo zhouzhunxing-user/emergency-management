@@ -115,6 +115,24 @@ public class ReportController {
                 .body(content);
     }
 
+    /**
+     * 导出真实 PDF 存档文件（含中文字体自动探测与兜底）。
+     *
+     * @param id 报告ID
+     * @return PDF 字节流
+     */
+    @GetMapping("/{id}/export/pdf")
+    @PreAuthorize("hasAuthority('visual:report:export')")
+    public ResponseEntity<byte[]> exportPdf(@PathVariable Long id) {
+        Report report = reportService.get(id);
+        byte[] content = exportService.pdf(id);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"report-" + report.getReportNo() + ".pdf\"")
+                .contentType(MediaType.APPLICATION_PDF)
+                .body(content);
+    }
+
     @GetMapping("/{id}/print")
     @PreAuthorize("hasAuthority('visual:report:export')")
     public ApiResult<Report> print(@PathVariable Long id) {
@@ -123,8 +141,10 @@ public class ReportController {
 
     @PostMapping("/upload")
     @PreAuthorize("hasAuthority('visual:report:upload')")
-    public ApiResult<Long> upload(@RequestParam String title, @RequestParam("file") MultipartFile file) {
-        return ApiResult.ok(reportService.uploadExternal(title, file));
+    public ApiResult<Long> upload(@RequestParam String title,
+                                  @RequestParam(required = false) String reportType,
+                                  @RequestParam("file") MultipartFile file) {
+        return ApiResult.ok(reportService.uploadExternal(title, reportType, file));
     }
 
     @PostMapping("/stat/preview")

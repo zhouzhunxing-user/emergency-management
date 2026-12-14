@@ -3,6 +3,12 @@ package com.jtzn.emergency.duty.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalPort;
+import com.jtzn.emergency.common.notice.NoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeService;
+import com.jtzn.emergency.common.scope.BizScope;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.duty.entity.DutyCall;
 import com.jtzn.emergency.duty.entity.DutyTransferLog;
@@ -20,6 +26,7 @@ import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -28,9 +35,11 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class DutyTransferServiceImpl implements DutyTransferService {
@@ -39,11 +48,15 @@ public class DutyTransferServiceImpl implements DutyTransferService {
     private static final String DISPATCH = "emg:duty:transfer:dispatch";
     private static final String APPROVE = "emg:duty:transfer:approve";
     private static final String WORK = "emg:duty:transfer:work";
+    private final BizScope bizScope;
     private final DutyTransferTaskMapper taskMapper;
     private final DutyTransferLogMapper logMapper;
     private final DutyCallMapper callMapper;
     private final SysUserMapper userMapper;
     private final OrgScopeService orgScopeService;
+    private final ApprovalPort approvalPort;
+    private final NoticeService noticeService;
+    private final CommonTemplateService templateService;
 
     @Override
     public PageResult<DutyTransferTask> list(String status, String keyword, boolean mine, int page, int size) {
@@ -101,6 +114,9 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         task.setStatus("PENDING_APPROVAL"); task.setVersion(0);
         taskMapper.insert(task);
         append(task, "CREATE", "已创建并提交审批", null, task.getStatus());
+        writeTransferApproval(task, "CREATE", null, task.getStatus(), null);
+        notifyTransferFlow(task, "已提交审批，等待审批", "PENDING_APPROVAL",
+                noticeService.receiversByPermission(task.getOrgId(), APPROVE), true);
         if (linkedCall != null) {
             // 一键转接咨诉：同一通电话标记为已受理，避免仍挂在「待登记」里重复提醒
             linkedCall.setCallStatus("REGISTERED");
@@ -177,8 +193,124 @@ public class DutyTransferServiceImpl implements DutyTransferService {
                 .eq(DutyTransferTask::getTaskId, taskId).eq(DutyTransferTask::getOrgId, currentOrg())
                 .eq(DutyTransferTask::getVersion, request.version())) > 0;
         if (!updated) throw new ServiceException("任务已被其他用户更新，请刷新后重试");
-        append(task, logAction, StringUtils.hasText(request.remark()) ? request.remark().strip() : status + " → " + next, status, next);
+        String actionRemark = StringUtils.hasText(request.remark()) ? request.remark().strip() : status + " → " + next;
+        append(task, logAction, actionRemark, status, next);
+        writeTransferApproval(task, logAction, status, next, actionRemark);
+        notifyTransferByAction(task, logAction, next, actionRemark);
         return detail(taskId);
+    }
+
+    /**
+     * 转接咨诉统一审批留痕（bizType = DUTY_TRANSFER）。
+     *
+     * @param task    任务
+     * @param action  动作
+     * @param from    动作前状态
+     * @param to      动作后状态
+     * @param remark  意见/说明
+     */
+    private void writeTransferApproval(DutyTransferTask task, String action, String from, String to, String remark) {
+        ApprovalCommand cmd = ApprovalCommand.builder()
+                .orgId(task.getOrgId())
+                .bizType("DUTY_TRANSFER")
+                .bizId(task.getTaskId())
+                .bizNo(task.getTaskNo())
+                .bizTitle(task.getTitle())
+                .fromStatus(from)
+                .toStatus(to)
+                .operatorId(userId())
+                .operatorName(bizScope.userName())
+                .remark(remark)
+                .build();
+        switch (action) {
+            case "CREATE", "RESUBMIT" -> approvalPort.submit(cmd);
+            case "APPROVE", "CLOSE" -> approvalPort.approve(cmd);
+            case "RETURN" -> approvalPort.reject(cmd);
+            case "CANCEL" -> approvalPort.cancel(cmd);
+            default -> {
+                // START / PROGRESS / REASSIGN / RESOLVE 为过程动作，不写审批记录
+            }
+        }
+    }
+
+    /**
+     * 按动作把站内信投递到该收的人：审批通过/退回→发起人，派单与改派→承办人。
+     *
+     * @param task   任务
+     * @param action 动作
+     * @param to     动作后状态
+     * @param remark 说明
+     */
+    private void notifyTransferByAction(DutyTransferTask task, String action, String to, String remark) {
+        String text = switch (action) {
+            case "APPROVE" -> "审批通过，已派单给 " + task.getAssigneeName();
+            case "RETURN" -> "被退回：" + remark;
+            case "REASSIGN" -> "已改派给你，请及时办理";
+            case "RESUBMIT" -> "已重新提交审批";
+            case "CANCEL" -> "任务已取消：" + remark;
+            case "CLOSE" -> "已办结，满意度 " + task.getSatisfaction() + " 分";
+            default -> null;
+        };
+        if (text == null) {
+            return;
+        }
+        java.util.List<Long> receivers;
+        if ("APPROVE".equals(action) || "REASSIGN".equals(action)) {
+            receivers = task.getAssigneeId() == null ? java.util.List.of() : java.util.List.of(task.getAssigneeId());
+        } else {
+            receivers = task.getCreateBy() == null ? java.util.List.of() : java.util.List.of(task.getCreateBy());
+        }
+        notifyTransferFlow(task, text, to, receivers, false);
+    }
+
+    /**
+     * 转接咨诉流转站内信，失败不影响主流程。
+     *
+     * @param task        任务
+     * @param action      动作描述
+     * @param status      当前状态
+     * @param receivers   接收人
+     * @param excludeSelf 是否排除当前操作人
+     */
+    private void notifyTransferFlow(DutyTransferTask task, String action, String status,
+                                    java.util.List<Long> receivers, boolean excludeSelf) {
+        if (receivers == null || receivers.isEmpty()) {
+            return;
+        }
+        java.util.Set<Long> targets = new java.util.LinkedHashSet<>(receivers);
+        if (excludeSelf) {
+            targets.remove(userId());
+        }
+        targets.remove(null);
+        if (targets.isEmpty()) {
+            return;
+        }
+        try {
+            java.util.Map<String, String> vars = new java.util.LinkedHashMap<>();
+            vars.put("orgName", bizScope.orgName(task.getOrgId()));
+            vars.put("taskTitle", task.getTitle());
+            vars.put("taskNo", task.getTaskNo());
+            vars.put("action", action);
+            vars.put("dueAt", task.getDueAt() == null ? "—"
+                    : task.getDueAt().format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm")));
+            String title = templateService.title(task.getOrgId(), "TRANSFER_WORKFLOW", vars);
+            if (!StringUtils.hasText(title)) {
+                return;
+            }
+            noticeService.push(NoticeMessage.builder()
+                    .sceneCode("TRANSFER_WORKFLOW")
+                    .orgId(task.getOrgId())
+                    .bizType("DUTY_TRANSFER")
+                    .bizId(task.getTaskId())
+                    .bizPath("/duty/communications?tab=TRANSFER")
+                    .title(title)
+                    .content(templateService.content(task.getOrgId(), "TRANSFER_WORKFLOW", vars))
+                    .dedupKey("TRANSFER_FLOW:" + task.getTaskId() + ":" + status)
+                    .receiverIds(new java.util.ArrayList<>(targets))
+                    .build());
+        } catch (RuntimeException ex) {
+            log.warn("转接咨诉通知失败：taskId={}", task.getTaskId(), ex);
+        }
     }
 
     private void requireAssignee(DutyTransferTask task) { if (task.getAssigneeId() == null || !task.getAssigneeId().equals(userId())) throw new AccessDeniedException("仅承办人可办理此任务"); }
@@ -191,12 +323,12 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         log.setFromStatus(fromStatus); log.setToStatus(toStatus); logMapper.insert(log);
     }
     private DutyTransferTask requireTask(LambdaQueryWrapper<DutyTransferTask> query) { var task = taskMapper.selectOne(query); if (task == null) throw new ServiceException("转办任务不存在或不在当前范围"); return task; }
-    private Set<Long> readableOrgs() { Long org=currentOrg(); if (!SecurityUtils.getCurrentIncludeChildren().orElse(false)) return Set.of(org); Set<Long> ids=orgScopeService.getOrgAndDescendantIds(org); return ids.isEmpty()?Set.of(org):ids; }
-    private void requireLocal() { if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) throw new AccessDeniedException("含下级监管视图只读"); }
-    private void requirePermission(String permission) { var auth=SecurityContextHolder.getContext().getAuthentication(); if (auth==null || auth.getAuthorities().stream().noneMatch(a->permission.equals(a.getAuthority()))) throw new AccessDeniedException("当前角色没有该项操作权限"); }
-    private boolean hasAuthority(String permission) { var auth=SecurityContextHolder.getContext().getAuthentication(); return auth!=null && auth.getAuthorities().stream().anyMatch(a->permission.equals(a.getAuthority())); }
-    private Long currentOrg() { return SecurityUtils.getCurrentOrgId().orElseThrow(()->new AccessDeniedException("当前机构信息缺失")); }
-    private Long userId() { return SecurityUtils.getCurrentUserId().orElseThrow(()->new AccessDeniedException("登录已失效")); }
+    private Set<Long> readableOrgs() { return new LinkedHashSet<>(bizScope.readableOrgIds()); }
+    private void requireLocal() { bizScope.assertLocalWrite(); }
+    private void requirePermission(String permission) { bizScope.requirePermission(permission); }
+    private boolean hasAuthority(String permission) { return bizScope.hasPermission(permission); }
+    private Long currentOrg() { return bizScope.currentOrgId(); }
+    private Long userId() { return bizScope.userId(); }
     private static String required(String value,String label) { if (!StringUtils.hasText(value)) throw new ServiceException("请填写"+label); return value.strip(); }
     private static void requireState(boolean allowed) { if (!allowed) throw new ServiceException("当前任务状态不可执行此操作"); }
 }

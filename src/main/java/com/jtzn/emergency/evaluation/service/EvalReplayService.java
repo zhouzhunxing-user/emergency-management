@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.duty.entity.DutyRecord;
+import com.jtzn.emergency.duty.entity.DutyCall;
+import com.jtzn.emergency.duty.mapper.DutyCallMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.evaluation.entity.EvalReplay;
 import com.jtzn.emergency.evaluation.entity.EvalReplayNode;
@@ -74,6 +76,7 @@ public class EvalReplayService {
     private final PlanEventMapper eventMapper;
     private final PlanEventLogMapper eventLogMapper;
     private final DutyRecordMapper dutyRecordMapper;
+    private final DutyCallMapper dutyCallMapper;
     private final ResourceStockMoveMapper stockMoveMapper;
     private final ResourceTransferMapper transferMapper;
     private final ResourceMaterialMapper materialMapper;
@@ -374,6 +377,24 @@ public class EvalReplayService {
                 .forEach(record -> add(nodes, "REPORT", record.getHappenTime(),
                         "值班记录：" + safe(record.getRecordTitle()), record.getRecordContent(),
                         record.getOwnerName(), 0, null));
+
+        // 融合通信语音通话：按事件关联的值守记录反查通话，补齐「指挥调度 / 语音通话」节点
+        java.util.Set<Long> recordIds = dutyRecordMapper.selectList(new LambdaQueryWrapper<DutyRecord>()
+                        .eq(DutyRecord::getEventId, eventId))
+                .stream().map(DutyRecord::getRecordId).filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet());
+        if (!recordIds.isEmpty()) {
+            dutyCallMapper.selectList(new LambdaQueryWrapper<DutyCall>()
+                            .in(DutyCall::getRecordId, recordIds)
+                            .isNotNull(DutyCall::getCallTime)
+                            .orderByAsc(DutyCall::getCallTime)).stream()
+                    .limit(50)
+                    .forEach(call -> add(nodes, "COMMAND", call.getCallTime(),
+                            "语音通话：" + safe(call.getCallerName()) + "（" + safe(call.getContactNumber()) + "）",
+                            StringUtils.hasText(call.getCallSummary()) ? call.getCallSummary() : call.getAiSummary(),
+                            call.getReceiverName(),
+                            0, null));
+        }
 
         eventLogMapper.selectList(new LambdaQueryWrapper<PlanEventLog>()
                         .eq(PlanEventLog::getEventId, eventId)

@@ -101,6 +101,30 @@ public class EvalLossController {
         return ApiResult.ok(lossService.saveStandard(request));
     }
 
+    /**
+     * 同事件处置效果摘要：供「奖励与责任」页顶部展示，作为奖惩建议依据。
+     *
+     * @param taskId 灾害损失评估任务ID
+     * @return 摘要
+     */
+    @GetMapping("/{taskId}/effect-summary")
+    @PreAuthorize(EvalPermissions.READ_ALL)
+    public ApiResult<Map<String, Object>> effectSummary(@PathVariable Long taskId) {
+        return ApiResult.ok(lossService.effectSummary(taskId));
+    }
+
+    /**
+     * 依据处置效果评估自动生成奖惩建议草案（不落库，人工确认调整后再入库）。
+     *
+     * @param taskId 灾害损失评估任务ID
+     * @return 建议草案
+     */
+    @PostMapping("/{taskId}/rewards/suggest")
+    @PreAuthorize("hasAuthority('eval:reward:edit')")
+    public ApiResult<List<Map<String, Object>>> suggestRewards(@PathVariable Long taskId) {
+        return ApiResult.ok(lossService.suggestRewards(taskId));
+    }
+
     @GetMapping("/{taskId}/rewards")
     @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<List<EvalReward>> rewards(@PathVariable Long taskId) {

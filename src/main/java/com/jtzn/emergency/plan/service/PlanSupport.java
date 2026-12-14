@@ -206,6 +206,74 @@ public class PlanSupport {
     }
 
     /**
+     * 按多个权限码合并接收人后<b>只投递一条</b>站内通知。
+     * <p>
+     * 同一用户可能同时具备多个权限码（如既有 {@code plan:doc:edit} 又有 {@code plan:doc:create}），
+     * 若逐权限码分别推送会收到重复消息，因此这里先合并去重再统一投递。
+     *
+     * @param orgId       机构ID
+     * @param scene       场景编码
+     * @param permissions 接收人权限码列表
+     * @param bizType     业务类型
+     * @param bizId       业务ID
+     * @param bizPath     前端跳转路径
+     * @param dedupKey    去重键（不含权限码，保证一人只收一条）
+     * @param vars        模板变量
+     */
+    public void notifyByPermissions(Long orgId, String scene, List<String> permissions, String bizType, Long bizId,
+                                    String bizPath, String dedupKey, Map<String, String> vars) {
+        if (permissions == null || permissions.isEmpty()) {
+            return;
+        }
+        Set<Long> receivers = new java.util.LinkedHashSet<>();
+        for (String permission : permissions) {
+            List<Long> part = noticeService.receiversByPermission(orgId, permission);
+            if (part != null) {
+                receivers.addAll(part);
+            }
+        }
+        receivers.remove(null);
+        if (receivers.isEmpty()) {
+            return;
+        }
+        notifyToUsers(orgId, new ArrayList<>(receivers), scene, bizType, bizId, bizPath, dedupKey, vars);
+    }
+
+    /**
+     * 向多个指定用户投递同一条站内通知。
+     *
+     * @param orgId     机构ID
+     * @param userIds   接收人
+     * @param scene     场景编码
+     * @param bizType   业务类型
+     * @param bizId     业务ID
+     * @param bizPath   前端跳转路径
+     * @param dedupKey  去重键
+     * @param vars      模板变量
+     */
+    public void notifyToUsers(Long orgId, List<Long> userIds, String scene, String bizType, Long bizId,
+                              String bizPath, String dedupKey, Map<String, String> vars) {
+        if (userIds == null || userIds.isEmpty()) {
+            return;
+        }
+        String title = templateService.title(orgId, scene, vars);
+        if (!StringUtils.hasText(title)) {
+            return;
+        }
+        noticeService.push(NoticeMessage.builder()
+                .sceneCode(scene)
+                .orgId(orgId)
+                .bizType(bizType)
+                .bizId(bizId)
+                .bizPath(bizPath)
+                .title(title)
+                .content(templateService.content(orgId, scene, vars))
+                .dedupKey(dedupKey)
+                .receiverIds(userIds)
+                .build());
+    }
+
+    /**
      * 向指定用户投递站内通知。
      */
     public void notifyToUser(Long orgId, Long userId, String scene, String bizType, Long bizId,

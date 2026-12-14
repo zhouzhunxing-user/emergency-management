@@ -2,6 +2,7 @@ package com.jtzn.emergency.duty.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
 import com.jtzn.emergency.common.file.FileStorageService;
 import com.jtzn.emergency.common.page.PageResult;
@@ -17,6 +18,8 @@ import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceCreateReq
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceUpdateRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyAssurance.DutyAssuranceVO;
 import com.jtzn.emergency.duty.service.DutyAssuranceService;
+import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalPort;
 import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.common.notice.NoticeService;
 import com.jtzn.emergency.common.sequence.BizNoGenerator;
@@ -54,6 +57,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
 
@@ -77,6 +81,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
 
+    private final BizScope bizScope;
     private final DutyAssuranceTaskMapper taskMapper;
     private final DutyAssuranceLogMapper logMapper;
     private final DutyAssuranceAttachmentMapper attachmentMapper;
@@ -86,6 +91,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     private final BizNoGenerator bizNoGenerator;
     private final NoticeService noticeService;
     private final CommonTemplateService templateService;
+    private final ApprovalPort approvalPort;
     private final FileStorageService fileStorageService;
 
     @Value("${emergency.file.upload-dir:./uploads}")
@@ -351,6 +357,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         task.setStatus(to);
         taskMapper.updateById(task);
         append(task, action, remark, from, to);
+        writeAssuranceApproval(task, action, from, to, remark);
         if ("PENDING_ACCEPT".equals(to)) {
             // 提交验收：通知拥有验收权限的人员
             notifyAssuranceByPermission(task, "待验收");
@@ -523,8 +530,44 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     }
 
     private String orgName(Long orgId) {
-        var org = orgMapper.selectById(orgId);
-        return org == null ? "" : org.getOrgName();
+        // 统一委托 BizScope
+        return bizScope.orgName(orgId);
+    }
+
+    /**
+     * 保障任务统一审批留痕（bizType = ASSURANCE_TASK）。
+     * <p>
+     * 提交验收记 SUBMIT、验收通过记 APPROVE、退回记 REJECT、取消记 CANCEL；
+     * 开始办理与进度填报属于过程动作，只进任务日志不进审批记录，避免审批历史被噪音淹没。
+     *
+     * @param task    任务
+     * @param action  动作
+     * @param from    动作前状态
+     * @param to      动作后状态
+     * @param remark  说明/意见
+     */
+    private void writeAssuranceApproval(DutyAssuranceTask task, String action, String from, String to, String remark) {
+        ApprovalCommand cmd = ApprovalCommand.builder()
+                .orgId(task.getOrgId())
+                .bizType("ASSURANCE_TASK")
+                .bizId(task.getTaskId())
+                .bizNo(task.getTaskNo())
+                .bizTitle(task.getTitle())
+                .fromStatus(from)
+                .toStatus(to)
+                .operatorId(userId())
+                .operatorName(bizScope.userName())
+                .remark(remark)
+                .build();
+        switch (action) {
+            case "RESOLVE" -> approvalPort.submit(cmd);
+            case "ACCEPT" -> approvalPort.approve(cmd);
+            case "RETURN" -> approvalPort.reject(cmd);
+            case "CANCEL" -> approvalPort.cancel(cmd);
+            default -> {
+                // START / PROGRESS 不写审批记录
+            }
+        }
     }
 
     private void append(DutyAssuranceTask task, String action, String remark, String from, String to) {
@@ -561,40 +604,33 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     }
 
     private Set<Long> readableOrgs() {
-        Long org = currentOrg();
-        if (!SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
-            return Set.of(org);
-        }
-        Set<Long> ids = orgScopeService.getOrgAndDescendantIds(org);
-        return ids.isEmpty() ? Set.of(org) : ids;
+        // 统一委托 BizScope
+        return new LinkedHashSet<>(bizScope.readableOrgIds());
     }
 
     private void requireLocal() {
-        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
-            throw new AccessDeniedException("含下级监管视图只读");
-        }
+        // 统一委托 BizScope
+        bizScope.assertLocalWrite();
     }
 
     private boolean hasPermission(String permission) {
-        var auth = SecurityContextHolder.getContext().getAuthentication();
-        return auth != null && auth.getAuthorities().stream()
-                .anyMatch(item -> permission.equals(item.getAuthority()));
+        // 统一委托 BizScope（动态 RBAC，不写死角色名）
+        return bizScope.hasPermission(permission);
     }
 
     private void requirePermission(String permission) {
-        if (!hasPermission(permission)) {
-            throw new AccessDeniedException("当前角色没有该项操作权限");
-        }
+        // 统一委托 BizScope
+        bizScope.requirePermission(permission);
     }
 
     private Long currentOrg() {
-        return SecurityUtils.getCurrentOrgId()
-                .orElseThrow(() -> new AccessDeniedException("当前机构信息缺失"));
+        // 统一委托 BizScope
+        return bizScope.currentOrgId();
     }
 
     private Long userId() {
-        return SecurityUtils.getCurrentUserId()
-                .orElseThrow(() -> new AccessDeniedException("登录已失效"));
+        // 统一委托 BizScope
+        return bizScope.userId();
     }
 
     private Path attachmentRoot() {

@@ -194,11 +194,11 @@ public class PlanDocService {
                 "planNo", doc.getPlanCode(), "comment", text);
         String path = "/plan/library?planId=" + doc.getPlanId();
         String dedup = "PLAN_GUIDANCE:" + doc.getPlanId() + ":" + review.getReviewId();
-        // 编制人员与预案管理人都要收到，逐个权限码投递
-        for (String permission : List.of("plan:doc:edit", "plan:doc:create")) {
-            support.notifyByPermission(doc.getOrgId(), "PLAN_GUIDANCE", permission, "PLAN_DOC", doc.getPlanId(),
-                    path, dedup + ":" + permission, vars);
-        }
+        // 编制人员与预案管理人都要收到：先合并两个权限码的接收人再去重投递，
+        // 同时具备两个权限的用户只会收到 1 条，绝不重复刷屏
+        support.notifyByPermissions(doc.getOrgId(), "PLAN_GUIDANCE",
+                List.of("plan:doc:edit", "plan:doc:create"),
+                "PLAN_DOC", doc.getPlanId(), path, dedup, vars);
     }
 
     /**

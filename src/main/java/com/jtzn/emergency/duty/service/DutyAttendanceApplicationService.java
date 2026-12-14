@@ -1,6 +1,7 @@
 package com.jtzn.emergency.duty.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.common.approval.ApprovalCommand;
 import com.jtzn.emergency.common.approval.ApprovalPort;
 import com.jtzn.emergency.common.notice.NoticeMessage;
@@ -43,6 +44,7 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class DutyAttendanceApplicationService {
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
+    private final BizScope bizScope;
     private final DutyAttendanceApplicationMapper mapper;
     private final DutyAttendanceMapper attendanceMapper;
     private final SysUserMapper userMapper;
@@ -470,8 +472,8 @@ public class DutyAttendanceApplicationService {
     }
 
     private String orgName(Long orgId) {
-        SysOrg org = orgId == null ? null : orgMapper.selectById(orgId);
-        return org == null ? "" : org.getOrgName();
+        // 统一委托 BizScope，避免各模块重复实现机构名查询
+        return bizScope.orgName(orgId);
     }
 
     private LocalDateTime now() {

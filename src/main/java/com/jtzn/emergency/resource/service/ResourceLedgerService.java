@@ -114,6 +114,7 @@ public class ResourceLedgerService {
     private final ApprovalPort approvalPort;
     private final NoticeService noticeService;
     private final CommonTemplateService templateService;
+    private final org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate jdbc;
 
     /** 7 类台账各自的审核权限码，编辑已审记录时用于判断是否可直接保持生效。 */
     private static final java.util.Map<String, String> AUDIT_PERMISSIONS = java.util.Map.of(
@@ -211,6 +212,10 @@ public class ResourceLedgerService {
                 .collect(Collectors.groupingBy(StaffCert::getStaffId));
         LocalDate today = LocalDate.now(BUSINESS_ZONE);
         int warnDays = settingService.settingOf(support.currentOrgId()).getCertWarnDays();
+        // 今日值守状态：排班快照+班次单元格 / 今日考勤 / 已发布排班，三者结合给出可解释的只读提示，
+        // 彻底消除「列表显示在岗但方案生成静默排除」的双轨黑盒
+        Set<Long> onDutyToday = staffOnDutyToday(orgIds, today);
+        Set<Long> scheduledOrgs = orgsWithPublishedSchedule(orgIds, today);
         List<Map<String, Object>> rows = new ArrayList<>();
         for (RescueStaff item : staff) {
             List<StaffCert> own = certs.getOrDefault(item.getStaffId(), List.of());
@@ -241,6 +246,7 @@ public class ResourceLedgerService {
             row.put("auditStatus", item.getAuditStatus());
             row.put("auditRemark", item.getAuditRemark());
             row.put("certState", state);
+            row.put("dutyAvailabilityHint", availabilityHint(item, onDutyToday, scheduledOrgs, today));
             row.put("certs", own.stream().map(cert -> {
                 Map<String, Object> certRow = new LinkedHashMap<>();
                 certRow.put("certId", cert.getCertId());
@@ -257,6 +263,98 @@ public class ResourceLedgerService {
             rows.add(row);
         }
         return rows;
+    }
+
+    /**
+     * 今日在岗人员（按手机号关联本机构启用账号）：已发布排班快照 + 班次单元格，或今日已有考勤记录。
+     *
+     * @param orgIds 可读机构
+     * @param today  今天
+     * @return 人员ID集合
+     */
+    private Set<Long> staffOnDutyToday(Set<Long> orgIds, LocalDate today) {
+        Set<Long> ids = new LinkedHashSet<>();
+        if (orgIds.isEmpty()) {
+            return ids;
+        }
+        try {
+            var params = new org.springframework.jdbc.core.namedparam.MapSqlParameterSource()
+                    .addValue("orgIds", orgIds).addValue("today", today);
+            jdbc.queryForList("SELECT DISTINCT s.staff_id staffId FROM emg_resource_rescue_staff s"
+                    + " INNER JOIN sys_user u ON u.org_id=s.org_id AND u.deleted=0 AND u.status=1"
+                    + " AND REPLACE(TRIM(u.phone),' ','')=REPLACE(TRIM(s.phone),' ','')"
+                    + " INNER JOIN emg_duty_schedule_member_snapshot m ON m.user_id=u.user_id"
+                    + " INNER JOIN emg_duty_schedule_cell c ON c.schedule_id=m.schedule_id"
+                    + " AND c.group_id=m.group_id AND c.duty_date=:today"
+                    + " WHERE s.deleted=0 AND s.org_id IN (:orgIds)"
+                    + " AND s.phone IS NOT NULL AND TRIM(s.phone)<>''", params)
+                    .forEach(row -> addStaffId(ids, row.get("staffId")));
+            jdbc.queryForList("SELECT DISTINCT s.staff_id staffId FROM emg_resource_rescue_staff s"
+                    + " INNER JOIN sys_user u ON u.org_id=s.org_id AND u.deleted=0 AND u.status=1"
+                    + " AND REPLACE(TRIM(u.phone),' ','')=REPLACE(TRIM(s.phone),' ','')"
+                    + " INNER JOIN emg_duty_attendance a ON a.user_id=u.user_id"
+                    + " AND a.attendance_date=:today AND a.deleted=0"
+                    + " WHERE s.deleted=0 AND s.org_id IN (:orgIds)"
+                    + " AND s.phone IS NOT NULL AND TRIM(s.phone)<>''", params)
+                    .forEach(row -> addStaffId(ids, row.get("staffId")));
+        } catch (RuntimeException ex) {
+            log.warn("今日值守状态统计失败，降级为空", ex);
+        }
+        return ids;
+    }
+
+    /**
+     * 本月已发布排班的机构，用于区分「今日轮休」与「尚未排班」。
+     *
+     * @param orgIds 可读机构
+     * @param today  今天
+     * @return 机构ID集合
+     */
+    private Set<Long> orgsWithPublishedSchedule(Set<Long> orgIds, LocalDate today) {
+        Set<Long> ids = new LinkedHashSet<>();
+        if (orgIds.isEmpty()) {
+            return ids;
+        }
+        try {
+            jdbc.queryForList("SELECT DISTINCT org_id orgId FROM emg_duty_schedule"
+                            + " WHERE deleted=0 AND status='PUBLISHED' AND schedule_month=:month"
+                            + " AND org_id IN (:orgIds)",
+                    new org.springframework.jdbc.core.namedparam.MapSqlParameterSource()
+                            .addValue("orgIds", orgIds)
+                            .addValue("month", java.time.YearMonth.from(today).toString()))
+                    .forEach(row -> addStaffId(ids, row.get("orgId")));
+        } catch (RuntimeException ex) {
+            log.warn("排班发布状态统计失败，降级为空", ex);
+        }
+        return ids;
+    }
+
+    private void addStaffId(Set<Long> ids, Object value) {
+        if (value instanceof Number number) {
+            ids.add(number.longValue());
+        }
+    }
+
+    /**
+     * 人员今日值守提示：请假中 > 今日值班 > 今日轮休（已排班但今天没班）> 可用。
+     *
+     * @param item          人员
+     * @param onDutyToday   今日在岗人员
+     * @param scheduledOrgs 本月已发布排班的机构
+     * @param today         今天
+     * @return 提示文案
+     */
+    private String availabilityHint(RescueStaff item, Set<Long> onDutyToday, Set<Long> scheduledOrgs, LocalDate today) {
+        if (item.getLeaveEndDate() != null && !item.getLeaveEndDate().isBefore(today)) {
+            return "值守请假中";
+        }
+        if (onDutyToday.contains(item.getStaffId())) {
+            return "今日值班";
+        }
+        if (scheduledOrgs.contains(item.getOrgId())) {
+            return "今日轮休";
+        }
+        return "可用";
     }
 
     public List<StaffCert> listCerts(Long staffId) {

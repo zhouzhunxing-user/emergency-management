@@ -37,7 +37,7 @@ public class VisualAnalysisService {
 
     private static final int FORECAST_MONTHS = 3;
     private static final int MAX_GROUPS = 6;
-    private static final Set<String> DIMENSIONS = Set.of("TYPE", "REGION", "LEVEL");
+    private static final Set<String> DIMENSIONS = Set.of("TYPE", "REGION", "LEVEL", "ORG", "LOSS");
 
     private final EventStatService statService;
 

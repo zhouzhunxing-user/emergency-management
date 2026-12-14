@@ -1,12 +1,14 @@
 package com.jtzn.emergency.duty.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.duty.entity.DutyHandover;
 import com.jtzn.emergency.duty.entity.DutyPatrolTask;
 import com.jtzn.emergency.duty.mapper.DutyHandoverMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
 import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.common.template.CommonTemplateService;
+import org.springframework.util.StringUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -49,11 +51,23 @@ public class DutyAlertScheduler {
     private static final String SCENE_ATTENDANCE_EXCEPTION = "ATTENDANCE_EXCEPTION";
     private static final String SCENE_RESOURCE_CERT = "RESOURCE_CERT_EXPIRING";
     private static final String SCENE_SCHEDULE_DUE = "SCHEDULE_NEXT_MONTH_DUE";
+    private static final String SCENE_ASSURANCE_DUE = "ASSURANCE_DUE_SOON";
+    private static final String SCENE_TRANSFER_DUE = "TRANSFER_DUE_SOON";
+    private static final String SCENE_TRANSPORT_CERT = "TRANSPORT_CERT_EXPIRING";
+    private static final String SCENE_CONTACT_BIRTHDAY = "CONTACT_BIRTHDAY";
     private static final String ATTENDANCE_PERMISSION = "emg:duty:attendance:handle";
     private static final int BATCH_LIMIT = 200;
     private static final int PATROL_GRACE_MINUTES = 30;
+    /** 临期判定窗口：距时限不足 24 小时即提醒 */
+    private static final int DUE_SOON_HOURS = 24;
+    /** 运力证照默认提前预警天数（可在 emg_resource_setting.cert_warn_days 覆盖） */
+    private static final int TRANSPORT_CERT_WARN_DAYS = 30;
+    /** 通讯录生日提前提醒天数 */
+    private static final int BIRTHDAY_WARN_DAYS = 3;
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("MM-dd HH:mm");
+    private static final DateTimeFormatter BIRTHDAY_FORMAT = DateTimeFormatter.ofPattern("MM-dd");
 
+    private final BizScope bizScope;
     private final DutyHandoverMapper handoverMapper;
     private final DutyPatrolTaskMapper patrolTaskMapper;
     private final DutyNoticeService dutyNoticeService;
@@ -102,6 +116,351 @@ public class DutyAlertScheduler {
         } catch (RuntimeException ex) {
             log.warn("下月排班未发布扫描失败", ex);
         }
+        try {
+            scanAssuranceDue(now);
+        } catch (RuntimeException ex) {
+            log.warn("保障任务临期扫描失败", ex);
+        }
+        try {
+            scanTransferDue(now);
+        } catch (RuntimeException ex) {
+            log.warn("转接咨诉临期扫描失败", ex);
+        }
+        try {
+            scanTransportCerts(now);
+        } catch (RuntimeException ex) {
+            log.warn("运力证照到期扫描失败", ex);
+        }
+        try {
+            scanContactBirthdays(now);
+        } catch (RuntimeException ex) {
+            log.warn("通讯录生日提醒扫描失败", ex);
+        }
+    }
+
+    /**
+     * 保障任务临期/超期提醒：扫描已指派、办理中与退回待整改且时限不足 24 小时或已逾期的任务，
+     * 向承办人推送提醒，按「任务+日期」去重，同一天多次扫描只提醒一次。
+     *
+     * @param now 当前时间
+     */
+    private void scanAssuranceDue(LocalDateTime now) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT task_id taskId,org_id orgId,task_no taskNo,title,due_at dueAt,owner_id ownerId,owner_name ownerName"
+                        + " FROM emg_duty_assurance_task"
+                        + " WHERE deleted=0 AND status IN ('ASSIGNED','IN_PROGRESS','RETURNED')"
+                        + " AND due_at IS NOT NULL AND due_at <= :limit"
+                        + " ORDER BY due_at LIMIT " + BATCH_LIMIT,
+                new MapSqlParameterSource("limit", now.plusHours(DUE_SOON_HOURS)));
+        for (Map<String, Object> row : rows) {
+            Long ownerId = numberOrNull(row.get("ownerId"));
+            if (ownerId == null) {
+                continue;
+            }
+            Long orgId = ((Number) row.get("orgId")).longValue();
+            Long taskId = ((Number) row.get("taskId")).longValue();
+            LocalDateTime dueAt = toLocalDateTime(row.get("dueAt"));
+            String dueState = dueState(dueAt, now);
+            Map<String, String> vars = new LinkedHashMap<>();
+            vars.put("orgName", orgName(orgId));
+            vars.put("taskTitle", String.valueOf(row.get("title")));
+            vars.put("taskNo", String.valueOf(row.get("taskNo")));
+            vars.put("dueAt", dueAt.format(TIME_FORMAT));
+            vars.put("dueState", dueState);
+            String title = templateService.title(orgId, SCENE_ASSURANCE_DUE, vars);
+            String content = templateService.content(orgId, SCENE_ASSURANCE_DUE, vars);
+            dutyNoticeService.push(NoticeMessage.builder()
+                    .sceneCode(SCENE_ASSURANCE_DUE)
+                    .orgId(orgId)
+                    .bizType("DUTY_ASSURANCE")
+                    .bizId(taskId)
+                    .bizPath("/duty/assurance?taskId=" + taskId)
+                    .title(title == null ? "保障任务临期：" + row.get("title") : title)
+                    .content(content == null
+                            ? "保障任务「" + row.get("title") + "」" + dueState + "，时限 " + dueAt.format(TIME_FORMAT)
+                            : content)
+                    .dedupKey("ASSURANCE_DUE_SOON:" + taskId + ":" + now.toLocalDate())
+                    .receiverIds(List.of(ownerId))
+                    .build());
+        }
+    }
+
+    /**
+     * 转接咨诉临期/超期提醒：扫描未闭环且时限不足 24 小时或已逾期的任务，
+     * 向承办人推送（无承办人时退回发起人），按「任务+日期」去重。
+     *
+     * @param now 当前时间
+     */
+    private void scanTransferDue(LocalDateTime now) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT task_id taskId,org_id orgId,task_no taskNo,title,due_at dueAt,assignee_id assigneeId,create_by createBy"
+                        + " FROM emg_duty_transfer_task"
+                        + " WHERE deleted=0 AND status NOT IN ('CLOSED','CANCELLED')"
+                        + " AND due_at IS NOT NULL AND due_at <= :limit"
+                        + " ORDER BY due_at LIMIT " + BATCH_LIMIT,
+                new MapSqlParameterSource("limit", now.plusHours(DUE_SOON_HOURS)));
+        for (Map<String, Object> row : rows) {
+            Long receiver = numberOrNull(row.get("assigneeId"));
+            if (receiver == null) {
+                receiver = numberOrNull(row.get("createBy"));
+            }
+            if (receiver == null) {
+                continue;
+            }
+            Long orgId = ((Number) row.get("orgId")).longValue();
+            Long taskId = ((Number) row.get("taskId")).longValue();
+            LocalDateTime dueAt = toLocalDateTime(row.get("dueAt"));
+            String dueState = dueState(dueAt, now);
+            Map<String, String> vars = new LinkedHashMap<>();
+            vars.put("orgName", orgName(orgId));
+            vars.put("taskTitle", String.valueOf(row.get("title")));
+            vars.put("taskNo", String.valueOf(row.get("taskNo")));
+            vars.put("dueAt", dueAt.format(TIME_FORMAT));
+            vars.put("dueState", dueState);
+            String title = templateService.title(orgId, SCENE_TRANSFER_DUE, vars);
+            String content = templateService.content(orgId, SCENE_TRANSFER_DUE, vars);
+            dutyNoticeService.push(NoticeMessage.builder()
+                    .sceneCode(SCENE_TRANSFER_DUE)
+                    .orgId(orgId)
+                    .bizType("DUTY_TRANSFER")
+                    .bizId(taskId)
+                    .bizPath("/duty/communications?tab=TRANSFER")
+                    .title(title == null ? "转接咨诉临期：" + row.get("title") : title)
+                    .content(content == null
+                            ? "转接咨诉「" + row.get("title") + "」" + dueState + "，时限 " + dueAt.format(TIME_FORMAT)
+                            : content)
+                    .dedupKey("TRANSFER_DUE_SOON:" + taskId + ":" + now.toLocalDate())
+                    .receiverIds(List.of(receiver))
+                    .build());
+        }
+    }
+
+    /**
+     * 运力证照到期提醒：车辆保险/年检与驾驶员驾照已过期或剩余天数不超过预警天数的，
+     * 按机构汇总推送给运力管理员，按「机构+日期」去重。
+     *
+     * @param now 当前时间
+     */
+    private void scanTransportCerts(LocalDateTime now) {
+        LocalDate today = now.toLocalDate();
+        Map<Long, Integer> warnDays = new LinkedHashMap<>();
+        jdbc.queryForList("SELECT org_id orgId, cert_warn_days warnDays FROM emg_resource_setting WHERE deleted=0",
+                        new MapSqlParameterSource())
+                .forEach(row -> warnDays.put(((Number) row.get("orgId")).longValue(),
+                        ((Number) row.get("warnDays")).intValue()));
+        List<Long> orgIds = jdbc.queryForList(
+                "SELECT DISTINCT org_id FROM ("
+                        + " SELECT org_id FROM emg_resource_transport_vehicle WHERE deleted=0 AND audit_status='APPROVED'"
+                        + " UNION SELECT org_id FROM emg_resource_transport_driver WHERE deleted=0 AND audit_status='APPROVED'"
+                        + ") t",
+                new MapSqlParameterSource(), Long.class);
+        for (Long orgId : orgIds) {
+            int days = warnDays.getOrDefault(orgId, TRANSPORT_CERT_WARN_DAYS);
+            LocalDate limit = today.plusDays(days);
+            List<Map<String, Object>> vehicles = jdbc.queryForList(
+                    "SELECT plate, insurance_expire insuranceExpire, inspection_expire inspectionExpire"
+                            + " FROM emg_resource_transport_vehicle"
+                            + " WHERE org_id=:orgId AND deleted=0 AND audit_status='APPROVED'"
+                            + " AND ((insurance_expire IS NOT NULL AND insurance_expire <= :limit)"
+                            + "   OR (inspection_expire IS NOT NULL AND inspection_expire <= :limit))"
+                            + " ORDER BY insurance_expire LIMIT 20",
+                    new MapSqlParameterSource("orgId", orgId).addValue("limit", limit));
+            List<Map<String, Object>> drivers = jdbc.queryForList(
+                    "SELECT driver_name driverName, license_expire licenseExpire"
+                            + " FROM emg_resource_transport_driver"
+                            + " WHERE org_id=:orgId AND deleted=0 AND audit_status='APPROVED'"
+                            + " AND license_expire IS NOT NULL AND license_expire <= :limit"
+                            + " ORDER BY license_expire LIMIT 20",
+                    new MapSqlParameterSource("orgId", orgId).addValue("limit", limit));
+            if (vehicles.isEmpty() && drivers.isEmpty()) {
+                continue;
+            }
+            Set<Long> receivers = new LinkedHashSet<>(
+                    dutyNoticeService.receiversByPermission(orgId, "resource:transport:edit"));
+            receivers.remove(null);
+            if (receivers.isEmpty()) {
+                continue;
+            }
+            int certCount = vehicles.size() + drivers.size();
+            StringBuilder summary = new StringBuilder();
+            for (Map<String, Object> vehicle : vehicles) {
+                if (summary.length() > 0) {
+                    summary.append("；");
+                }
+                summary.append("车辆 ").append(vehicle.get("plate")).append(" ")
+                        .append(certText("保险", vehicle.get("insuranceExpire"), today))
+                        .append("、").append(certText("年检", vehicle.get("inspectionExpire"), today));
+            }
+            for (Map<String, Object> driver : drivers) {
+                if (summary.length() > 0) {
+                    summary.append("；");
+                }
+                summary.append("驾驶员 ").append(driver.get("driverName")).append(" ")
+                        .append(certText("驾照", driver.get("licenseExpire"), today));
+            }
+            Map<String, String> vars = new LinkedHashMap<>();
+            vars.put("orgName", orgName(orgId));
+            vars.put("certCount", String.valueOf(certCount));
+            vars.put("itemSummary", summary.toString());
+            String title = templateService.title(orgId, SCENE_TRANSPORT_CERT, vars);
+            String content = templateService.content(orgId, SCENE_TRANSPORT_CERT, vars);
+            dutyNoticeService.push(NoticeMessage.builder()
+                    .sceneCode(SCENE_TRANSPORT_CERT)
+                    .orgId(orgId)
+                    .bizType("RESOURCE_TRANSPORT")
+                    .bizId(orgId)
+                    .bizPath("/resource/ledger?tab=transport")
+                    .title(title == null ? "运力证照到期提醒：" + certCount + " 项" : title)
+                    .content(content == null ? summary.toString() : content)
+                    .dedupKey("TRANSPORT_CERT_EXPIRING:" + orgId + ":" + today)
+                    .receiverIds(new ArrayList<>(receivers))
+                    .build());
+        }
+    }
+
+    /**
+     * 通讯录生日提醒：联系人生日落在今天至未来 3 天内，提醒该联系人所属的个人通讯录主人。
+     *
+     * @param now 当前时间
+     */
+    private void scanContactBirthdays(LocalDateTime now) {
+        LocalDate today = now.toLocalDate();
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT contact_id contactId,org_id orgId,owner_id ownerId,display_name displayName,"
+                        + "birthday,category FROM emg_duty_contact"
+                        + " WHERE deleted=0 AND owner_id IS NOT NULL AND birthday IS NOT NULL"
+                        + " ORDER BY contact_id LIMIT " + BATCH_LIMIT,
+                new MapSqlParameterSource());
+        for (Map<String, Object> row : rows) {
+            LocalDate birthday = toLocalDate(row.get("birthday"));
+            if (birthday == null) {
+                continue;
+            }
+            long offset = birthdayOffset(birthday, today);
+            if (offset < 0 || offset > BIRTHDAY_WARN_DAYS) {
+                continue;
+            }
+            Long ownerId = numberOrNull(row.get("ownerId"));
+            if (ownerId == null) {
+                continue;
+            }
+            Long orgId = ((Number) row.get("orgId")).longValue();
+            Long contactId = ((Number) row.get("contactId")).longValue();
+            String birthdayText = offset == 0 ? "今天生日"
+                    : offset + " 天后生日（" + birthday.format(BIRTHDAY_FORMAT) + "）";
+            Map<String, String> vars = new LinkedHashMap<>();
+            vars.put("orgName", orgName(orgId));
+            vars.put("contactName", String.valueOf(row.get("displayName")));
+            vars.put("contactTitle", row.get("category") == null ? "" : " · " + row.get("category"));
+            vars.put("birthdayText", birthdayText);
+            String title = templateService.title(orgId, SCENE_CONTACT_BIRTHDAY, vars);
+            String content = templateService.content(orgId, SCENE_CONTACT_BIRTHDAY, vars);
+            dutyNoticeService.push(NoticeMessage.builder()
+                    .sceneCode(SCENE_CONTACT_BIRTHDAY)
+                    .orgId(orgId)
+                    .bizType("DUTY_CONTACT")
+                    .bizId(contactId)
+                    .bizPath("/duty/communications?tab=DIRECTORY")
+                    .title(title == null ? "通讯录生日提醒：" + row.get("displayName") : title)
+                    .content(content == null ? row.get("displayName") + " " + birthdayText : content)
+                    .dedupKey("CONTACT_BIRTHDAY:" + contactId + ":" + today.getYear())
+                    .receiverIds(List.of(ownerId))
+                    .build());
+        }
+    }
+
+    /**
+     * 临期状态文案：已逾期 X 小时 / 剩余 X 小时。
+     *
+     * @param dueAt 时限
+     * @param now   当前时间
+     * @return 状态文案
+     */
+    private String dueState(LocalDateTime dueAt, LocalDateTime now) {
+        long minutes = Duration.between(now, dueAt).toMinutes();
+        if (minutes < 0) {
+            long overdue = Math.max(1, -minutes);
+            return overdue >= 60 ? "已逾期 " + (overdue / 60) + " 小时" : "已逾期 " + overdue + " 分钟";
+        }
+        long remain = Math.max(1, minutes);
+        return remain >= 60 ? "剩余 " + (remain / 60) + " 小时" : "剩余 " + remain + " 分钟";
+    }
+
+    /**
+     * 证照到期文案。
+     *
+     * @param label 证照名称
+     * @param value 到期日期
+     * @param today 今天
+     * @return 文案，无日期时返回「未登记」
+     */
+    private String certText(String label, Object value, LocalDate today) {
+        LocalDate date = toLocalDate(value);
+        if (date == null) {
+            return label + "未登记";
+        }
+        long days = ChronoUnit.DAYS.between(today, date);
+        if (days < 0) {
+            return label + "已过期 " + (-days) + " 天";
+        }
+        return label + (days == 0 ? "今天到期" : " " + days + " 天后到期");
+    }
+
+    /**
+     * 生日与今天的间隔天数（按每年重复的月日计算，跨年自动折算）。
+     *
+     * @param birthday 生日
+     * @param today    今天
+     * @return 间隔天数，生日不在窗口内时返回 -1
+     */
+    private long birthdayOffset(LocalDate birthday, LocalDate today) {
+        java.time.MonthDay target = java.time.MonthDay.from(birthday);
+        for (int i = 0; i <= BIRTHDAY_WARN_DAYS; i++) {
+            LocalDate candidate = today.plusDays(i);
+            if (java.time.MonthDay.from(candidate).equals(target)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * 兼容 DATE/DATETIME 与字符串返回类型的日期解析。
+     *
+     * @param value 数据库日期
+     * @return 本地日期，无法解析返回 null
+     */
+    private LocalDate toLocalDate(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof LocalDate date) {
+            return date;
+        }
+        if (value instanceof java.sql.Date date) {
+            return date.toLocalDate();
+        }
+        if (value instanceof Timestamp timestamp) {
+            return timestamp.toLocalDateTime().toLocalDate();
+        }
+        if (value instanceof LocalDateTime dateTime) {
+            return dateTime.toLocalDate();
+        }
+        try {
+            return LocalDate.parse(String.valueOf(value).substring(0, 10));
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    /**
+     * 数值列转 Long，空值返回 null。
+     *
+     * @param value 列值
+     * @return 长整型
+     */
+    private Long numberOrNull(Object value) {
+        return value instanceof Number number ? number.longValue() : null;
     }
 
     /**
@@ -247,9 +606,9 @@ public class DutyAlertScheduler {
     }
 
     private String orgName(Long orgId) {
-        List<String> names = jdbc.queryForList("SELECT org_name FROM sys_org WHERE org_id=:orgId AND deleted=0",
-                new MapSqlParameterSource("orgId", orgId), String.class);
-        return names.isEmpty() ? "本单位" : names.get(0);
+        // 统一委托 BizScope，不再各写一套机构名查询
+        String name = bizScope.orgName(orgId);
+        return StringUtils.hasText(name) ? name : "本单位";
     }
 
     /**

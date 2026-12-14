@@ -2,6 +2,7 @@ package com.jtzn.emergency.duty.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.duty.entity.DutyAttendanceDevice;
 import com.jtzn.emergency.duty.entity.DutyTemporaryPerson;
@@ -27,11 +28,13 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
 public class DutyAttendanceRegistryService {
+    private final BizScope bizScope;
     private final DutyTemporaryPersonMapper personMapper;
     private final DutyAttendanceDeviceMapper deviceMapper;
     private final SysDeptMapper deptMapper;
@@ -171,9 +174,11 @@ public class DutyAttendanceRegistryService {
     }
 
     private Set<Long> readableOrgs() {
-        var actor = principal();
-        var ids = actor.includeChildren() ? scopeService.getOrgAndDescendantIds(actor.orgId()) : Set.of(actor.orgId());
-        if (ids.isEmpty()) throw new AccessDeniedException("当前机构不可用");
+        // 统一委托 BizScope：本级可读本级、含下级可读本级及全部下级
+        Set<Long> ids = new LinkedHashSet<>(bizScope.readableOrgIds());
+        if (ids.isEmpty()) {
+            throw new AccessDeniedException("当前机构不可用");
+        }
         return ids;
     }
 

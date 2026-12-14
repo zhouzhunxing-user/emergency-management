@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
+import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalPort;
 import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.common.sequence.BizNoGenerator;
 import com.jtzn.emergency.evaluation.calculator.CalcResult;
@@ -109,7 +111,9 @@ public class EvalTaskService {
     private final ObjectMapper objectMapper;
     private final ReportService reportService;
     private final ReportMapper reportMapper;
+    private final org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate jdbc;
     private final BizNoGenerator bizNoGenerator;
+    private final ApprovalPort approvalPort;
 
     public record CreateRequest(String evalType, Long objectId, String period) {
     }
@@ -219,7 +223,103 @@ public class EvalTaskService {
         result.put("confirmedEffect", confirmedEffect);
         result.put("coverageRate", should.isEmpty() ? null
                 : BigDecimal.valueOf(confirmedEffect * 100.0 / should.size()).setScale(1, RoundingMode.HALF_UP));
+        result.put("orgRankings", orgRankings(rows));
+        result.put("improvementSummary", improvementSummary());
         return result;
+    }
+
+    /**
+     * 分机构评估对比排行：机构名、任务数、完成数、完成率、均分、逾期数，按均分倒序（无分的排后）。
+     * <p>
+     * 仅本级视图时只有本单位一行；含下级监管视角时自动展开各分机构，供领导红黑榜查看。
+     *
+     * @param rows 当期任务
+     * @return 排行列表
+     */
+    private List<Map<String, Object>> orgRankings(List<EvalTask> rows) {
+        Map<Long, String> names = new LinkedHashMap<>();
+        orgMapper.selectList(new LambdaQueryWrapper<SysOrg>()
+                        .in(SysOrg::getOrgId, bizScope.readableOrgIds())
+                        .orderByAsc(SysOrg::getOrgId))
+                .forEach(org -> names.put(org.getOrgId(), org.getOrgName()));
+        Map<Long, List<EvalTask>> grouped = rows.stream()
+                .filter(item -> item.getOrgId() != null)
+                .collect(Collectors.groupingBy(EvalTask::getOrgId, LinkedHashMap::new, Collectors.toList()));
+        List<Map<String, Object>> rankings = new ArrayList<>();
+        for (Map.Entry<Long, List<EvalTask>> entry : grouped.entrySet()) {
+            List<EvalTask> orgRows = entry.getValue();
+            long active = orgRows.stream().filter(item -> !"CANCELLED".equals(item.getStatus())).count();
+            long done = orgRows.stream().filter(item -> EFFECTIVE_STATUSES.contains(item.getStatus())).count();
+            long overdue = orgRows.stream().filter(this::isOverdue).count();
+            BigDecimal avg = average(orgRows.stream()
+                    .filter(item -> EFFECTIVE_STATUSES.contains(item.getStatus()) && item.getTotalScore() != null)
+                    .map(EvalTask::getTotalScore).toList());
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("orgId", entry.getKey());
+            row.put("orgName", names.getOrDefault(entry.getKey(), "未知机构"));
+            row.put("total", active);
+            row.put("completed", done);
+            row.put("completionRate", active == 0 ? null
+                    : BigDecimal.valueOf(done * 100.0 / active).setScale(1, RoundingMode.HALF_UP));
+            row.put("avgScore", avg);
+            row.put("overdue", overdue);
+            rankings.add(row);
+        }
+        rankings.sort((left, right) -> {
+            BigDecimal a = (BigDecimal) left.get("avgScore");
+            BigDecimal b = (BigDecimal) right.get("avgScore");
+            if (a == null && b == null) {
+                return 0;
+            }
+            if (a == null) {
+                return 1;
+            }
+            if (b == null) {
+                return -1;
+            }
+            return b.compareTo(a);
+        });
+        return rankings;
+    }
+
+    /**
+     * 改进整改闭环率：转办保障任务总数、已完成数、闭环率、逾期数。
+     *
+     * @return 汇总
+     */
+    private Map<String, Object> improvementSummary() {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("total", 0L);
+        summary.put("completed", 0L);
+        summary.put("closureRate", null);
+        summary.put("overdue", 0L);
+        List<Long> orgIds = bizScope.readableOrgIds();
+        if (orgIds.isEmpty()) {
+            return summary;
+        }
+        try {
+            Map<String, Object> row = jdbc.queryForMap(
+                    "SELECT COUNT(*) total,"
+                            + " SUM(CASE WHEN a.status='COMPLETED' THEN 1 ELSE 0 END) completed,"
+                            + " SUM(CASE WHEN a.status IN ('ASSIGNED','IN_PROGRESS','RETURNED','PENDING_ACCEPT')"
+                            + "   AND a.due_at IS NOT NULL AND a.due_at < NOW() THEN 1 ELSE 0 END) overdue"
+                            + " FROM emg_eval_improvement i"
+                            + " LEFT JOIN emg_duty_assurance_task a ON a.task_id=i.assurance_task_id AND a.deleted=0"
+                            + " WHERE i.deleted=0 AND i.org_id IN (:orgIds)",
+                    new org.springframework.jdbc.core.namedparam.MapSqlParameterSource("orgIds", orgIds));
+            long total = row.get("total") == null ? 0L : ((Number) row.get("total")).longValue();
+            long completed = row.get("completed") == null ? 0L : ((Number) row.get("completed")).longValue();
+            long overdue = row.get("overdue") == null ? 0L : ((Number) row.get("overdue")).longValue();
+            summary.put("total", total);
+            summary.put("completed", completed);
+            summary.put("overdue", overdue);
+            summary.put("closureRate", total == 0 ? null
+                    : BigDecimal.valueOf(completed * 100.0 / total).setScale(1, RoundingMode.HALF_UP));
+        } catch (RuntimeException ex) {
+            // 统计失败不得影响总览主体数据
+            return summary;
+        }
+        return summary;
     }
 
     private BigDecimal average(List<BigDecimal> values) {
@@ -975,6 +1075,7 @@ public class EvalTaskService {
         if (updated == 0) {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }
+        writeEvalApproval(task, "APPROVE", "DRAFT", "CONFIRMED", null);
         if ("PLAN".equals(task.getEvalType()) && latest.getTotalScore() != null) {
             notifyPlanLowScore(task);
         }
@@ -1000,6 +1101,7 @@ public class EvalTaskService {
         if (updated == 0) {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }
+        writeEvalApproval(task, "WITHDRAW", task.getStatus(), "DRAFT", null);
     }
 
     /**
@@ -1040,6 +1142,7 @@ public class EvalTaskService {
         if (updated == 0) {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }
+        writeEvalApproval(task, "CANCEL", task.getStatus(), "CANCELLED", reason);
     }
 
     public String export(Long taskId) {
@@ -1505,6 +1608,35 @@ public class EvalTaskService {
         push(task.getOrgId(), "EVAL_TASK_CREATED", task,
                 taskPath(task) + "?taskId=" + task.getTaskId(),
                 "EVAL_TASK_CREATED:" + task.getTaskNo() + ":" + task.getOrgId(), vars, "eval:task:score");
+    }
+
+    /**
+     * 评估任务统一审批留痕（bizType = EVAL_TASK）：确认记 APPROVE、撤回记 WITHDRAW、取消记 CANCEL。
+     *
+     * @param task    任务
+     * @param action  动作
+     * @param from    动作前状态
+     * @param to      动作后状态
+     * @param remark  说明
+     */
+    private void writeEvalApproval(EvalTask task, String action, String from, String to, String remark) {
+        ApprovalCommand cmd = ApprovalCommand.builder()
+                .orgId(task.getOrgId())
+                .bizType("EVAL_TASK")
+                .bizId(task.getTaskId())
+                .bizNo(task.getTaskNo())
+                .bizTitle(task.getTitle())
+                .fromStatus(from)
+                .toStatus(to)
+                .operatorId(bizScope.userId())
+                .operatorName(bizScope.userName())
+                .remark(remark)
+                .build();
+        switch (action) {
+            case "APPROVE" -> approvalPort.approve(cmd);
+            case "WITHDRAW" -> approvalPort.withdraw(cmd);
+            default -> approvalPort.cancel(cmd);
+        }
     }
 
     private void notifyPlanLowScore(EvalTask task) {

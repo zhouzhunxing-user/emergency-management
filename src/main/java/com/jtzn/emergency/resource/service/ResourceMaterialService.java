@@ -886,6 +886,7 @@ public class ResourceMaterialService {
         transferMapper.updateById(transfer);
         appendTransferLog(transfer, approved ? "APPROVE" : "REJECT",
                 approved ? "审批通过" : "驳回：" + reason);
+        writeTransferApproval(transfer, approved ? "APPROVE" : "REJECT", "PENDING", transfer.getStatus(), reason);
         notifyTransferResult(transfer, approved);
     }
 
@@ -936,6 +937,7 @@ public class ResourceMaterialService {
         transfer.setRejectReason(note);
         transferMapper.updateById(transfer);
         appendTransferLog(transfer, "CANCEL", "取消调拨：" + note);
+        writeTransferApproval(transfer, "CANCEL", "PENDING", "CANCELLED", note);
     }
 
     /**
@@ -1512,6 +1514,36 @@ public class ResourceMaterialService {
                     .build());
         } catch (RuntimeException ex) {
             log.warn("物资低库存预警推送失败：materialId={}", material.getMaterialId(), ex);
+        }
+    }
+
+    /**
+     * 写跨机构调拨审批留痕（统一 emg_approval_record，bizType = STOCK_TRANSFER）。
+     *
+     * @param transfer   调拨单
+     * @param action     动作 APPROVE / REJECT / CANCEL
+     * @param fromStatus 动作前状态
+     * @param toStatus   动作后状态
+     * @param remark     审批意见
+     */
+    private void writeTransferApproval(ResourceTransfer transfer, String action, String fromStatus,
+                                       String toStatus, String remark) {
+        ApprovalCommand cmd = ApprovalCommand.builder()
+                .orgId(transfer.getOrgId())
+                .bizType("STOCK_TRANSFER")
+                .bizId(transfer.getTransferId())
+                .bizNo(transfer.getTransferNo())
+                .bizTitle("跨机构调拨 " + transfer.getQuantity() + " 件")
+                .fromStatus(fromStatus)
+                .toStatus(toStatus)
+                .operatorId(support.userId())
+                .operatorName(support.userName())
+                .remark(remark)
+                .build();
+        switch (action) {
+            case "APPROVE" -> approvalPort.approve(cmd);
+            case "REJECT" -> approvalPort.reject(cmd);
+            default -> approvalPort.cancel(cmd);
         }
     }
 

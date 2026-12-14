@@ -3,6 +3,7 @@ package com.jtzn.emergency.duty.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.duty.entity.DutyCall;
 import com.jtzn.emergency.duty.entity.DutyVoiceAction;
 import com.jtzn.emergency.duty.mapper.DutyCallMapper;
@@ -68,6 +69,7 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
             new String[]{"服务区设施咨询", "咨询服务区充电桩可用数量与开放时间"},
             new String[]{"隧道路段停电", "隧道照明异常，需核实供配电与通行安全"});
 
+    private final BizScope bizScope;
     private final DutyCallMapper callMapper;
     private final DutyVoiceActionMapper actionMapper;
     private final SysUserMapper userMapper;
@@ -497,9 +499,8 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
     }
 
     private void requireLocalWrite() {
-        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
-            throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再操作");
-        }
+        // 统一委托 BizScope
+        bizScope.assertLocalWrite();
     }
 
     private void requirePermission(String permission) {
@@ -509,11 +510,13 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
     }
 
     private Long currentOrg() {
-        return SecurityUtils.getCurrentOrgId().orElseThrow(() -> new AccessDeniedException("当前机构信息缺失"));
+        // 统一委托 BizScope
+        return bizScope.currentOrgId();
     }
 
     private Long currentUser() {
-        return SecurityUtils.getCurrentUserId().orElseThrow(() -> new AccessDeniedException("登录已失效"));
+        // 统一委托 BizScope
+        return bizScope.userId();
     }
 
     private String simulatedNumber() {

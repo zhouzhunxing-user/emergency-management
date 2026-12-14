@@ -146,6 +146,17 @@
                 COALESCE(NULLIF(TRIM(e.category), ''), '') AS subGroup</when>
             <when test="q.groupBy == 'REGION_LEVEL'">COALESCE(NULLIF(TRIM(e.region), ''), '') AS groupName,
                 COALESCE(NULLIF(TRIM(e.level), ''), '未定级') AS subGroup</when>
+            <when test="q.groupBy == 'HOUR'">LPAD(HOUR(e.occurred_at), 2, '0') AS groupName, NULL AS subGroup</when>
+            <when test="q.groupBy == 'ORG'">COALESCE((SELECT o2.org_name FROM sys_org o2
+                WHERE o2.org_id = e.org_id), '未归属机构') AS groupName, NULL AS subGroup</when>
+            <when test="q.groupBy == 'LOSS'">
+                CASE
+                    WHEN COALESCE(o.direct_loss, 0) &gt;= 50 THEN '重大损失（≥50万）'
+                    WHEN COALESCE(o.direct_loss, 0) &gt;= 20 THEN '较大损失（20-50万）'
+                    WHEN COALESCE(o.direct_loss, 0) &gt;= 5 THEN '一般损失（5-20万）'
+                    WHEN COALESCE(o.direct_loss, 0) &gt; 0 THEN '轻微损失（&lt;5万）'
+                    ELSE '无损失'
+                END AS groupName, NULL AS subGroup</when>
             <when test="q.groupBy == 'TYPE_LOSS'">COALESCE(NULLIF(TRIM(e.category), ''), '') AS groupName,
                 CASE
                     WHEN COALESCE(o.direct_loss, 0) &gt;= 50 THEN '重大'
@@ -174,6 +185,7 @@
         <choose>
             <when test="q.groupBy == 'TIME'">MIN(e.occurred_at) ASC</when>
             <when test="q.groupBy == 'TIME_TYPE'">MIN(e.occurred_at) ASC, eventCount DESC</when>
+            <when test="q.groupBy == 'HOUR'">groupName ASC</when>
             <otherwise>eventCount DESC, groupName ASC</otherwise>
         </choose>
     </select>

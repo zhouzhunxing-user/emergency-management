@@ -3,6 +3,8 @@ package com.jtzn.emergency.duty.service.impl;
 import static com.jtzn.emergency.duty.support.DutyTime.BUSINESS_ZONE;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalPort;
 import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
 import com.jtzn.emergency.common.file.FileStorageService;
 import com.jtzn.emergency.duty.entity.DutyPatrolAttachment;
@@ -90,6 +92,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     private final OrgScopeService orgScopeService;
     private final DutyPatrolAttachmentMapper attachmentMapper;
     private final FileStorageService fileStorageService;
+    private final ApprovalPort approvalPort;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -207,7 +210,43 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         task.setPlanReviewAt(LocalDateTime.now(BUSINESS_ZONE));
         task.setPlanReviewRemark(remark);
         taskMapper.updateById(task);
+        writePatrolPlanApproval(task, action, remark, actor);
         return toVO(task, null);
+    }
+
+    /**
+     * 巡查方案统一审批留痕（bizType = PATROL_PLAN）：提交记 SUBMIT、通过记 APPROVE、退回记 REJECT。
+     *
+     * @param task   巡查任务（承载方案审批状态）
+     * @param action 审批动作
+     * @param remark 审批意见
+     * @param actor  操作人
+     */
+    private void writePatrolPlanApproval(DutyPatrolTask task, String action, String remark, Long actor) {
+        String from = "SUBMIT".equals(action) ? "RETURNED" : "PENDING";
+        String to = switch (action) {
+            case "SUBMIT" -> "PENDING";
+            case "APPROVED" -> "APPROVED";
+            default -> "RETURNED";
+        };
+        SysUser operator = userMapper.selectById(actor);
+        ApprovalCommand cmd = ApprovalCommand.builder()
+                .orgId(task.getOrgId())
+                .bizType("PATROL_PLAN")
+                .bizId(task.getTaskId())
+                .bizNo("XC-" + task.getTaskId())
+                .bizTitle(task.getPointName())
+                .fromStatus(from)
+                .toStatus(to)
+                .operatorId(actor)
+                .operatorName(operator == null ? null : operator.getNickName())
+                .remark(remark)
+                .build();
+        switch (action) {
+            case "SUBMIT" -> approvalPort.submit(cmd);
+            case "APPROVED" -> approvalPort.approve(cmd);
+            default -> approvalPort.reject(cmd);
+        }
     }
 
     private DutyPatrolReviewLog appendReview(DutyPatrolTask task, String action, String remark, Long actor) {

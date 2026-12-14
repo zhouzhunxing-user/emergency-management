@@ -1,5 +1,8 @@
 package com.jtzn.emergency.duty.service;
 
+import com.jtzn.emergency.common.scope.BizScope;
+import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalPort;
 import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
 import com.jtzn.emergency.common.file.FileStorageService;
 import com.jtzn.emergency.common.notice.NoticeMessage;
@@ -29,11 +32,13 @@ import java.util.Set;
 @Service
 @RequiredArgsConstructor
 public class DutyDocumentService {
+    private final BizScope bizScope;
     private final NamedParameterJdbcTemplate jdbc;
     private final OrgScopeService orgScopeService;
     private final NoticeService noticeService;
     private final CommonTemplateService templateService;
     private final FileStorageService fileStorageService;
+    private final ApprovalPort approvalPort;
 
     @org.springframework.beans.factory.annotation.Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -297,6 +302,56 @@ public class DutyDocumentService {
         var a=new MapSqlParameterSource().addValue("id",id).addValue("org",p.orgId()).addValue("uid",p.userId()).addValue("version",version).addValue("from",from).addValue("to",to).addValue("approved",approval);
         int n=jdbc.update("UPDATE emg_duty_document SET status=:to,version=version+1,update_by=:uid,update_time=NOW(),approved_by=IF(:approved,:uid,approved_by),approved_at=IF(:approved,NOW(),approved_at),archived_at=IF(:to='ARCHIVED',NOW(),archived_at) WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0",a);
         if(n!=1) throw new ServiceException("文件状态已变化，请刷新后重试"); log(p,id,action,from,to,remark); snapshot(id,p);
+        writeDocApproval(id, p, action, from, to, remark);
+    }
+
+    /**
+     * 收发文统一审批留痕（bizType = DUTY_DOCUMENT）。
+     * <p>
+     * 提交审批记 SUBMIT、审批通过记 APPROVE、退回记 REJECT、归档记 CANCEL；
+     * 分发传阅属于业务动作，只进流转日志不进审批记录。
+     *
+     * @param id     收发文ID
+     * @param p      操作人
+     * @param action 动作
+     * @param from   动作前状态
+     * @param to     动作后状态
+     * @param remark 审批意见
+     */
+    private void writeDocApproval(long id, AuthPrincipal p, String action, String from, String to, String remark) {
+        if (!Set.of("SUBMIT", "APPROVE", "RETURN", "ARCHIVE").contains(action)) {
+            return;
+        }
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT document_no documentNo,title FROM emg_duty_document WHERE document_id=:id",
+                    new MapSqlParameterSource("id", id));
+            if (rows.isEmpty()) {
+                return;
+            }
+            Map<String, Object> doc = rows.get(0);
+            ApprovalCommand cmd = ApprovalCommand.builder()
+                    .orgId(p.orgId())
+                    .bizType("DUTY_DOCUMENT")
+                    .bizId(id)
+                    .bizNo(String.valueOf(doc.get("documentNo")))
+                    .bizTitle(String.valueOf(doc.get("title")))
+                    .fromStatus(from)
+                    .toStatus(to)
+                    .operatorId(p.userId())
+                    .operatorName(bizScope.userName())
+                    .remark(remark)
+                    .build();
+            switch (action) {
+                case "SUBMIT" -> approvalPort.submit(cmd);
+                case "APPROVE" -> approvalPort.approve(cmd);
+                case "RETURN" -> approvalPort.reject(cmd);
+                default -> approvalPort.cancel(cmd);
+            }
+        } catch (RuntimeException ex) {
+            // 审批留痕失败不得回滚已完成的收发文流转
+            log.warn("收发文审批留痕失败：documentId={}", id, ex);
+        }
     }
 
     /**
@@ -445,9 +500,9 @@ public class DutyDocumentService {
     }
 
     private String orgNameOf(Long orgId) {
+        // 统一委托 BizScope，异常时返回空串不阻断流转
         try {
-            return jdbc.queryForObject("SELECT org_name FROM sys_org WHERE org_id=:id",
-                    new MapSqlParameterSource("id", orgId), String.class);
+            return bizScope.orgName(orgId);
         } catch (RuntimeException ex) {
             return "";
         }

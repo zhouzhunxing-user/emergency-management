@@ -2,6 +2,10 @@ package com.jtzn.emergency.duty.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.jtzn.emergency.common.notice.NoticeMessage;
+import com.jtzn.emergency.common.notice.NoticeService;
+import com.jtzn.emergency.common.scope.BizScope;
+import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.duty.entity.DutyCall;
 import com.jtzn.emergency.duty.entity.DutyComplaint;
@@ -32,6 +36,7 @@ import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -51,10 +56,12 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class DutyComplaintServiceImpl implements DutyComplaintService {
@@ -70,6 +77,7 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
     private static final String DISPATCH = "emg:duty:complaint:dispatch";
     private static final SecureRandom RANDOM = new SecureRandom();
 
+    private final BizScope bizScope;
     private final DutyComplaintMapper mapper;
     private final DutyComplaintLogMapper logMapper;
     private final DutyCallMapper callMapper;
@@ -82,6 +90,8 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
     private final ComplaintWorkorderInboundHandler complaintWorkorderInboundHandler;
     private final IntegrationSyncLogService syncLogService;
     private final IntegrationProperties integrationProperties;
+    private final NoticeService noticeService;
+    private final CommonTemplateService templateService;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -181,7 +191,70 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
             default -> request.note() == null ? null : request.note().strip();
         };
         append(ticket, request.action().name(), actorId, remark);
+        notifyComplaintFlow(ticket, request.action().name(), remark);
         return new DutyComplaintVO.ActionResult(lookupCode);
+    }
+
+    /**
+     * 投诉工单交办提醒（COMPLAINT_DISPATCH）：分派/改派通知承办人，办结通知受理人，退回通知承办人。
+     * <p>
+     * 失败不影响工单流转，统一按「工单+动作」去重，避免重复刷屏。
+     *
+     * @param ticket 工单
+     * @param action 动作名
+     * @param remark 说明
+     */
+    private void notifyComplaintFlow(DutyComplaint ticket, String action, String remark) {
+        java.util.List<Long> receivers;
+        String text;
+        switch (action) {
+            case "ASSIGN" -> {
+                text = "已交办给你，请及时调查处理";
+                receivers = ticket.getAssigneeId() == null ? java.util.List.of() : java.util.List.of(ticket.getAssigneeId());
+            }
+            case "RETURN" -> {
+                text = "被退回重查：" + (remark == null ? "请补充调查" : remark);
+                receivers = ticket.getAssigneeId() == null ? java.util.List.of() : java.util.List.of(ticket.getAssigneeId());
+            }
+            case "FEEDBACK" -> {
+                text = "已办结并回复投诉人";
+                receivers = ticket.getCreateBy() == null ? java.util.List.of() : java.util.List.of(ticket.getCreateBy());
+            }
+            default -> {
+                return;
+            }
+        }
+        java.util.Set<Long> targets = new java.util.LinkedHashSet<>(receivers);
+        targets.remove(null);
+        targets.remove(currentUser());
+        if (targets.isEmpty()) {
+            return;
+        }
+        try {
+            java.util.Map<String, String> vars = new java.util.LinkedHashMap<>();
+            vars.put("orgName", bizScope.orgName(ticket.getOrgId()));
+            vars.put("complaintTitle", ticket.getTitle());
+            vars.put("complaintNo", ticket.getComplaintNo());
+            vars.put("action", text);
+            String title = templateService.title(ticket.getOrgId(), "COMPLAINT_DISPATCH", vars);
+            if (!StringUtils.hasText(title)) {
+                return;
+            }
+            noticeService.push(NoticeMessage.builder()
+                    .sceneCode("COMPLAINT_DISPATCH")
+                    .orgId(ticket.getOrgId())
+                    .bizType("DUTY_COMPLAINT")
+                    .bizId(ticket.getComplaintId())
+                    .bizPath("/duty/communications?tab=COMPLAINTS&complaintId=" + ticket.getComplaintId())
+                    .title(title)
+                    .content(templateService.content(ticket.getOrgId(), "COMPLAINT_DISPATCH", vars))
+                    .dedupKey("COMPLAINT_DISPATCH:" + ticket.getComplaintId() + ":" + action
+                            + ":" + ticket.getVersion())
+                    .receiverIds(new java.util.ArrayList<>(targets))
+                    .build());
+        } catch (RuntimeException ex) {
+            log.warn("投诉工单通知失败：complaintId={}", ticket.getComplaintId(), ex);
+        }
     }
 
     private String applyAction(DutyComplaint ticket, DutyComplaintActionRequest request, Long orgId, Long actorId) {
@@ -350,9 +423,8 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
     }
 
     private boolean hasPermission(String permission) {
-        var auth = SecurityContextHolder.getContext().getAuthentication();
-        return auth != null && auth.getAuthorities().stream()
-                .anyMatch(a -> permission.equals(a.getAuthority()));
+        // 统一委托 BizScope（动态 RBAC，不写死角色名）
+        return bizScope.hasPermission(permission);
     }
 
     private static String hash(String value) {
@@ -440,29 +512,30 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
     }
 
     private Set<Long> readableOrgs() {
-        Long org = currentOrg();
-        if (!SecurityUtils.getCurrentIncludeChildren().orElse(false)) return Set.of(org);
-        Set<Long> ids = orgScopeService.getOrgAndDescendantIds(org);
-        return ids.isEmpty() ? Set.of(org) : ids;
+        // 统一委托 BizScope
+        return new LinkedHashSet<>(bizScope.readableOrgIds());
     }
 
     private void requireLocal() {
-        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) throw new AccessDeniedException("含下级监管视图只读");
+        // 统一委托 BizScope
+        bizScope.assertLocalWrite();
     }
 
     private void requirePermission(String permission) {
-        var auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null || auth.getAuthorities().stream().noneMatch(a -> permission.equals(a.getAuthority()))) {
+        // 统一委托 BizScope
+        if (!bizScope.hasPermission(permission)) {
             throw new AccessDeniedException("当前角色没有该工单操作权限");
         }
     }
 
     private Long currentOrg() {
-        return SecurityUtils.getCurrentOrgId().orElseThrow(() -> new AccessDeniedException("当前机构信息缺失"));
+        // 统一委托 BizScope
+        return bizScope.currentOrgId();
     }
 
     private Long currentUser() {
-        return SecurityUtils.getCurrentUserId().orElseThrow(() -> new AccessDeniedException("登录已失效"));
+        // 统一委托 BizScope
+        return bizScope.userId();
     }
 
     private static String requiredText(String value, String label) {

@@ -1,6 +1,7 @@
 package com.jtzn.emergency.duty.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.duty.entity.DutyAttendanceRule;
 import com.jtzn.emergency.duty.entity.DutyScheduleCell;
 import com.jtzn.emergency.duty.entity.DutyScheduleShift;
@@ -38,6 +39,7 @@ import java.util.Objects;
 @RequiredArgsConstructor
 public class DutyConfigServiceImpl implements DutyConfigService {
 
+    private final BizScope bizScope;
     private final DutyShiftMapper shiftMapper;
     private final DutyScheduleShiftMapper scheduleShiftMapper;
     private final DutyScheduleCellMapper scheduleCellMapper;
@@ -297,9 +299,8 @@ public class DutyConfigServiceImpl implements DutyConfigService {
     }
 
     private void requireLocal() {
-        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
-            throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再维护配置");
-        }
+        // 统一委托 BizScope
+        bizScope.assertLocalWrite();
     }
 
     private void validateShift(DutyShiftRequest request) {
@@ -368,7 +369,7 @@ public class DutyConfigServiceImpl implements DutyConfigService {
     }
 
     private Long currentOrgId() {
-        return SecurityUtils.getCurrentOrgId()
-                .orElseThrow(() -> new AccessDeniedException("当前机构信息缺失"));
+        // 统一委托 BizScope
+        return bizScope.currentOrgId();
     }
 }

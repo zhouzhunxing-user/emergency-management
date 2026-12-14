@@ -39,6 +39,8 @@ import com.jtzn.emergency.resource.entity.ResourceWarehouse;
 import com.jtzn.emergency.resource.mapper.RescueStaffMapper;
 import com.jtzn.emergency.resource.mapper.RescueTeamMapper;
 import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
+import com.jtzn.emergency.resource.entity.EmergencyOrgLink;
+import com.jtzn.emergency.resource.mapper.EmergencyOrgLinkMapper;
 import com.jtzn.emergency.resource.mapper.ResourceStockMoveMapper;
 import com.jtzn.emergency.resource.mapper.ResourceWarehouseMapper;
 import com.jtzn.emergency.resource.service.ResourceLedgerService;
@@ -96,6 +98,7 @@ public class PlanEventService {
     private final PlanSupport support;
     private final EventOutcomeMapper outcomeMapper;
     private final com.jtzn.emergency.system.mapper.SysOrgMapper orgMapper;
+    private final EmergencyOrgLinkMapper orgLinkMapper;
     private final DutyRecordMapper dutyRecordMapper;
     private final com.jtzn.emergency.duty.mapper.DutyRecordLogMapper dutyRecordLogMapper;
     private final ApplicationEventPublisher eventPublisher;
@@ -1416,6 +1419,61 @@ public class PlanEventService {
             throw new ServiceException("事件不存在或无权查看");
         }
         return event;
+    }
+
+    /**
+     * 机构协同联动参考：按事件类别/类型匹配已启用的应急机构协同台账，
+     * 命中项排在最前，供处置方案页展示「协同联动参考」卡片。
+     *
+     * @param eventId 事件ID
+     * @return 协同关系列表
+     */
+    public List<Map<String, Object>> synergyLinks(Long eventId) {
+        PlanEvent event = requireReadable(eventId);
+        List<Long> orgIds = new ArrayList<>(support.readableOrgIds());
+        if (!orgIds.contains(event.getOrgId())) {
+            orgIds.add(event.getOrgId());
+        }
+        List<EmergencyOrgLink> links = orgLinkMapper.selectList(new LambdaQueryWrapper<EmergencyOrgLink>()
+                .in(EmergencyOrgLink::getOrgId, orgIds)
+                .eq(EmergencyOrgLink::getEnabled, 1)
+                .orderByAsc(EmergencyOrgLink::getLinkId));
+        List<Long> relatedOrgIds = links.stream()
+                .flatMap(link -> java.util.stream.Stream.of(link.getFromOrgId(), link.getToOrgId()))
+                .filter(java.util.Objects::nonNull).distinct().toList();
+        Map<Long, String> orgNames = new LinkedHashMap<>();
+        if (!relatedOrgIds.isEmpty()) {
+            orgMapper.selectList(new LambdaQueryWrapper<com.jtzn.emergency.system.entity.SysOrg>()
+                            .in(com.jtzn.emergency.system.entity.SysOrg::getOrgId, relatedOrgIds))
+                    .forEach(org -> orgNames.put(org.getOrgId(), org.getOrgName()));
+        }
+        String category = event.getCategory() == null ? "" : event.getCategory();
+        String eventType = event.getEventType() == null ? "" : event.getEventType();
+        List<Map<String, Object>> matched = new ArrayList<>();
+        List<Map<String, Object>> others = new ArrayList<>();
+        for (EmergencyOrgLink link : links) {
+            String condition = link.getTriggerCondition() == null ? "" : link.getTriggerCondition();
+            boolean hit = (!category.isEmpty() && condition.contains(category))
+                    || (!eventType.isEmpty() && condition.contains(eventType));
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("linkId", link.getLinkId());
+            row.put("linkName", link.getLinkName());
+            row.put("fromOrgId", link.getFromOrgId());
+            row.put("fromOrgName", orgNames.getOrDefault(link.getFromOrgId(), "—"));
+            row.put("toOrgId", link.getToOrgId());
+            row.put("toOrgName", orgNames.getOrDefault(link.getToOrgId(), "—"));
+            row.put("triggerCondition", link.getTriggerCondition());
+            row.put("actionDesc", link.getActionDesc());
+            row.put("matched", hit);
+            if (hit) {
+                matched.add(row);
+            } else {
+                others.add(row);
+            }
+        }
+        List<Map<String, Object>> result = new ArrayList<>(matched);
+        result.addAll(others);
+        return result;
     }
 
     public String exportTrace(Long eventId) {

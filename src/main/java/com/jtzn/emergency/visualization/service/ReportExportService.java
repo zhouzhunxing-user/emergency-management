@@ -1,5 +1,6 @@
 package com.jtzn.emergency.visualization.service;
 
+import com.jtzn.emergency.common.export.PdfWriter;
 import com.jtzn.emergency.common.export.WordWriter;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.visualization.entity.Report;
@@ -31,10 +32,7 @@ public class ReportExportService {
      */
     public byte[] word(Long reportId) {
         Report report = reportService.get(reportId);
-        if ("UPLOADED".equals(report.getSource())) {
-            throw new ServiceException("外部上传报告请直接下载原始附件");
-        }
-        ReportContent content = reportService.parseContent(report);
+        ReportContent content = parseContent(report);
         try (WordWriter writer = new WordWriter()) {
             String title = report.getTitle();
             if ("DRAFT".equals(report.getStatus())) {
@@ -88,6 +86,80 @@ public class ReportExportService {
     }
 
     /**
+     * 导出真实 PDF 文件内容：与 Word 版式一一对应，便于线下盖章归档。
+     *
+     * @param reportId 报告ID
+     * @return pdf 字节
+     */
+    public byte[] pdf(Long reportId) {
+        Report report = reportService.get(reportId);
+        ReportContent content = parseContent(report);
+        try (PdfWriter writer = new PdfWriter()) {
+            String title = report.getTitle();
+            if ("DRAFT".equals(report.getStatus())) {
+                title = "【草稿·未确认】" + title;
+            }
+            writer.start(title);
+            List<List<String>> info = new ArrayList<>();
+            info.add(List.of("报告编号", safe(report.getReportNo())));
+            info.add(List.of("所属机构", safe(report.getOrgName())));
+            info.add(List.of("关联对象", reportService.relatedLabel(report)));
+            info.add(List.of("报告类型", safe(report.getReportType())));
+            info.add(List.of("版本号", "V" + (report.getVersionNo() == null ? 1 : report.getVersionNo())));
+            info.add(List.of("统计周期", safe(report.getPeriod())));
+            info.add(List.of("报告状态", statusLabel(report.getStatus())));
+            info.add(List.of("编制人", safe(report.getAuthorName())));
+            info.add(List.of("编制时间", report.getCreateTime() == null ? "" : report.getCreateTime().format(DATE_TIME)));
+            if (report.getConfirmedAt() != null) {
+                info.add(List.of("确认时间", report.getConfirmedAt().format(DATE_TIME)));
+                info.add(List.of("确认意见", safe(report.getConfirmNote())));
+            }
+            if (report.getArchivedAt() != null) {
+                info.add(List.of("归档时间", report.getArchivedAt().format(DATE_TIME)));
+            }
+            writer.table(List.of("项目", "内容"), info);
+
+            int index = 0;
+            writer.heading(section(index++) + "、报告摘要");
+            writer.paragraph(safe(report.getSummary()));
+
+            writer.heading(section(index++) + "、评估结论");
+            writeList(writer, content.getConclusion());
+
+            writer.heading(section(index++) + "、主要问题");
+            writeList(writer, content.getProblems());
+
+            writer.heading(section(index++) + "、工作建议");
+            writeList(writer, content.getSuggestions());
+
+            List<ReportContent.Table> tables = content.getTables();
+            if (tables != null) {
+                for (ReportContent.Table table : tables) {
+                    if (table == null || table.getHeaders() == null || table.getHeaders().isEmpty()) {
+                        continue;
+                    }
+                    writer.heading(section(index++) + "、" + safe(table.getTitle()));
+                    writer.table(table.getHeaders(), table.getRows() == null ? List.of() : table.getRows());
+                }
+            }
+            return writer.toBytes();
+        }
+    }
+
+    /**
+     * 解析报告正文，外部上传报告直接下载原始附件，不做正文渲染。
+     *
+     * @param report 报告
+     * @return 正文内容
+     */
+    private ReportContent parseContent(Report report) {
+        if ("UPLOADED".equals(report.getSource())) {
+            throw new ServiceException("外部上传报告请直接下载原始附件");
+        }
+        return reportService.parseContent(report);
+    }
+
+    /**
      * 报告状态中文说明。
      *
      * @param status 状态
@@ -107,13 +179,27 @@ public class ReportExportService {
     }
 
     private void writeList(WordWriter writer, List<String> items) {
+        writeList(writer::paragraph, items);
+    }
+
+    private void writeList(PdfWriter writer, List<String> items) {
+        writeList(writer::paragraph, items);
+    }
+
+    /**
+     * 逐条编号写入段落，Word 与 PDF 共用同一份序号逻辑。
+     *
+     * @param sink  段落写入器
+     * @param items 条目
+     */
+    private void writeList(java.util.function.Consumer<String> sink, List<String> items) {
         if (items == null || items.isEmpty()) {
-            writer.paragraph("无");
+            sink.accept("无");
             return;
         }
         int index = 1;
         for (String item : items) {
-            writer.paragraph(index++ + ". " + safe(item));
+            sink.accept(index++ + ". " + safe(item));
         }
     }
 
