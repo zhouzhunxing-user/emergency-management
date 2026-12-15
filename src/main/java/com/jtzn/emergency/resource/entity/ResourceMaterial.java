@@ -45,9 +45,6 @@ public class ResourceMaterial extends BaseEntity {
     /** 临期提前提醒天数（可选，空默认 30 天） */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Integer expireWarnDays;
-    /** 存储环境要求（可选，字典 emg_storage_env） */
-    @TableField(updateStrategy = FieldStrategy.ALWAYS)
-    private String storageRequirement;
     /** 本级自留保底数量（可选，对外调拨时刨除） */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private BigDecimal selfReserveQty;

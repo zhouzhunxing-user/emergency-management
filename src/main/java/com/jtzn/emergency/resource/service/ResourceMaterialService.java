@@ -183,7 +183,6 @@ public class ResourceMaterialService {
                 .eq(ResourceWarehouse::getWarehouseId, entity.getWarehouseId())
                 .set(ResourceWarehouse::getWarehouseName, request.getWarehouseName())
                 .set(ResourceWarehouse::getWarehouseType, request.getWarehouseType())
-                .set(ResourceWarehouse::getTemperatureType, request.getTemperatureType())
                 .set(ResourceWarehouse::getManager, request.getManager())
                 .set(ResourceWarehouse::getPhone, request.getPhone())
                 .set(ResourceWarehouse::getAddress, request.getAddress())
@@ -380,18 +379,6 @@ public class ResourceMaterialService {
         return qty.subtract(item.getSelfReserveQty()).max(ZERO);
     }
 
-    /**
-     * 仓库存储环境是否不匹配：仅双方都填写且不一致时提示，任意一方未填不提示。
-     */
-    private boolean isEnvMismatch(ResourceMaterial item, ResourceWarehouse warehouse) {
-        String requirement = item.getStorageRequirement();
-        if (!StringUtils.hasText(requirement) || warehouse == null
-                || !StringUtils.hasText(warehouse.getTemperatureType())) {
-            return false;
-        }
-        return !requirement.strip().equals(warehouse.getTemperatureType().strip());
-    }
-
     // ------------------------------------------------------------------ 物资
 
     public List<Map<String, Object>> listMaterials(String keyword, Long categoryId, Long warehouseId, Boolean warnOnly) {
@@ -408,11 +395,8 @@ public class ResourceMaterialService {
                 .orderByDesc(ResourceMaterial::getUpdateTime));
         Map<Long, String> categories = categoryMapper.selectList(null).stream()
                 .collect(Collectors.toMap(ResourceCategory::getCategoryId, ResourceCategory::getCategoryName, (a, b) -> a));
-        // 批量查询仓库对象（含温控类型），避免逐条回查与 N+1
-        Map<Long, ResourceWarehouse> warehouseMap = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
+        Map<Long, String> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
                         .in(ResourceWarehouse::getOrgId, orgIds)).stream()
-                .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, Function.identity(), (a, b) -> a));
-        Map<Long, String> warehouses = warehouseMap.values().stream()
                 .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, ResourceWarehouse::getWarehouseName, (a, b) -> a));
         String key = keyword == null ? "" : keyword.strip();
         String expireFilter = expireState == null ? "" : expireState.strip().toUpperCase();
@@ -445,7 +429,6 @@ public class ResourceMaterialService {
             row.put("ownerName", item.getOwnerName());
             row.put("ownerPhone", item.getOwnerPhone());
             row.put("batchNo", item.getBatchNo());
-            ResourceWarehouse warehouse = item.getWarehouseId() == null ? null : warehouseMap.get(item.getWarehouseId());
             String state = expireStateOf(item, today);
             Long daysLeft = item.getExpireDate() == null ? null : ChronoUnit.DAYS.between(today, item.getExpireDate());
             row.put("productionDate", item.getProductionDate());
@@ -453,9 +436,6 @@ public class ResourceMaterialService {
             row.put("expireWarnDays", item.getExpireWarnDays());
             row.put("expireState", state);
             row.put("expireDaysLeft", daysLeft);
-            row.put("storageRequirement", item.getStorageRequirement());
-            row.put("warehouseTemperatureType", warehouse == null ? null : warehouse.getTemperatureType());
-            row.put("envMismatch", isEnvMismatch(item, warehouse));
             row.put("selfReserveQty", item.getSelfReserveQty());
             row.put("transferableQty", transferableQtyOf(item));
             row.put("refPrice", item.getRefPrice());
@@ -546,7 +526,6 @@ public class ResourceMaterialService {
                 .set(ResourceMaterial::getProductionDate, request.getProductionDate())
                 .set(ResourceMaterial::getExpireDate, request.getExpireDate())
                 .set(ResourceMaterial::getExpireWarnDays, request.getExpireWarnDays())
-                .set(ResourceMaterial::getStorageRequirement, request.getStorageRequirement())
                 .set(ResourceMaterial::getSelfReserveQty, request.getSelfReserveQty())
                 .set(ResourceMaterial::getRefPrice, request.getRefPrice())
                 .set(ResourceMaterial::getReturnable, returnable)

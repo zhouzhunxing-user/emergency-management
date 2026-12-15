@@ -29,7 +29,6 @@ public class ResourceWarehouse extends BaseEntity {
     private BigDecimal latitude;
     private BigDecimal area;
     private BigDecimal usedArea;
-    private String temperatureType;
     private String manager;
     private String phone;
     private String iotStatus;
