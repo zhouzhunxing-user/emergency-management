@@ -11,4 +11,5 @@ public class UserOption {
     private String nickName;
     private Long orgId;
     private Long deptId;
+    private String phone;
 }

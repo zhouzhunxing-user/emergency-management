@@ -113,8 +113,9 @@ public class ResourceMaterialController {
     public ApiResult<List<Map<String, Object>>> materials(@RequestParam(required = false) String keyword,
                                                           @RequestParam(required = false) Long categoryId,
                                                           @RequestParam(required = false) Long warehouseId,
-                                                          @RequestParam(required = false) Boolean warnOnly) {
-        return ApiResult.ok(materialService.listMaterials(keyword, categoryId, warehouseId, warnOnly));
+                                                          @RequestParam(required = false) Boolean warnOnly,
+                                                          @RequestParam(required = false) String expireState) {
+        return ApiResult.ok(materialService.listMaterials(keyword, categoryId, warehouseId, warnOnly, expireState));
     }
 
     @PostMapping("/materials")

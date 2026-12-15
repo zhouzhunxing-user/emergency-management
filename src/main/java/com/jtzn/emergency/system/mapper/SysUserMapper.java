@@ -28,7 +28,7 @@ public interface SysUserMapper extends BaseMapper<SysUser> {
     List<SysUserVO> selectUserList(@Param("orgIds") List<Long> orgIds);
 
     /** 查询启用用户选项，可按机构范围过滤。 */
-    @Select("<script>SELECT user_id, nick_name, org_id, dept_id FROM sys_user " +
+    @Select("<script>SELECT user_id, nick_name, org_id, dept_id, phone FROM sys_user " +
             "WHERE status = 1 AND deleted = 0 " +
             "<if test='orgIds != null and orgIds.size() > 0'>" +
             "AND org_id IN <foreach collection='orgIds' item='orgId' open='(' separator=',' close=')'>#{orgId}</foreach> " +

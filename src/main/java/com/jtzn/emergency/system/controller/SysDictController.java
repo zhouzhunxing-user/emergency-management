@@ -19,7 +19,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 字典管理接口。
@@ -60,6 +62,16 @@ public class SysDictController {
     public ApiResult<Void> deleteType(@PathVariable Long id) {
         dictService.deleteType(id);
         return ApiResult.ok();
+    }
+
+    /** 全站只读字典选项（仅启用项；任何已登录用户可用） */
+    @GetMapping("/options")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<Map<String, List<SysDictData>>> options(@RequestParam(required = false) String dictTypes) {
+        List<String> types = dictTypes == null
+                ? List.of()
+                : Arrays.stream(dictTypes.split(",")).map(String::trim).filter(item -> !item.isEmpty()).toList();
+        return ApiResult.ok(dictService.listOptionsByTypes(types));
     }
 
     /** 字典数据列表 */

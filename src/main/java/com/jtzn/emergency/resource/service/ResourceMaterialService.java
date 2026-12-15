@@ -51,6 +51,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -177,10 +178,21 @@ public class ResourceMaterialService {
             return request.getWarehouseId();
         }
         ResourceWarehouse entity = requireWarehouse(request.getWarehouseId());
-        request.setOrgId(entity.getOrgId());
-        request.setIotStatus(entity.getIotStatus());
-        request.setLastSync(entity.getLastSync());
-        warehouseMapper.updateById(request);
+        // 白名单更新：不信任客户端传入的 orgId / iotStatus / lastSync
+        LambdaUpdateWrapper<ResourceWarehouse> wrapper = new LambdaUpdateWrapper<ResourceWarehouse>()
+                .eq(ResourceWarehouse::getWarehouseId, entity.getWarehouseId())
+                .set(ResourceWarehouse::getWarehouseName, request.getWarehouseName())
+                .set(ResourceWarehouse::getWarehouseType, request.getWarehouseType())
+                .set(ResourceWarehouse::getTemperatureType, request.getTemperatureType())
+                .set(ResourceWarehouse::getManager, request.getManager())
+                .set(ResourceWarehouse::getPhone, request.getPhone())
+                .set(ResourceWarehouse::getAddress, request.getAddress())
+                .set(ResourceWarehouse::getLongitude, request.getLongitude())
+                .set(ResourceWarehouse::getLatitude, request.getLatitude())
+                .set(ResourceWarehouse::getArea, request.getArea())
+                .set(ResourceWarehouse::getUsedArea, request.getUsedArea())
+                .set(ResourceWarehouse::getStatus, request.getStatus() == null ? entity.getStatus() : request.getStatus());
+        warehouseMapper.update(null, wrapper);
         return entity.getWarehouseId();
     }
 
@@ -337,9 +349,57 @@ public class ResourceMaterialService {
         return list.isEmpty() ? null : list.get(0);
     }
 
+    /**
+     * 效期状态：未填有效期返回 NONE；已过期 EXPIRED；进入提醒窗口 EXPIRING；其余 VALID。
+     */
+    private String expireStateOf(ResourceMaterial item, LocalDate today) {
+        if (item.getExpireDate() == null) {
+            return "NONE";
+        }
+        LocalDate base = today == null ? LocalDate.now(BUSINESS_ZONE) : today;
+        long daysLeft = ChronoUnit.DAYS.between(base, item.getExpireDate());
+        int warnDays = (item.getExpireWarnDays() != null && item.getExpireWarnDays() > 0)
+                ? item.getExpireWarnDays() : 30;
+        if (daysLeft < 0) {
+            return "EXPIRED";
+        }
+        if (daysLeft <= warnDays) {
+            return "EXPIRING";
+        }
+        return "VALID";
+    }
+
+    /**
+     * 对外可调拨数量：库存刨除本级自留保底数量，最低为 0；未填写自留数量时全部库存可调拨。
+     */
+    private BigDecimal transferableQtyOf(ResourceMaterial item) {
+        BigDecimal qty = item.getQuantity() == null ? ZERO : item.getQuantity();
+        if (item.getSelfReserveQty() == null || item.getSelfReserveQty().compareTo(ZERO) <= 0) {
+            return qty.max(ZERO);
+        }
+        return qty.subtract(item.getSelfReserveQty()).max(ZERO);
+    }
+
+    /**
+     * 仓库存储环境是否不匹配：仅双方都填写且不一致时提示，任意一方未填不提示。
+     */
+    private boolean isEnvMismatch(ResourceMaterial item, ResourceWarehouse warehouse) {
+        String requirement = item.getStorageRequirement();
+        if (!StringUtils.hasText(requirement) || warehouse == null
+                || !StringUtils.hasText(warehouse.getTemperatureType())) {
+            return false;
+        }
+        return !requirement.strip().equals(warehouse.getTemperatureType().strip());
+    }
+
     // ------------------------------------------------------------------ 物资
 
     public List<Map<String, Object>> listMaterials(String keyword, Long categoryId, Long warehouseId, Boolean warnOnly) {
+        return listMaterials(keyword, categoryId, warehouseId, warnOnly, null);
+    }
+
+    public List<Map<String, Object>> listMaterials(String keyword, Long categoryId, Long warehouseId, Boolean warnOnly,
+                                                   String expireState) {
         Set<Long> orgIds = support.readableOrgIds();
         List<ResourceMaterial> list = materialMapper.selectList(new LambdaQueryWrapper<ResourceMaterial>()
                 .in(ResourceMaterial::getOrgId, orgIds)
@@ -348,13 +408,21 @@ public class ResourceMaterialService {
                 .orderByDesc(ResourceMaterial::getUpdateTime));
         Map<Long, String> categories = categoryMapper.selectList(null).stream()
                 .collect(Collectors.toMap(ResourceCategory::getCategoryId, ResourceCategory::getCategoryName, (a, b) -> a));
-        Map<Long, String> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
+        // 批量查询仓库对象（含温控类型），避免逐条回查与 N+1
+        Map<Long, ResourceWarehouse> warehouseMap = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
                         .in(ResourceWarehouse::getOrgId, orgIds)).stream()
+                .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, Function.identity(), (a, b) -> a));
+        Map<Long, String> warehouses = warehouseMap.values().stream()
                 .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, ResourceWarehouse::getWarehouseName, (a, b) -> a));
         String key = keyword == null ? "" : keyword.strip();
+        String expireFilter = expireState == null ? "" : expireState.strip().toUpperCase();
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         Map<Long, BigDecimal> monthUsage = monthUsage(orgIds);
         return list.stream().filter(item -> {
             if (Boolean.TRUE.equals(warnOnly) && !isWarn(item)) {
+                return false;
+            }
+            if (!expireFilter.isEmpty() && !expireFilter.equals(expireStateOf(item, today))) {
                 return false;
             }
             return key.isEmpty() || contains(item.getMaterialName(), key) || contains(item.getSpec(), key)
@@ -377,6 +445,19 @@ public class ResourceMaterialService {
             row.put("ownerName", item.getOwnerName());
             row.put("ownerPhone", item.getOwnerPhone());
             row.put("batchNo", item.getBatchNo());
+            ResourceWarehouse warehouse = item.getWarehouseId() == null ? null : warehouseMap.get(item.getWarehouseId());
+            String state = expireStateOf(item, today);
+            Long daysLeft = item.getExpireDate() == null ? null : ChronoUnit.DAYS.between(today, item.getExpireDate());
+            row.put("productionDate", item.getProductionDate());
+            row.put("expireDate", item.getExpireDate());
+            row.put("expireWarnDays", item.getExpireWarnDays());
+            row.put("expireState", state);
+            row.put("expireDaysLeft", daysLeft);
+            row.put("storageRequirement", item.getStorageRequirement());
+            row.put("warehouseTemperatureType", warehouse == null ? null : warehouse.getTemperatureType());
+            row.put("envMismatch", isEnvMismatch(item, warehouse));
+            row.put("selfReserveQty", item.getSelfReserveQty());
+            row.put("transferableQty", transferableQtyOf(item));
             row.put("refPrice", item.getRefPrice());
             row.put("dataSource", item.getDataSource());
             row.put("returnable", item.getReturnable());
@@ -413,6 +494,16 @@ public class ResourceMaterialService {
         }
         if (request.getRefPrice() != null && request.getRefPrice().compareTo(ZERO) < 0) {
             throw new ServiceException("参考单价不能小于0");
+        }
+        if (request.getProductionDate() != null && request.getExpireDate() != null
+                && request.getExpireDate().isBefore(request.getProductionDate())) {
+            throw new ServiceException("有效期不能早于生产日期");
+        }
+        if (request.getExpireWarnDays() != null && request.getExpireWarnDays() < 0) {
+            throw new ServiceException("临期提醒天数不能小于0");
+        }
+        if (request.getSelfReserveQty() != null && request.getSelfReserveQty().compareTo(ZERO) < 0) {
+            throw new ServiceException("本级自留数量不能小于0");
         }
         if (!StringUtils.hasText(request.getUnit())) {
             throw new ServiceException("计量单位不能为空");
@@ -452,6 +543,11 @@ public class ResourceMaterialService {
                 .set(ResourceMaterial::getLocation, request.getLocation())
                 .set(ResourceMaterial::getOwnerName, request.getOwnerName())
                 .set(ResourceMaterial::getOwnerPhone, request.getOwnerPhone())
+                .set(ResourceMaterial::getProductionDate, request.getProductionDate())
+                .set(ResourceMaterial::getExpireDate, request.getExpireDate())
+                .set(ResourceMaterial::getExpireWarnDays, request.getExpireWarnDays())
+                .set(ResourceMaterial::getStorageRequirement, request.getStorageRequirement())
+                .set(ResourceMaterial::getSelfReserveQty, request.getSelfReserveQty())
                 .set(ResourceMaterial::getRefPrice, request.getRefPrice())
                 .set(ResourceMaterial::getReturnable, returnable)
                 .set(ResourceMaterial::getStatus, status);
@@ -838,14 +934,25 @@ public class ResourceMaterialService {
         if (request.getCost() != null && request.getCost().compareTo(ZERO) < 0) {
             throw new ServiceException("调拨成本不能小于0");
         }
-        if (material.getQuantity().compareTo(request.getQuantity()) < 0) {
+        BigDecimal stock = material.getQuantity() == null ? ZERO : material.getQuantity();
+        if (stock.compareTo(request.getQuantity()) < 0) {
             throw new ServiceException("库存不足，当前库存 " + material.getQuantity() + material.getUnit());
+        }
+        Long fromOrg = support.currentOrgId();
+        Long toOrg = request.getToOrgId() == null ? fromOrg : request.getToOrgId();
+        // 跨机构调拨时刨除本级自留保底数量；未填写自留数量或本机构内部调拨保持原逻辑
+        if (!fromOrg.equals(toOrg) && material.getSelfReserveQty() != null
+                && material.getSelfReserveQty().compareTo(ZERO) > 0) {
+            BigDecimal transferable = transferableQtyOf(material);
+            if (request.getQuantity().compareTo(transferable) > 0) {
+                throw new ServiceException("超出对外可调拨数量（当前库存 " + material.getQuantity()
+                        + "，本级自留 " + material.getSelfReserveQty()
+                        + "，可调拨 " + transferable + material.getUnit() + "）");
+            }
         }
         if (!StringUtils.hasText(request.getToLocation())) {
             throw new ServiceException("请填写调入位置");
         }
-        Long fromOrg = support.currentOrgId();
-        Long toOrg = request.getToOrgId() == null ? fromOrg : request.getToOrgId();
         SysOrg targetOrg = orgMapper.selectById(toOrg);
         if (targetOrg == null || !Integer.valueOf(1).equals(targetOrg.getStatus())) {
             throw new ServiceException("调入机构不存在或已停用");

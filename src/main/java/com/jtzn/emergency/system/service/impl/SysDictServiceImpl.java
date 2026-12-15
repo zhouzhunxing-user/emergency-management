@@ -16,7 +16,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 字典管理服务实现。
@@ -79,6 +84,43 @@ public class SysDictServiceImpl implements SysDictService {
             wrapper.eq(SysDictData::getDictType, dictType);
         }
         return dataMapper.selectList(wrapper);
+    }
+
+    @Override
+    public Map<String, List<SysDictData>> listOptionsByTypes(List<String> dictTypes) {
+        Set<String> requested = new LinkedHashSet<>();
+        if (dictTypes != null) {
+            for (String type : dictTypes) {
+                if (StringUtils.hasText(type)) {
+                    requested.add(type.strip());
+                }
+            }
+        }
+        Map<String, List<SysDictData>> result = new LinkedHashMap<>();
+        for (String type : requested) {
+            result.put(type, new ArrayList<>());
+        }
+        if (requested.isEmpty()) {
+            return result;
+        }
+        List<String> enabledTypes = typeMapper.selectList(new LambdaQueryWrapper<SysDictType>()
+                        .in(SysDictType::getDictType, requested)
+                        .eq(SysDictType::getStatus, 1)).stream()
+                .map(SysDictType::getDictType)
+                .filter(requested::contains)
+                .toList();
+        if (enabledTypes.isEmpty()) {
+            return result;
+        }
+        List<SysDictData> dataList = dataMapper.selectList(new LambdaQueryWrapper<SysDictData>()
+                .in(SysDictData::getDictType, enabledTypes)
+                .eq(SysDictData::getStatus, 1)
+                .orderByAsc(SysDictData::getSortOrder)
+                .orderByAsc(SysDictData::getDictDataId));
+        for (SysDictData data : dataList) {
+            result.computeIfAbsent(data.getDictType(), key -> new ArrayList<>()).add(data);
+        }
+        return result;
     }
 
     @Override

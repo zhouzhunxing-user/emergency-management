@@ -41,7 +41,7 @@ public class SysUserController {
 
     /** 用户选项 */
     @GetMapping("/options")
-    @PreAuthorize("hasAnyAuthority('sys:user:list', 'sys:dept:list', 'emg:config:view')")
+    @PreAuthorize("isAuthenticated()")
     public ApiResult<List<UserOption>> options() {
         return ApiResult.ok(userService.options());
     }
