@@ -73,4 +73,12 @@ public class SysMenuController {
         menuService.delete(id);
         return ApiResult.ok();
     }
+
+    /** 恢复本机构菜单默认配置 */
+    @DeleteMapping("/override/{menuId}")
+    @PreAuthorize("hasAuthority('sys:menu:edit')")
+    public ApiResult<Void> resetOverride(@PathVariable Long menuId) {
+        menuService.resetOverride(menuId);
+        return ApiResult.ok();
+    }
 }

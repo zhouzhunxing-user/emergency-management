@@ -31,4 +31,7 @@ public interface SysDictService {
     void updateData(SysDictDataRequest request);
 
     void deleteData(Long id);
+
+    /** 恢复本机构字典覆盖项为平台默认（物理删除覆盖行） */
+    void resetDataOverride(Long id);
 }

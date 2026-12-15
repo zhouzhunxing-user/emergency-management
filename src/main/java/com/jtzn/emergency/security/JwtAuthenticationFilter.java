@@ -33,6 +33,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final com.jtzn.emergency.system.mapper.SysAuthMapper authMapper;
     private final com.jtzn.emergency.system.mapper.SysUserRoleMapper userRoleMapper;
     private final com.jtzn.emergency.system.mapper.SysRoleMenuMapper roleMenuMapper;
+    private final com.jtzn.emergency.system.service.SysMenuEffectiveResolver menuEffectiveResolver;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
@@ -53,7 +54,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                                 .distinct()
                                 .map(SimpleGrantedAuthority::new)
                                 .forEach(authorities::add);
-                        roleMenuMapper.selectPermissionsByUserId(userId).stream()
+                        menuEffectiveResolver.resolve(userId, user.getOrgId()).permissions().stream()
                                 .distinct()
                                 .map(SimpleGrantedAuthority::new)
                                 .forEach(authorities::add);

@@ -53,6 +53,20 @@ public class BizScope {
     }
 
     /**
+     * 当前是否为本级可写视图：未开启含下级，且当前查看机构就是登录用户的归属机构。
+     *
+     * @return 是否本级视角
+     */
+    public boolean isViewingHomeOrg() {
+        if (includeChildren()) {
+            return false;
+        }
+        Long currentOrgId = currentOrgId();
+        SysUser user = userMapper.selectById(userId());
+        return user != null && Objects.equals(user.getOrgId(), currentOrgId);
+    }
+
+    /**
      * 业务可读机构范围，永不为 null：本级视图返回当前机构，含下级返回本级及全部下级。
      * <p>
      * 平台管理员同样遵循当前会话单位，避免切到分公司后仍统计出全省数据。

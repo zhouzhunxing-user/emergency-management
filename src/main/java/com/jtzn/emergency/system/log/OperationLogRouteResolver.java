@@ -139,6 +139,8 @@ public class OperationLogRouteResolver {
         ACTIONS.put("/menus", "分配菜单");
         ACTIONS.put("/roles", "分配角色");
         ACTIONS.put("/password", "重置密码");
+        ACTIONS.put("/override", "恢复默认");
+        ACTIONS.put("/reset", "恢复默认");
         ACTIONS.put("/status", "启停");
         ACTIONS.put("/handle", "处理异常");
         ACTIONS.put("/cell", "调整");

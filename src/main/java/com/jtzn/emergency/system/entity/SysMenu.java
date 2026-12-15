@@ -63,4 +63,8 @@ public class SysMenu extends BaseEntity {
     /** 子菜单，非数据库字段 */
     @TableField(exist = false)
     private List<SysMenu> children = new ArrayList<>();
+
+    /** 当前查看机构是否覆盖了该菜单，非数据库字段 */
+    @TableField(exist = false)
+    private Boolean customized;
 }

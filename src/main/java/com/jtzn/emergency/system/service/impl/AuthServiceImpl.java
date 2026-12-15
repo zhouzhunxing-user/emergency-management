@@ -21,6 +21,7 @@ import com.jtzn.emergency.system.log.OperationLogEntry;
 import com.jtzn.emergency.system.log.OperationLogSupport;
 import com.jtzn.emergency.system.service.AuthService;
 import com.jtzn.emergency.system.service.OrgScopeService;
+import com.jtzn.emergency.system.service.SysMenuEffectiveResolver;
 import com.jtzn.emergency.system.service.SysOperationLogService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -51,6 +52,7 @@ public class AuthServiceImpl implements AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtUtil jwtUtil;
     private final SysOperationLogService operationLogService;
+    private final SysMenuEffectiveResolver menuEffectiveResolver;
 
     @Override
     public LoginVO login(LoginRequest request) {
@@ -62,7 +64,7 @@ public class AuthServiceImpl implements AuthService {
                     "用户名或密码错误");
             throw new com.jtzn.emergency.exception.ServiceException("用户名或密码错误", 401);
         }
-        List<String> permissions = roleMenuMapper.selectPermissionsByUserId(user.getUserId());
+        List<String> permissions = menuEffectiveResolver.resolve(user.getUserId(), user.getOrgId()).permissions();
         // 登录默认进入本级可办理视图；需要监管下级时由用户显式切换到“含下级”。
         boolean includeChildren = false;
         String token = jwtUtil.createToken(user.getUserId(), user.getOrgId(), user.getUsername(), permissions,
@@ -96,15 +98,10 @@ public class AuthServiceImpl implements AuthService {
         vo.setRoles(userRoleMapper.selectRoleCodesByUserId(user.getUserId()));
         vo.setRoleNames(userRoleMapper.selectRoleNamesByUserId(user.getUserId()));
 
-        List<SysMenu> authorizedMenus = roleMenuMapper.selectMenusByUserId(user.getUserId());
-        vo.setPermissions(authorizedMenus.stream()
-                .filter(menu -> "M".equals(menu.getMenuType()) || "F".equals(menu.getMenuType()))
-                .map(SysMenu::getPerms)
-                .filter(perms -> perms != null && !perms.isBlank())
-                .distinct()
-                .sorted()
-                .collect(Collectors.toList()));
-        vo.setMenus(buildMenuTree(authorizedMenus));
+        SysMenuEffectiveResolver.EffectiveAccess access =
+                menuEffectiveResolver.resolve(user.getUserId(), user.getOrgId());
+        vo.setPermissions(access.permissions());
+        vo.setMenus(buildMenuTree(access.menus()));
         return vo;
     }
 
@@ -118,12 +115,15 @@ public class AuthServiceImpl implements AuthService {
         if (targetOrg == null || !Integer.valueOf(1).equals(targetOrg.getStatus())) {
             throw new AccessDeniedException("目标机构已停用或不存在");
         }
-        List<String> permissions = roleMenuMapper.selectPermissionsByUserId(principal.userId());
+        SysUser operator = authMapper.selectActiveUserByUsername(principal.username());
+        Long homeOrgId = operator == null ? principal.orgId() : operator.getOrgId();
+        List<String> permissions = menuEffectiveResolver.resolve(principal.userId(), homeOrgId).permissions();
         boolean hasChildren = orgScopeService.getOrgAndDescendantIds(request.getOrgId()).size() > 1;
         boolean includeChildren = hasChildren && Boolean.TRUE.equals(request.getIncludeChildren());
         String token = jwtUtil.createToken(principal.userId(), request.getOrgId(), principal.username(), permissions,
                 includeChildren);
-        recordAuth(request.getOrgId(), targetOrg.getOrgName(), principal.userId(), userName(principal),
+        recordAuth(request.getOrgId(), targetOrg.getOrgName(), principal.userId(),
+                operator == null ? principal.username() : operator.getNickName(),
                 "切换单位", "切换当前单位为：" + targetOrg.getOrgName(), 1, null);
         return new SwitchOrgVO(token);
     }

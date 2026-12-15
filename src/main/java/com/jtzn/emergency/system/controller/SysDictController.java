@@ -104,4 +104,12 @@ public class SysDictController {
         dictService.deleteData(id);
         return ApiResult.ok();
     }
+
+    /** 恢复本机构字典覆盖项为平台默认 */
+    @DeleteMapping("/data/{id}/reset")
+    @PreAuthorize("hasAuthority('sys:dict:edit')")
+    public ApiResult<Void> resetDataOverride(@PathVariable Long id) {
+        dictService.resetDataOverride(id);
+        return ApiResult.ok();
+    }
 }

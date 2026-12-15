@@ -22,4 +22,7 @@ public interface SysMenuService {
     void update(SysMenuRequest request);
 
     void delete(Long menuId);
+
+    /** 恢复本机构指定菜单的默认配置（物理删除覆盖记录） */
+    void resetOverride(Long menuId);
 }

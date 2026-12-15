@@ -3,9 +3,13 @@ package com.jtzn.emergency.system.service.impl;
 import cn.hutool.core.bean.BeanUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysMenu;
+import com.jtzn.emergency.system.entity.SysOrgMenuOverride;
 import com.jtzn.emergency.system.mapper.SysMenuMapper;
+import com.jtzn.emergency.system.mapper.SysOrgMenuOverrideMapper;
 import com.jtzn.emergency.system.mapper.SysRoleMenuMapper;
 import com.jtzn.emergency.system.pojo.request.SysMenuRequest;
 import com.jtzn.emergency.system.pojo.response.MenuOptionsVO;
@@ -23,11 +27,12 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 菜单管理服务实现。
+ * 菜单管理服务实现：平台模板 + 机构级独立覆盖 + 上级只读查看。
  */
 @Slf4j
 @Service
@@ -35,6 +40,11 @@ import java.util.stream.Collectors;
 public class SysMenuServiceImpl implements SysMenuService {
 
     private static final Set<String> MENU_TYPES = Set.of("D", "M", "F");
+
+    /** 核心管理菜单（工作台、系统管理、角色管理、菜单管理）禁止机构管理员停用，避免锁定系统管理入口 */
+    private static final Set<Long> CORE_MENU_IDS = Set.of(1L, 60L, 63L, 64L);
+
+    private static final String READ_ONLY_MESSAGE = "上级查看下级配置为只读，请切回本级后再操作";
 
     /** 与前端 views 目录及系统管理页面契约保持一致的有效组件键。 */
     private static final List<String> COMPONENTS = List.of(
@@ -96,11 +106,14 @@ public class SysMenuServiceImpl implements SysMenuService {
 
     private final SysMenuMapper menuMapper;
     private final SysRoleMenuMapper roleMenuMapper;
+    private final SysOrgMenuOverrideMapper overrideMapper;
     private final OrgDataScope orgDataScope;
+    private final BizScope bizScope;
 
     @Override
     public List<SysMenu> tree() {
         List<SysMenu> menus = loadAll();
+        applyOverrides(menus, loadOverrideMap(bizScope.currentOrgId()));
         Map<Long, SysMenu> nodeMap = new LinkedHashMap<>();
         for (SysMenu menu : menus) {
             menu.setChildren(new ArrayList<>());
@@ -121,10 +134,9 @@ public class SysMenuServiceImpl implements SysMenuService {
 
     @Override
     public SysMenu getById(Long menuId) {
-        SysMenu menu = menuMapper.selectById(menuId);
-        if (menu == null) {
-            throw new ServiceException("菜单不存在或已被删除");
-        }
+        SysMenu menu = getTemplateMenu(menuId);
+        SysOrgMenuOverride override = overrideMapper.selectByOrgAndMenu(bizScope.currentOrgId(), menuId);
+        applyOverride(menu, override);
         menu.setChildren(new ArrayList<>());
         return menu;
     }
@@ -140,7 +152,7 @@ public class SysMenuServiceImpl implements SysMenuService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void add(SysMenuRequest request) {
-        assertPlatformAdmin();
+        assertPlatformTemplateWritable();
         List<SysMenu> all = loadAll();
         validate(request, null, all);
         SysMenu menu = new SysMenu();
@@ -155,11 +167,51 @@ public class SysMenuServiceImpl implements SysMenuService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void update(SysMenuRequest request) {
-        assertPlatformAdmin();
         if (request.getMenuId() == null) {
             throw new ServiceException("菜单ID不能为空");
         }
-        SysMenu before = getById(request.getMenuId());
+        assertLocalView();
+        if (orgDataScope.isPlatformAdmin()) {
+            updatePlatformTemplate(request);
+            return;
+        }
+        overrideOrgMenu(request);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long menuId) {
+        assertPlatformTemplateWritable();
+        SysMenu menu = getTemplateMenu(menuId);
+        if (menuMapper.selectCount(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getParentId, menuId)) > 0) {
+            throw new ServiceException("该菜单存在子菜单，不能删除");
+        }
+        if (roleMenuMapper.countByMenuId(menuId) > 0) {
+            throw new ServiceException("该菜单已分配角色，不能删除");
+        }
+        log.info("删除菜单前：{}", snapshot(menu));
+        menuMapper.deleteById(menuId);
+        overrideMapper.deleteByMenuId(menuId);
+        log.info("删除菜单成功：menuId={}", menuId);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void resetOverride(Long menuId) {
+        if (menuId == null) {
+            throw new ServiceException("菜单ID不能为空");
+        }
+        assertLocalView();
+        Long orgId = bizScope.currentOrgId();
+        int removed = overrideMapper.deleteByOrgAndMenu(orgId, menuId);
+        log.info("恢复菜单默认配置：orgId={}, menuId={}, removed={}", orgId, menuId, removed);
+    }
+
+    /**
+     * 平台超管维护 sys_menu 平台模板。
+     */
+    private void updatePlatformTemplate(SysMenuRequest request) {
+        SysMenu before = getTemplateMenu(request.getMenuId());
         List<SysMenu> all = loadAll();
         validate(request, request.getMenuId(), all);
         SysMenu menu = new SysMenu();
@@ -175,39 +227,133 @@ public class SysMenuServiceImpl implements SysMenuService {
                 .set(SysMenu::getIcon, menu.getIcon()));
     }
 
-    @Override
-    @Transactional(rollbackFor = Exception.class)
-    public void delete(Long menuId) {
-        assertPlatformAdmin();
-        SysMenu menu = getById(menuId);
-        if (menuMapper.selectCount(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getParentId, menuId)) > 0) {
-            throw new ServiceException("该菜单存在子菜单，不能删除");
-        }
-        if (roleMenuMapper.countByMenuId(menuId) > 0) {
-            throw new ServiceException("该菜单已分配角色，不能删除");
-        }
-        log.info("删除菜单前：{}", snapshot(menu));
-        menuMapper.deleteById(menuId);
-        log.info("删除菜单成功：menuId={}", menuId);
-    }
-
     /**
-     * 菜单写操作仅平台超管可执行，机构管理员只保留菜单查看能力。
+     * 机构管理员在本级仅覆写本机构配置，不修改 sys_menu 平台模板。
      */
-    private void assertPlatformAdmin() {
-        if (!orgDataScope.isPlatformAdmin()) {
-            throw new AccessDeniedException("仅系统管理员可维护平台级配置");
+    private void overrideOrgMenu(SysMenuRequest request) {
+        SysMenu template = getTemplateMenu(request.getMenuId());
+        String menuName = request.getMenuName() == null ? null : request.getMenuName().trim();
+        if (!StringUtils.hasText(menuName)) {
+            throw new ServiceException("菜单名称不能为空");
+        }
+        validateFlag(request.getVisible(), "可见状态");
+        validateFlag(request.getStatus(), "状态");
+        Integer sortOrder = request.getSortOrder() != null ? request.getSortOrder() : template.getSortOrder();
+        String icon = StringUtils.hasText(request.getIcon()) ? request.getIcon().trim() : null;
+        Integer visible = request.getVisible() != null ? request.getVisible() : template.getVisible();
+        Integer status = request.getStatus() != null ? request.getStatus() : template.getStatus();
+        if (CORE_MENU_IDS.contains(request.getMenuId()) && Integer.valueOf(0).equals(status)) {
+            throw new ServiceException("核心管理菜单不能停用，以免锁定系统管理入口");
+        }
+        Long orgId = bizScope.currentOrgId();
+        boolean sameAsTemplate = Objects.equals(menuName, template.getMenuName())
+                && Objects.equals(sortOrder, template.getSortOrder())
+                && (icon == null || Objects.equals(icon, template.getIcon()))
+                && Objects.equals(visible, template.getVisible())
+                && Objects.equals(status, template.getStatus());
+        if (sameAsTemplate) {
+            overrideMapper.deleteByOrgAndMenu(orgId, request.getMenuId());
+            log.info("机构菜单覆写与模板一致，清除覆盖记录：orgId={}, menuId={}", orgId, request.getMenuId());
+            return;
+        }
+        Long operatorId = SecurityUtils.getCurrentUserId().orElse(null);
+        overrideMapper.upsert(orgId, request.getMenuId(), menuName, sortOrder, icon, visible, status, operatorId);
+        log.info("机构菜单覆写：orgId={}, menuId={}, menuName={}, sortOrder={}, icon={}, visible={}, status={}",
+                orgId, request.getMenuId(), menuName, sortOrder, icon, visible, status);
+    }
+
+    /**
+     * 新增/删除平台菜单模板仅平台超管在本级可执行。
+     */
+    private void assertPlatformTemplateWritable() {
+        if (!orgDataScope.isPlatformAdmin() || !bizScope.isViewingHomeOrg()) {
+            throw new AccessDeniedException("仅系统管理员可新增或删除平台菜单模板");
         }
     }
 
     /**
-     * 加载全部菜单并排序。
+     * 菜单覆写写操作仅允许在本级（未含下级且未切换到下级机构）执行。
+     */
+    private void assertLocalView() {
+        if (bizScope.includeChildren() || !bizScope.isViewingHomeOrg()) {
+            throw new AccessDeniedException(READ_ONLY_MESSAGE);
+        }
+    }
+
+    /**
+     * 加载平台模板菜单。
+     */
+    private SysMenu getTemplateMenu(Long menuId) {
+        SysMenu menu = menuMapper.selectById(menuId);
+        if (menu == null) {
+            throw new ServiceException("菜单不存在或已被删除");
+        }
+        return menu;
+    }
+
+    /**
+     * 加载全部平台菜单并排序。
      */
     private List<SysMenu> loadAll() {
         return menuMapper.selectList(new LambdaQueryWrapper<SysMenu>()
                 .orderByAsc(SysMenu::getParentId)
                 .orderByAsc(SysMenu::getSortOrder)
                 .orderByAsc(SysMenu::getMenuId));
+    }
+
+    /**
+     * 加载机构菜单覆盖映射。
+     */
+    private Map<Long, SysOrgMenuOverride> loadOverrideMap(Long orgId) {
+        Map<Long, SysOrgMenuOverride> result = new LinkedHashMap<>();
+        if (orgId == null) {
+            return result;
+        }
+        List<SysOrgMenuOverride> overrides = overrideMapper.selectByOrgId(orgId);
+        if (overrides == null) {
+            return result;
+        }
+        for (SysOrgMenuOverride override : overrides) {
+            if (override != null && override.getMenuId() != null) {
+                result.put(override.getMenuId(), override);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 合并机构覆盖配置。
+     */
+    private void applyOverrides(List<SysMenu> menus, Map<Long, SysOrgMenuOverride> overrideMap) {
+        for (SysMenu menu : menus) {
+            applyOverride(menu, overrideMap.get(menu.getMenuId()));
+        }
+    }
+
+    /**
+     * 合并单条菜单的机构覆盖配置。
+     */
+    private void applyOverride(SysMenu menu, SysOrgMenuOverride override) {
+        if (override == null) {
+            menu.setCustomized(false);
+            return;
+        }
+        if (override.getMenuName() != null) {
+            menu.setMenuName(override.getMenuName());
+        }
+        if (override.getSortOrder() != null) {
+            menu.setSortOrder(override.getSortOrder());
+        }
+        if (override.getIcon() != null) {
+            menu.setIcon(override.getIcon());
+        }
+        if (override.getVisible() != null) {
+            menu.setVisible(override.getVisible());
+        }
+        if (override.getStatus() != null) {
+            menu.setStatus(override.getStatus());
+        }
+        menu.setCustomized(true);
     }
 
     /**

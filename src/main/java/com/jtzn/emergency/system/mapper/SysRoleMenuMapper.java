@@ -45,6 +45,32 @@ public interface SysRoleMenuMapper extends BaseMapper<SysRoleMenu> {
             ") t ORDER BY t.parent_id, t.sort_order, t.menu_id")
     List<SysMenu> selectMenusByUserId(@Param("userId") Long userId);
 
+    /** 按用户归属机构合并机构级菜单覆盖配置后查询授权菜单（仅保留启用状态）。 */
+    @Select("SELECT * FROM (" +
+            "SELECT DISTINCT m.menu_id, m.parent_id, COALESCE(o.sort_order, m.sort_order) AS sort_order, " +
+            "COALESCE(o.menu_name, m.menu_name) AS menu_name, m.menu_type, m.route, m.component, m.perms, " +
+            "COALESCE(o.icon, m.icon) AS icon, COALESCE(o.visible, m.visible) AS visible, " +
+            "COALESCE(o.status, m.status) AS status, m.is_cache, m.create_by, m.create_time, " +
+            "m.update_by, m.update_time, m.deleted " +
+            "FROM sys_user_role ur " +
+            "JOIN sys_role r ON r.role_id = ur.role_id AND r.deleted = 0 AND r.status = 1 " +
+            "JOIN sys_role_menu rm ON rm.role_id = ur.role_id " +
+            "JOIN sys_menu m ON m.menu_id = rm.menu_id AND m.deleted = 0 " +
+            "LEFT JOIN sys_org_menu_override o ON o.menu_id = m.menu_id AND o.org_id = #{orgId} " +
+            "WHERE ur.user_id = #{userId} AND COALESCE(o.status, m.status) = 1 " +
+            "UNION " +
+            "SELECT m.menu_id, m.parent_id, COALESCE(o.sort_order, m.sort_order) AS sort_order, " +
+            "COALESCE(o.menu_name, m.menu_name) AS menu_name, m.menu_type, m.route, m.component, m.perms, " +
+            "COALESCE(o.icon, m.icon) AS icon, COALESCE(o.visible, m.visible) AS visible, " +
+            "COALESCE(o.status, m.status) AS status, m.is_cache, m.create_by, m.create_time, " +
+            "m.update_by, m.update_time, m.deleted " +
+            "FROM sys_menu m " +
+            "LEFT JOIN sys_org_menu_override o ON o.menu_id = m.menu_id AND o.org_id = #{orgId} " +
+            "WHERE m.parent_id = 0 AND m.menu_type = 'D' AND (m.perms IS NULL OR m.perms = '') " +
+            "AND COALESCE(o.status, m.status) = 1 AND COALESCE(o.visible, m.visible) = 1 AND m.deleted = 0" +
+            ") t ORDER BY t.parent_id, t.sort_order, t.menu_id")
+    List<SysMenu> selectMenusByUserIdAndOrgId(@Param("userId") Long userId, @Param("orgId") Long orgId);
+
     /** 查询用户授权的启用按钮权限 */
     @Select("SELECT DISTINCT m.perms FROM sys_user_role ur " +
             "JOIN sys_role r ON r.role_id = ur.role_id AND r.deleted = 0 AND r.status = 1 " +
