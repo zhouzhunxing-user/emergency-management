@@ -1,6 +1,8 @@
 package com.jtzn.emergency.resource.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.jtzn.emergency.common.entity.BaseEntity;
@@ -37,4 +39,8 @@ public class RescueTeam extends BaseEntity {
     private String teamStatus;
     private String auditStatus;
     private String auditRemark;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long emergencyOrgId;
+    @TableField(exist = false)
+    private String emergencyOrgName;
 }

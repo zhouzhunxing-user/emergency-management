@@ -297,10 +297,8 @@ public class ResourceKnowledgeService {
 
     @Transactional(rollbackFor = Exception.class)
     public void incrementDownload(Long docId) {
-        KnowledgeDoc doc = docMapper.selectById(docId);
-        if (doc == null || !support.readableOrgIds().contains(doc.getOrgId())) {
-            throw new ServiceException("文献不存在");
-        }
+        // 与 docDetail 保持同一可读口径：本级/下级机构文献或已发布且对外共享的文献
+        KnowledgeDoc doc = requireReadableDoc(docId);
         doc.setDownloads((doc.getDownloads() == null ? 0 : doc.getDownloads()) + 1);
         docMapper.updateById(doc);
     }

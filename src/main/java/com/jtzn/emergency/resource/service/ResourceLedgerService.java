@@ -174,6 +174,18 @@ public class ResourceLedgerService {
                 .eq(StringUtils.hasText(teamType), RescueTeam::getTeamType, teamType)
                 .eq(StringUtils.hasText(auditStatus), RescueTeam::getAuditStatus, auditStatus)
                 .orderByDesc(RescueTeam::getCreateTime));
+        Map<Long, String> orgNames = new HashMap<>();
+        orgMapper.selectList(new LambdaQueryWrapper<EmergencyOrg>()
+                        .in(EmergencyOrg::getOrgId, support.readableOrgIds()))
+                .forEach(org -> {
+                    if (org.getEmergencyOrgId() != null) {
+                        orgNames.put(org.getEmergencyOrgId(), org.getOrgName());
+                    }
+                });
+        for (RescueTeam team : list) {
+            team.setEmergencyOrgName(team.getEmergencyOrgId() == null
+                    ? null : orgNames.get(team.getEmergencyOrgId()));
+        }
         String key = keyword == null ? "" : keyword.strip();
         return key.isEmpty() ? list : list.stream()
                 .filter(item -> contains(item.getTeamName(), key) || contains(item.getLeader(), key)).toList();
@@ -545,6 +557,11 @@ public class ResourceLedgerService {
         if (linked > 0) {
             throw new ServiceException("该应急机构存在关联协同关系，请先删除相关协同关系后再删除");
         }
+        long teamCount = teamMapper.selectCount(new LambdaQueryWrapper<RescueTeam>()
+                .eq(RescueTeam::getEmergencyOrgId, id));
+        if (teamCount > 0) {
+            throw new ServiceException("该应急机构下还有关联救援队伍，请先调整队伍归属后再删除");
+        }
         orgMapper.deleteById(id);
     }
 
@@ -589,6 +606,9 @@ public class ResourceLedgerService {
         if (!StringUtils.hasText(request.getTeamName())) {
             throw new ServiceException("队伍名称不能为空");
         }
+        if (request.getEmergencyOrgId() != null) {
+            requireOrg(request.getEmergencyOrgId());
+        }
         if (request.getTeamId() == null) {
             request.setOrgId(support.currentOrgId());
             request.setAuditStatus("PENDING");
@@ -612,6 +632,7 @@ public class ResourceLedgerService {
                 .set(RescueTeam::getExpertNames, request.getExpertNames())
                 .set(RescueTeam::getTechLevel, request.getTechLevel())
                 .set(RescueTeam::getTeamStatus, request.getTeamStatus())
+                .set(RescueTeam::getEmergencyOrgId, request.getEmergencyOrgId())
                 .set(RescueTeam::getAuditStatus, auditStatusOnEdit("team", entity.getAuditStatus()))
                 .set(RescueTeam::getAuditRemark, null));
         recordAutoRecheck("team", entity.getTeamId(), entity.getAuditStatus(), entity.getTeamName());
