@@ -67,7 +67,7 @@ public interface SysRoleMenuMapper extends BaseMapper<SysRoleMenu> {
             "FROM sys_menu m " +
             "LEFT JOIN sys_org_menu_override o ON o.menu_id = m.menu_id AND o.org_id = #{orgId} " +
             "WHERE m.parent_id = 0 AND m.menu_type = 'D' AND (m.perms IS NULL OR m.perms = '') " +
-            "AND COALESCE(o.status, m.status) = 1 AND COALESCE(o.visible, m.visible) = 1 AND m.deleted = 0" +
+            "AND COALESCE(o.status, m.status) = 1 AND m.deleted = 0" +
             ") t ORDER BY t.parent_id, t.sort_order, t.menu_id")
     List<SysMenu> selectMenusByUserIdAndOrgId(@Param("userId") Long userId, @Param("orgId") Long orgId);
 

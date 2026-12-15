@@ -94,14 +94,22 @@ public class SysDictServiceImpl implements SysDictService {
     @Override
     public List<SysDictData> listData(String dictType) {
         Long orgId = bizScope.currentOrgId();
+        boolean platformTemplate = isPlatformTemplateView();
         LambdaQueryWrapper<SysDictData> wrapper = new LambdaQueryWrapper<SysDictData>()
-                .in(SysDictData::getOrgId, mergeOrgIds(orgId))
+                .in(SysDictData::getOrgId, platformTemplate ? List.of(0L) : mergeOrgIds(orgId))
                 .orderByAsc(SysDictData::getSortOrder)
                 .orderByAsc(SysDictData::getDictDataId);
         if (StringUtils.hasText(dictType)) {
             wrapper.eq(SysDictData::getDictType, dictType);
         }
-        return mergeEffective(dataMapper.selectList(wrapper), orgId);
+        List<SysDictData> rows = dataMapper.selectList(wrapper);
+        if (!platformTemplate) {
+            return mergeEffective(rows, orgId);
+        }
+        for (SysDictData row : rows) {
+            row.setSourceType(SOURCE_SYSTEM);
+        }
+        return rows;
     }
 
     @Override
@@ -310,6 +318,12 @@ public class SysDictServiceImpl implements SysDictService {
         Integer sortOrder = request.getSortOrder() != null ? request.getSortOrder() : target.getSortOrder();
         Integer status = request.getStatus() != null ? request.getStatus() : target.getStatus();
         SysDictData existing = dataMapper.selectAnyByKey(orgId, target.getDictType(), target.getDictValue());
+        if (matchesTemplate(target, dictLabel, sortOrder, status)) {
+            if (existing != null) {
+                dataMapper.physicalDeleteByIdAndOrg(existing.getDictDataId(), orgId);
+            }
+            return;
+        }
         Long operatorId = SecurityUtils.getCurrentUserId().orElse(null);
         if (existing == null) {
             SysDictData row = new SysDictData();
@@ -367,13 +381,16 @@ public class SysDictServiceImpl implements SysDictService {
         }
         target.setDictType(newType);
         target.setDictValue(newValue);
-        target.setDictLabel(request.getDictLabel());
-        if (request.getSortOrder() != null) {
-            target.setSortOrder(request.getSortOrder());
+        String dictLabel = request.getDictLabel();
+        Integer sortOrder = request.getSortOrder() != null ? request.getSortOrder() : target.getSortOrder();
+        Integer status = request.getStatus() != null ? request.getStatus() : target.getStatus();
+        if (isOverride && matchesTemplate(platform, dictLabel, sortOrder, status)) {
+            dataMapper.physicalDeleteByIdAndOrg(target.getDictDataId(), orgId);
+            return;
         }
-        if (request.getStatus() != null) {
-            target.setStatus(request.getStatus());
-        }
+        target.setDictLabel(dictLabel);
+        target.setSortOrder(sortOrder);
+        target.setStatus(status);
         dataMapper.updateById(target);
     }
 
@@ -429,6 +446,30 @@ public class SysDictServiceImpl implements SysDictService {
 
     private Long normalizeOrgId(Long orgId) {
         return orgId == null ? 0L : orgId;
+    }
+
+    /**
+     * 当前是否为平台公共模板视角：平台超管在本级查看时不叠加任何机构覆盖行。
+     */
+    private boolean isPlatformTemplateView() {
+        return orgDataScope.isPlatformAdmin() && bizScope.isViewingHomeOrg();
+    }
+
+    /**
+     * 判断机构字典项最终值与平台公共模板完全一致。
+     */
+    private boolean matchesTemplate(SysDictData template, String dictLabel, Integer sortOrder, Integer status) {
+        return Objects.equals(dictLabel, template.getDictLabel())
+                && Objects.equals(normalizeSortOrder(sortOrder), normalizeSortOrder(template.getSortOrder()))
+                && Objects.equals(normalizeStatus(status), normalizeStatus(template.getStatus()));
+    }
+
+    private Integer normalizeSortOrder(Integer sortOrder) {
+        return sortOrder == null ? 0 : sortOrder;
+    }
+
+    private Integer normalizeStatus(Integer status) {
+        return status == null ? 1 : status;
     }
 
     /**

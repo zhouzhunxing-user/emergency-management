@@ -113,7 +113,11 @@ public class SysMenuServiceImpl implements SysMenuService {
     @Override
     public List<SysMenu> tree() {
         List<SysMenu> menus = loadAll();
-        applyOverrides(menus, loadOverrideMap(bizScope.currentOrgId()));
+        if (isPlatformTemplateView()) {
+            menus.forEach(menu -> menu.setCustomized(false));
+        } else {
+            applyOverrides(menus, loadOverrideMap(bizScope.currentOrgId()));
+        }
         Map<Long, SysMenu> nodeMap = new LinkedHashMap<>();
         for (SysMenu menu : menus) {
             menu.setChildren(new ArrayList<>());
@@ -135,8 +139,12 @@ public class SysMenuServiceImpl implements SysMenuService {
     @Override
     public SysMenu getById(Long menuId) {
         SysMenu menu = getTemplateMenu(menuId);
-        SysOrgMenuOverride override = overrideMapper.selectByOrgAndMenu(bizScope.currentOrgId(), menuId);
-        applyOverride(menu, override);
+        if (isPlatformTemplateView()) {
+            menu.setCustomized(false);
+        } else {
+            SysOrgMenuOverride override = overrideMapper.selectByOrgAndMenu(bizScope.currentOrgId(), menuId);
+            applyOverride(menu, override);
+        }
         menu.setChildren(new ArrayList<>());
         return menu;
     }
@@ -242,6 +250,10 @@ public class SysMenuServiceImpl implements SysMenuService {
         String icon = StringUtils.hasText(request.getIcon()) ? request.getIcon().trim() : null;
         Integer visible = request.getVisible() != null ? request.getVisible() : template.getVisible();
         Integer status = request.getStatus() != null ? request.getStatus() : template.getStatus();
+        if ("F".equals(template.getMenuType())) {
+            icon = null;
+            visible = 0;
+        }
         if (CORE_MENU_IDS.contains(request.getMenuId()) && Integer.valueOf(0).equals(status)) {
             throw new ServiceException("核心管理菜单不能停用，以免锁定系统管理入口");
         }
@@ -278,6 +290,13 @@ public class SysMenuServiceImpl implements SysMenuService {
         if (bizScope.includeChildren() || !bizScope.isViewingHomeOrg()) {
             throw new AccessDeniedException(READ_ONLY_MESSAGE);
         }
+    }
+
+    /**
+     * 当前是否为平台模板视角：平台超管在本级查看时不叠加任何机构覆盖。
+     */
+    private boolean isPlatformTemplateView() {
+        return orgDataScope.isPlatformAdmin() && bizScope.isViewingHomeOrg();
     }
 
     /**
