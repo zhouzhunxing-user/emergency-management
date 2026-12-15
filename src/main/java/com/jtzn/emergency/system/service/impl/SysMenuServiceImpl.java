@@ -9,9 +9,11 @@ import com.jtzn.emergency.system.mapper.SysMenuMapper;
 import com.jtzn.emergency.system.mapper.SysRoleMenuMapper;
 import com.jtzn.emergency.system.pojo.request.SysMenuRequest;
 import com.jtzn.emergency.system.pojo.response.MenuOptionsVO;
+import com.jtzn.emergency.system.service.OrgDataScope;
 import com.jtzn.emergency.system.service.SysMenuService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -94,6 +96,7 @@ public class SysMenuServiceImpl implements SysMenuService {
 
     private final SysMenuMapper menuMapper;
     private final SysRoleMenuMapper roleMenuMapper;
+    private final OrgDataScope orgDataScope;
 
     @Override
     public List<SysMenu> tree() {
@@ -137,6 +140,7 @@ public class SysMenuServiceImpl implements SysMenuService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void add(SysMenuRequest request) {
+        assertPlatformAdmin();
         List<SysMenu> all = loadAll();
         validate(request, null, all);
         SysMenu menu = new SysMenu();
@@ -151,6 +155,7 @@ public class SysMenuServiceImpl implements SysMenuService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void update(SysMenuRequest request) {
+        assertPlatformAdmin();
         if (request.getMenuId() == null) {
             throw new ServiceException("菜单ID不能为空");
         }
@@ -173,6 +178,7 @@ public class SysMenuServiceImpl implements SysMenuService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long menuId) {
+        assertPlatformAdmin();
         SysMenu menu = getById(menuId);
         if (menuMapper.selectCount(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getParentId, menuId)) > 0) {
             throw new ServiceException("该菜单存在子菜单，不能删除");
@@ -183,6 +189,15 @@ public class SysMenuServiceImpl implements SysMenuService {
         log.info("删除菜单前：{}", snapshot(menu));
         menuMapper.deleteById(menuId);
         log.info("删除菜单成功：menuId={}", menuId);
+    }
+
+    /**
+     * 菜单写操作仅平台超管可执行，机构管理员只保留菜单查看能力。
+     */
+    private void assertPlatformAdmin() {
+        if (!orgDataScope.isPlatformAdmin()) {
+            throw new AccessDeniedException("仅系统管理员可维护平台级配置");
+        }
     }
 
     /**

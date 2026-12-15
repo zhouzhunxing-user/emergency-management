@@ -5,8 +5,11 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.duty.entity.DutyRecord;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.security.SecurityUtils;
+import com.jtzn.emergency.system.entity.SysDept;
 import com.jtzn.emergency.system.entity.SysOrg;
 import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.mapper.SysDeptMapper;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.pojo.request.SysOrgRequest;
@@ -15,6 +18,7 @@ import com.jtzn.emergency.system.service.OrgDefaultRoleService;
 import com.jtzn.emergency.system.service.SysOrgService;
 import com.jtzn.emergency.utils.EntityUtils;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -37,6 +41,7 @@ public class SysOrgServiceImpl implements SysOrgService {
 
     private final SysOrgMapper orgMapper;
     private final SysUserMapper userMapper;
+    private final SysDeptMapper deptMapper;
     private final DutyRecordMapper dutyRecordMapper;
     private final OrgDataScope orgDataScope;
     private final OrgDefaultRoleService orgDefaultRoleService;
@@ -83,6 +88,13 @@ public class SysOrgServiceImpl implements SysOrgService {
             throw new ServiceException("机构ID不能为空");
         }
         SysOrg entity = getRequired(request.getOrgId());
+        if (Integer.valueOf(0).equals(request.getStatus())
+                && Objects.equals(entity.getOrgId(), SecurityUtils.getCurrentOrgId().orElse(null))) {
+            throw new ServiceException("不能停用当前登录用户所属机构");
+        }
+        if (Integer.valueOf(0).equals(request.getStatus()) && !orgDataScope.isPlatformAdmin()) {
+            throw new AccessDeniedException("仅系统管理员可停用机构");
+        }
         orgDataScope.assertWritable(entity.getOrgId());
         Long oldParentId = entity.getParentId();
         String oldPath = entity.getOrgPath();
@@ -118,6 +130,9 @@ public class SysOrgServiceImpl implements SysOrgService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long orgId) {
+        if (!orgDataScope.isPlatformAdmin()) {
+            throw new AccessDeniedException("仅系统管理员可删除机构");
+        }
         if (orgId == null) {
             throw new ServiceException("机构ID不能为空");
         }
@@ -126,6 +141,10 @@ public class SysOrgServiceImpl implements SysOrgService {
         if (orgMapper.selectCount(new LambdaQueryWrapper<SysOrg>()
                 .eq(SysOrg::getParentId, orgId)) > 0) {
             throw new ServiceException("该机构存在下级机构，不能删除");
+        }
+        if (deptMapper.selectCount(new LambdaQueryWrapper<SysDept>()
+                .eq(SysDept::getOrgId, orgId)) > 0) {
+            throw new ServiceException("该机构下存在部门，不能删除");
         }
         if (userMapper.selectCount(new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getOrgId, orgId)) > 0) {

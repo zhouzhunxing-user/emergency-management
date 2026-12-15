@@ -9,9 +9,11 @@ import com.jtzn.emergency.system.mapper.SysDictDataMapper;
 import com.jtzn.emergency.system.mapper.SysDictTypeMapper;
 import com.jtzn.emergency.system.pojo.request.SysDictDataRequest;
 import com.jtzn.emergency.system.pojo.request.SysDictTypeRequest;
+import com.jtzn.emergency.system.service.OrgDataScope;
 import com.jtzn.emergency.system.service.SysDictService;
 import com.jtzn.emergency.utils.EntityUtils;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -32,6 +34,7 @@ public class SysDictServiceImpl implements SysDictService {
 
     private final SysDictTypeMapper typeMapper;
     private final SysDictDataMapper dataMapper;
+    private final OrgDataScope orgDataScope;
 
     @Override
     public List<SysDictType> listTypes() {
@@ -42,6 +45,7 @@ public class SysDictServiceImpl implements SysDictService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void addType(SysDictTypeRequest request) {
+        assertPlatformAdmin();
         checkTypeUnique(request.getDictType(), null);
         SysDictType type = new SysDictType();
         BeanUtil.copyProperties(request, type);
@@ -55,6 +59,7 @@ public class SysDictServiceImpl implements SysDictService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateType(SysDictTypeRequest request) {
+        assertPlatformAdmin();
         if (request.getDictTypeId() == null) {
             throw new ServiceException("字典类型ID不能为空");
         }
@@ -67,6 +72,7 @@ public class SysDictServiceImpl implements SysDictService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteType(Long id) {
+        assertPlatformAdmin();
         getRequiredType(id);
         if (dataMapper.selectCount(new LambdaQueryWrapper<SysDictData>().eq(SysDictData::getDictType,
                 getRequiredType(id).getDictType())) > 0) {
@@ -126,6 +132,7 @@ public class SysDictServiceImpl implements SysDictService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void addData(SysDictDataRequest request) {
+        assertPlatformAdmin();
         checkDataUnique(request.getDictType(), request.getDictValue(), null);
         SysDictData data = new SysDictData();
         BeanUtil.copyProperties(request, data);
@@ -142,6 +149,7 @@ public class SysDictServiceImpl implements SysDictService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateData(SysDictDataRequest request) {
+        assertPlatformAdmin();
         if (request.getDictDataId() == null) {
             throw new ServiceException("字典数据ID不能为空");
         }
@@ -154,8 +162,18 @@ public class SysDictServiceImpl implements SysDictService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteData(Long id) {
+        assertPlatformAdmin();
         getRequiredData(id);
         dataMapper.deleteById(id);
+    }
+
+    /**
+     * 字典写操作仅平台超管可执行，读接口（类型/数据查询与全站选项）不受影响。
+     */
+    private void assertPlatformAdmin() {
+        if (!orgDataScope.isPlatformAdmin()) {
+            throw new AccessDeniedException("仅系统管理员可维护平台级配置");
+        }
     }
 
     /**

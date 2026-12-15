@@ -1,5 +1,6 @@
 package com.jtzn.emergency.system.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -35,6 +36,7 @@ public class SysDept extends BaseEntity {
     private String deptName;
 
     /** 负责人用户ID */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long leaderId;
 
     /** 排序 */

@@ -148,7 +148,9 @@ public class SysRoleServiceImpl implements SysRoleService {
             }
         }
         List<Long> ids = menuIds.stream().filter(Objects::nonNull).distinct().collect(Collectors.toList());
-        assertWithinOwnMenus(ids);
+        List<Long> before = roleMenuMapper.selectMenuIdsByRoleId(roleId);
+        Set<Long> existingIds = new HashSet<>(before);
+        assertWithinOwnMenus(ids, existingIds);
         List<SysMenu> menus = ids.isEmpty() ? List.of() : menuMapper.selectBatchIds(ids);
         if (menus.size() != ids.size()) {
             throw new ServiceException("菜单不存在或已被删除");
@@ -156,7 +158,6 @@ public class SysRoleServiceImpl implements SysRoleService {
         if (menus.stream().anyMatch(menu -> !Integer.valueOf(1).equals(menu.getStatus()))) {
             throw new ServiceException("存在未启用菜单，不能分配");
         }
-        List<Long> before = roleMenuMapper.selectMenuIdsByRoleId(roleId);
         log.info("分配角色菜单：roleId={}，roleCode={}，{} -> {}", roleId, role.getRoleCode(), before, ids);
         roleMenuMapper.deleteByRoleId(roleId);
         for (Long menuId : ids) {
@@ -168,12 +169,20 @@ public class SysRoleServiceImpl implements SysRoleService {
     }
 
     /**
-     * 非平台超管分配菜单时，禁止分配自身未获授的菜单（防止权限自提权）。
+     * 非平台超管分配菜单时，仅禁止新增自身未获授的菜单（防止权限自提权）；
+     * 目标角色已有存量菜单允许原样保留，避免机构管理员编辑值班长角色时因交接班按钮被拦死。
      *
      * @param menuIds 待分配菜单ID
+     * @param existingIds 目标角色存量菜单ID
      */
-    private void assertWithinOwnMenus(List<Long> menuIds) {
+    private void assertWithinOwnMenus(List<Long> menuIds, Set<Long> existingIds) {
         if (menuIds == null || menuIds.isEmpty() || orgDataScope.isPlatformAdmin()) {
+            return;
+        }
+        List<Long> newlyAdded = menuIds.stream()
+                .filter(menuId -> !existingIds.contains(menuId))
+                .toList();
+        if (newlyAdded.isEmpty()) {
             return;
         }
         Long currentUserId = SecurityUtils.getCurrentUserId().orElse(null);
@@ -181,7 +190,7 @@ public class SysRoleServiceImpl implements SysRoleService {
             throw new ServiceException("不能分配超出自身权限范围的菜单");
         }
         Set<Long> granted = new HashSet<>(roleMenuMapper.selectGrantedMenuIdsByUserId(currentUserId));
-        boolean overflow = menuIds.stream().anyMatch(menuId -> !granted.contains(menuId));
+        boolean overflow = newlyAdded.stream().anyMatch(menuId -> !granted.contains(menuId));
         if (overflow) {
             throw new ServiceException("不能分配超出自身权限范围的菜单");
         }
@@ -228,6 +237,9 @@ public class SysRoleServiceImpl implements SysRoleService {
     private void checkDataScope(Integer dataScope) {
         if (dataScope == null || dataScope < 1 || dataScope > 4) {
             throw new ServiceException("数据范围不正确");
+        }
+        if (Integer.valueOf(1).equals(dataScope) && !orgDataScope.isPlatformAdmin()) {
+            throw new ServiceException("仅系统管理员可设置全部数据范围");
         }
     }
 

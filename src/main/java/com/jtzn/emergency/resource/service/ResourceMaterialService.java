@@ -1591,7 +1591,7 @@ public class ResourceMaterialService {
                 return;
             }
             Set<Long> receivers = new LinkedHashSet<>();
-            receivers.addAll(noticeService.receiversByPermission(material.getOrgId(), "resource:material:stock_in"));
+            receivers.addAll(noticeService.receiversByPermission(material.getOrgId(), "resource:stock:in"));
             receivers.addAll(noticeService.receiversByPermission(material.getOrgId(), "resource:material:edit"));
             receivers.remove(null);
             if (receivers.isEmpty()) {
