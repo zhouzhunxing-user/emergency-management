@@ -65,6 +65,17 @@ public class PlanEventController {
     }
 
     /**
+     * 事件数量轻量统计，供页面 KPI 直接取数，避免前端拉全量事件。
+     *
+     * @return 事件统计
+     */
+    @GetMapping("/stats")
+    @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:trace:view')")
+    public ApiResult<Map<String, Object>> stats() {
+        return ApiResult.ok(eventService.stats());
+    }
+
+    /**
      * 事件数量范围摘要，用于空状态区分本级与下级。
      *
      * @return 本级与下级事件数量

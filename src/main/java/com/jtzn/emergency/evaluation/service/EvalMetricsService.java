@@ -106,11 +106,10 @@ public class EvalMetricsService {
         if (effective.isEmpty()) {
             return CalcResult.noData("暂无考勤数据");
         }
-        // 分子：正常出勤（无迟到早退）或补签/申诉已处理（exceptionHandled = 1）
+        // 分子与考勤管理、排班月汇总同口径：正常出勤或已补签/申诉通过
         long onDuty = effective.stream().filter(row -> "NORMAL".equals(row.getAttendanceStatus())
-                && (row.getLateMinutes() == null || row.getLateMinutes() <= 0)
-                && (row.getEarlyMinutes() == null || row.getEarlyMinutes() <= 0)
-                || Integer.valueOf(1).equals(row.getExceptionHandled())).count();
+                || Integer.valueOf(1).equals(row.getMakeupFlag())
+                || Integer.valueOf(1).equals(row.getAppealPassed())).count();
         BigDecimal rate = percent(onDuty, effective.size());
         return new CalcResult("到位 " + onDuty + "/" + effective.size() + " 人次，到位率 " + text(rate) + "%",
                 rate, true);

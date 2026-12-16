@@ -23,6 +23,7 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -32,6 +33,9 @@ import java.util.Set;
 @Service
 @RequiredArgsConstructor
 public class DutyDocumentService {
+    /** 业务时区：统一按北京时间写入时间字段，不依赖数据库容器时区 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
+
     private final BizScope bizScope;
     private final NamedParameterJdbcTemplate jdbc;
     private final OrgScopeService orgScopeService;
@@ -225,12 +229,13 @@ public class DutyDocumentService {
                 .addValue("category", req.category().strip()).addValue("title", req.title().strip())
                 .addValue("content", req.content().strip()).addValue("level", req.confidentiality())
                 .addValue("retention", req.retentionUntil()).addValue("uid", p.userId())
-                .addValue("version", version).addValue("from", from);
+                .addValue("version", version).addValue("from", from)
+                .addValue("now", LocalDateTime.now(BUSINESS_ZONE));
         int n;
         try {
             n = jdbc.update("UPDATE emg_duty_document SET document_no=:no,document_type=:type,category=:category,"
                     + "title=:title,content=:content,confidentiality=:level,retention_until=:retention,"
-                    + "version=version+1,update_by=:uid,update_time=NOW() "
+                    + "version=version+1,update_by=:uid,update_time=:now "
                     + "WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0", a);
         } catch (org.springframework.dao.DuplicateKeyException ex) {
             throw new ServiceException("当前机构已存在相同文号，请检查");
@@ -249,11 +254,12 @@ public class DutyDocumentService {
         String from = (String) doc.get("status");
         requireState("DRAFT".equals(from) || "RETURNED".equals(from));
         var a = new MapSqlParameterSource().addValue("id", id).addValue("org", p.orgId())
-                .addValue("uid", p.userId()).addValue("version", version).addValue("from", from);
+                .addValue("uid", p.userId()).addValue("version", version).addValue("from", from)
+                .addValue("now", LocalDateTime.now(BUSINESS_ZONE));
         // 撤销时把文号改为「原文号#C{id}」释放原号，避免同机构再登记同号时撞唯一键
         int n = jdbc.update("UPDATE emg_duty_document SET status='CANCELLED',"
                 + "document_no=CONCAT(LEFT(document_no,60),'#C',document_id),version=version+1,"
-                + "update_by=:uid,update_time=NOW() "
+                + "update_by=:uid,update_time=:now "
                 + "WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0", a);
         if (n != 1) throw new ServiceException("文件状态已变化，请刷新后重试");
         log(p, id, "CANCEL", from, "CANCELLED", "删除/撤销收发文，原红头文号：" + doc.get("documentNo"));
@@ -301,8 +307,8 @@ public class DutyDocumentService {
 
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> acknowledge(long id, String remark) {
-        AuthPrincipal p = writable(); var args = new MapSqlParameterSource().addValue("id",id).addValue("org",p.orgId()).addValue("uid",p.userId()).addValue("remark",remark==null?null:remark.strip());
-        int n=jdbc.update("UPDATE emg_duty_document_recipient SET received_at=NOW(),receipt_remark=:remark,update_by=:uid,update_time=NOW() WHERE document_id=:id AND org_id=:org AND user_id=:uid AND deleted=0 AND received_at IS NULL",args);
+        AuthPrincipal p = writable(); var args = new MapSqlParameterSource().addValue("id",id).addValue("org",p.orgId()).addValue("uid",p.userId()).addValue("remark",remark==null?null:remark.strip()).addValue("now",LocalDateTime.now(BUSINESS_ZONE));
+        int n=jdbc.update("UPDATE emg_duty_document_recipient SET received_at=:now,receipt_remark=:remark,update_by=:uid,update_time=:now WHERE document_id=:id AND org_id=:org AND user_id=:uid AND deleted=0 AND received_at IS NULL",args);
         if(n!=1) throw new ServiceException("未找到待签收文件，或文件已签收");
         log(p,id,"ACKNOWLEDGE","DISTRIBUTED","DISTRIBUTED",StringUtils.hasText(remark)?remark.strip():"确认签收");
         return detail(id);
@@ -319,8 +325,8 @@ public class DutyDocumentService {
     }
 
     private void updateState(long id,AuthPrincipal p,int version,String from,String to,String action,String remark,boolean approval){
-        var a=new MapSqlParameterSource().addValue("id",id).addValue("org",p.orgId()).addValue("uid",p.userId()).addValue("version",version).addValue("from",from).addValue("to",to).addValue("approved",approval);
-        int n=jdbc.update("UPDATE emg_duty_document SET status=:to,version=version+1,update_by=:uid,update_time=NOW(),approved_by=IF(:approved,:uid,approved_by),approved_at=IF(:approved,NOW(),approved_at),archived_at=IF(:to='ARCHIVED',NOW(),archived_at) WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0",a);
+        var a=new MapSqlParameterSource().addValue("id",id).addValue("org",p.orgId()).addValue("uid",p.userId()).addValue("version",version).addValue("from",from).addValue("to",to).addValue("approved",approval).addValue("now",LocalDateTime.now(BUSINESS_ZONE));
+        int n=jdbc.update("UPDATE emg_duty_document SET status=:to,version=version+1,update_by=:uid,update_time=:now,approved_by=IF(:approved,:uid,approved_by),approved_at=IF(:approved,:now,approved_at),archived_at=IF(:to='ARCHIVED',:now,archived_at) WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0",a);
         if(n!=1) throw new ServiceException("文件状态已变化，请刷新后重试"); log(p,id,action,from,to,remark); snapshot(id,p);
         writeDocApproval(id, p, action, from, to, remark);
     }

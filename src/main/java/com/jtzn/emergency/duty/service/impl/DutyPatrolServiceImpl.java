@@ -759,7 +759,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         vo.setHighPriority(highPriority);
         vo.setCompletionRate(percent(normal + accepted, total));
         vo.setIssueRate(percent(issue, total));
-        vo.setAvgRectifyHours(rectifyCount == 0 ? java.math.BigDecimal.ZERO
+        vo.setAvgRectifyHours(rectifyCount == 0 ? null
                 : java.math.BigDecimal.valueOf(rectifyMinutes / 60.0 / rectifyCount)
                 .setScale(1, java.math.RoundingMode.HALF_UP));
         monthly.forEach((month, bucket) -> vo.getMonthly().add(
@@ -768,15 +768,15 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     }
 
     /**
-     * 计算百分比，保留一位小数。
+     * 计算百分比，保留一位小数；无样本（分母为 0）时返回 null，避免展示假 0。
      *
      * @param part  分子
      * @param total 分母
-     * @return 百分比
+     * @return 百分比，无样本时为 null
      */
     private java.math.BigDecimal percent(long part, long total) {
         if (total <= 0) {
-            return java.math.BigDecimal.ZERO;
+            return null;
         }
         return java.math.BigDecimal.valueOf(part * 100.0 / total)
                 .setScale(1, java.math.RoundingMode.HALF_UP);

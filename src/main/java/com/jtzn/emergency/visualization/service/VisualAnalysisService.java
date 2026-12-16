@@ -306,8 +306,11 @@ public class VisualAnalysisService {
                 .max(Map.Entry.comparingByValue())
                 .map(Map.Entry::getKey).orElse(null);
         if (topType != null) {
-            conclusions.add(topType + "数量最多，共 " + currentCounts.get(topType) + " 起，占 "
-                    + percent(currentCounts.get(topType), total) + "%。");
+            BigDecimal topShare = percent(currentCounts.get(topType), total);
+            if (topShare != null) {
+                conclusions.add(topType + "数量最多，共 " + currentCounts.get(topType) + " 起，占 "
+                        + topShare + "%。");
+            }
         }
         String fastest = null;
         long fastestDiff = 0;
@@ -378,8 +381,9 @@ public class VisualAnalysisService {
     }
 
     private BigDecimal percent(long value, long total) {
+        // 与 EventStatCalculator.percent 保持一致：无样本返回 null，前端展示「—」
         if (total <= 0) {
-            return BigDecimal.ZERO.setScale(1, RoundingMode.HALF_UP);
+            return null;
         }
         return BigDecimal.valueOf(value).multiply(BigDecimal.valueOf(100))
                 .divide(BigDecimal.valueOf(total), 1, RoundingMode.HALF_UP);

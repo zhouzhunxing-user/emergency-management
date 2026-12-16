@@ -1462,7 +1462,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         vo.setReturned(returned);
         vo.setDraft(draft);
         vo.setOverdue(overdue);
-        vo.setAvgConfirmHours(confirmCount == 0 ? java.math.BigDecimal.ZERO
+        vo.setAvgConfirmHours(confirmCount == 0 ? null
                 : java.math.BigDecimal.valueOf(confirmMinutes / 60.0 / confirmCount)
                 .setScale(1, java.math.RoundingMode.HALF_UP));
         monthly.forEach((month, bucket) -> vo.getMonthly().add(

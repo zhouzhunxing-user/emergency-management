@@ -328,11 +328,12 @@ public class EvalTaskService {
                     "SELECT COUNT(*) total,"
                             + " SUM(CASE WHEN a.status='COMPLETED' THEN 1 ELSE 0 END) completed,"
                             + " SUM(CASE WHEN a.status IN ('ASSIGNED','IN_PROGRESS','RETURNED','PENDING_ACCEPT')"
-                            + "   AND a.due_at IS NOT NULL AND a.due_at < NOW() THEN 1 ELSE 0 END) overdue"
+                            + "   AND a.due_at IS NOT NULL AND a.due_at < :now THEN 1 ELSE 0 END) overdue"
                             + " FROM emg_eval_improvement i"
                             + " LEFT JOIN emg_duty_assurance_task a ON a.task_id=i.assurance_task_id AND a.deleted=0"
                             + " WHERE i.deleted=0 AND i.org_id IN (:orgIds)",
-                    new org.springframework.jdbc.core.namedparam.MapSqlParameterSource("orgIds", orgIds));
+                    new org.springframework.jdbc.core.namedparam.MapSqlParameterSource("orgIds", orgIds)
+                            .addValue("now", LocalDateTime.now(BUSINESS_ZONE)));
             long total = row.get("total") == null ? 0L : ((Number) row.get("total")).longValue();
             long completed = row.get("completed") == null ? 0L : ((Number) row.get("completed")).longValue();
             long overdue = row.get("overdue") == null ? 0L : ((Number) row.get("overdue")).longValue();
