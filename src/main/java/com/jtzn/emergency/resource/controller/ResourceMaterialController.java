@@ -214,6 +214,13 @@ public class ResourceMaterialController {
 
     // ------------------------------------------------------------------ 调拨
 
+    @GetMapping("/transfers/supplyOptions")
+    @PreAuthorize("hasAuthority('resource:transfer:create')")
+    public ApiResult<List<Map<String, Object>>> supplyOptions(@RequestParam(required = false) String keyword,
+                                                              @RequestParam(required = false) Long fromOrgId) {
+        return ApiResult.ok(materialService.listSupplyOptions(keyword, fromOrgId));
+    }
+
     @GetMapping("/transfers/targets")
     @PreAuthorize("hasAuthority('resource:material:list')")
     public ApiResult<List<Map<String, Object>>> transferTargets() {

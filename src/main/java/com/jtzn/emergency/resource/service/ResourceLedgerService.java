@@ -227,7 +227,8 @@ public class ResourceLedgerService {
         // 今日值守状态：排班快照+班次单元格 / 今日考勤 / 已发布排班，三者结合给出可解释的只读提示，
         // 彻底消除「列表显示在岗但方案生成静默排除」的双轨黑盒
         Set<Long> onDutyToday = staffOnDutyToday(orgIds, today);
-        Set<Long> scheduledOrgs = orgsWithPublishedSchedule(orgIds, today);
+        Set<Long> leaveStaffToday = staffIdsOfLeaveUsers(orgIds, today);
+        Set<Long> rosteredStaff = staffInPublishedMonthRoster(orgIds, today);
         List<Map<String, Object>> rows = new ArrayList<>();
         for (RescueStaff item : staff) {
             List<StaffCert> own = certs.getOrDefault(item.getStaffId(), List.of());
@@ -258,7 +259,7 @@ public class ResourceLedgerService {
             row.put("auditStatus", item.getAuditStatus());
             row.put("auditRemark", item.getAuditRemark());
             row.put("certState", state);
-            row.put("dutyAvailabilityHint", availabilityHint(item, onDutyToday, scheduledOrgs, today));
+            row.put("dutyAvailabilityHint", availabilityHint(item, onDutyToday, leaveStaffToday, rosteredStaff));
             row.put("certs", own.stream().map(cert -> {
                 Map<String, Object> certRow = new LinkedHashMap<>();
                 certRow.put("certId", cert.getCertId());
@@ -296,6 +297,8 @@ public class ResourceLedgerService {
                     + " INNER JOIN sys_user u ON u.org_id=s.org_id AND u.deleted=0 AND u.status=1"
                     + " AND REPLACE(TRIM(u.phone),' ','')=REPLACE(TRIM(s.phone),' ','')"
                     + " INNER JOIN emg_duty_schedule_member_snapshot m ON m.user_id=u.user_id"
+                    + " INNER JOIN emg_duty_schedule sch ON sch.schedule_id=m.schedule_id"
+                    + " AND sch.deleted=0 AND sch.status='PUBLISHED'"
                     + " INNER JOIN emg_duty_schedule_cell c ON c.schedule_id=m.schedule_id"
                     + " AND c.group_id=m.group_id AND c.duty_date=:today"
                     + " WHERE s.deleted=0 AND s.org_id IN (:orgIds)"
@@ -312,7 +315,113 @@ public class ResourceLedgerService {
         } catch (RuntimeException ex) {
             log.warn("今日值守状态统计失败，降级为空", ex);
         }
+        // 已批准请假人员不得标为「今日值班」
+        ids.removeAll(staffIdsOfLeaveUsers(orgIds, today));
         return ids;
+    }
+
+    /**
+     * 今日已批准请假的系统用户ID。
+     */
+    private Set<Long> approvedLeaveUserIds(Set<Long> orgIds, LocalDate today) {
+        Set<Long> result = new LinkedHashSet<>();
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        attendanceApplicationMapper.selectList(new LambdaQueryWrapper<DutyAttendanceApplication>()
+                        .in(DutyAttendanceApplication::getOrgId, orgIds)
+                        .eq(DutyAttendanceApplication::getApplicationType, "LEAVE")
+                        .eq(DutyAttendanceApplication::getStatus, "APPROVED")
+                        .le(DutyAttendanceApplication::getStartTime, now)
+                        .ge(DutyAttendanceApplication::getEndTime, now))
+                .forEach(item -> {
+                    if (item.getApplicantId() != null) {
+                        result.add(item.getApplicantId());
+                    }
+                });
+        return result;
+    }
+
+    /**
+     * 今日已批准请假人员（台账人员ID）。
+     */
+    private Set<Long> staffIdsOfLeaveUsers(Set<Long> orgIds, LocalDate today) {
+        Set<Long> leaveUsers = approvedLeaveUserIds(orgIds, today);
+        return staffIdsOfUsersByPhone(orgIds, leaveUsers);
+    }
+
+    /**
+     * 按手机号匹配用户与台账人员。
+     */
+    private Set<Long> staffIdsOfUsersByPhone(Set<Long> orgIds, Set<Long> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return new LinkedHashSet<>();
+        }
+        Set<String> phones = userByPhone(orgIds).entrySet().stream()
+                .filter(entry -> userIds.contains(entry.getValue()))
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toSet());
+        if (phones.isEmpty()) {
+            return new LinkedHashSet<>();
+        }
+        return staffMapper.selectList(new LambdaQueryWrapper<RescueStaff>()
+                        .in(RescueStaff::getOrgId, orgIds)).stream()
+                .filter(item -> StringUtils.hasText(item.getPhone())
+                        && phones.contains(item.getPhone().strip()))
+                .map(RescueStaff::getStaffId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    /**
+     * 当月已发布排班名单内的人员ID（台账人员ID）。
+     */
+    private Set<Long> staffInPublishedMonthRoster(Set<Long> orgIds, LocalDate today) {
+        Set<Long> scheduleIds = scheduleMapper.selectList(new LambdaQueryWrapper<DutySchedule>()
+                        .in(DutySchedule::getOrgId, orgIds)
+                        .eq(DutySchedule::getStatus, "PUBLISHED")
+                        .eq(DutySchedule::getScheduleMonth, YearMonth.from(today).toString())).stream()
+                .map(DutySchedule::getScheduleId).collect(Collectors.toSet());
+        if (scheduleIds.isEmpty()) {
+            return new LinkedHashSet<>();
+        }
+        List<DutyScheduleCell> monthCells = scheduleCellMapper.selectList(new LambdaQueryWrapper<DutyScheduleCell>()
+                .in(DutyScheduleCell::getScheduleId, scheduleIds));
+        Set<Long> monthGroupIds = monthCells.stream()
+                .map(DutyScheduleCell::getGroupId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (monthGroupIds.isEmpty()) {
+            return new LinkedHashSet<>();
+        }
+        Set<Long> userIds = new LinkedHashSet<>();
+        List<com.jtzn.emergency.duty.entity.DutyScheduleMemberSnapshot> snapshots =
+                snapshotMapper.selectList(new LambdaQueryWrapper<
+                                com.jtzn.emergency.duty.entity.DutyScheduleMemberSnapshot>()
+                        .in(com.jtzn.emergency.duty.entity.DutyScheduleMemberSnapshot::getScheduleId, scheduleIds)
+                        .in(com.jtzn.emergency.duty.entity.DutyScheduleMemberSnapshot::getGroupId, monthGroupIds));
+        Set<Long> snapshotGroupIds = new LinkedHashSet<>();
+        for (com.jtzn.emergency.duty.entity.DutyScheduleMemberSnapshot snapshot : snapshots) {
+            if (snapshot.getUserId() == null) {
+                continue;
+            }
+            snapshotGroupIds.add(snapshot.getGroupId());
+            userIds.add(snapshot.getUserId());
+        }
+        Set<Long> fallbackGroupIds = new LinkedHashSet<>(monthGroupIds);
+        fallbackGroupIds.removeAll(snapshotGroupIds);
+        if (!fallbackGroupIds.isEmpty()) {
+            groupMemberMapper.selectList(new LambdaQueryWrapper<DutyGroupMember>()
+                            .in(DutyGroupMember::getGroupId, fallbackGroupIds))
+                    .forEach(member -> {
+                        if (member.getUserId() != null) {
+                            userIds.add(member.getUserId());
+                        }
+                    });
+            groupMapper.selectList(new LambdaQueryWrapper<com.jtzn.emergency.duty.entity.DutyGroup>()
+                            .in(com.jtzn.emergency.duty.entity.DutyGroup::getGroupId, fallbackGroupIds))
+                    .forEach(group -> {
+                        if (group.getLeaderId() != null) {
+                            userIds.add(group.getLeaderId());
+                        }
+                    });
+        }
+        return staffIdsOfUsersByPhone(orgIds, userIds);
     }
 
     /**
@@ -356,14 +465,18 @@ public class ResourceLedgerService {
      * @param today         今天
      * @return 提示文案
      */
-    private String availabilityHint(RescueStaff item, Set<Long> onDutyToday, Set<Long> scheduledOrgs, LocalDate today) {
-        if (item.getLeaveEndDate() != null && !item.getLeaveEndDate().isBefore(today)) {
+    private String availabilityHint(RescueStaff item, Set<Long> onDutyToday, Set<Long> leaveStaffToday,
+                                    Set<Long> rosteredStaff) {
+        if (item.getLeaveEndDate() != null && !item.getLeaveEndDate().isBefore(LocalDate.now(BUSINESS_ZONE))) {
             return "值守请假中";
+        }
+        if (leaveStaffToday.contains(item.getStaffId())) {
+            return "今日请假";
         }
         if (onDutyToday.contains(item.getStaffId())) {
             return "今日值班";
         }
-        if (scheduledOrgs.contains(item.getOrgId())) {
+        if (rosteredStaff.contains(item.getStaffId())) {
             return "今日轮休";
         }
         return "可用";
@@ -1018,17 +1131,7 @@ public class ResourceLedgerService {
     private Set<Long> dutyUnavailableUserIds(Set<Long> orgIds, LocalDate today) {
         Set<Long> result = new LinkedHashSet<>();
         LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
-        attendanceApplicationMapper.selectList(new LambdaQueryWrapper<DutyAttendanceApplication>()
-                        .in(DutyAttendanceApplication::getOrgId, orgIds)
-                        .eq(DutyAttendanceApplication::getApplicationType, "LEAVE")
-                        .eq(DutyAttendanceApplication::getStatus, "APPROVED")
-                        .le(DutyAttendanceApplication::getStartTime, now)
-                        .ge(DutyAttendanceApplication::getEndTime, now))
-                .forEach(item -> {
-                    if (item.getApplicantId() != null) {
-                        result.add(item.getApplicantId());
-                    }
-                });
+        result.addAll(approvedLeaveUserIds(orgIds, today));
         Set<Long> scheduleIds = scheduleMapper.selectList(new LambdaQueryWrapper<DutySchedule>()
                         .in(DutySchedule::getOrgId, orgIds)
                         .eq(DutySchedule::getStatus, "PUBLISHED")
@@ -1400,63 +1503,81 @@ public class ResourceLedgerService {
         }
         String status = approved ? "APPROVED" : "REJECTED";
         String itemName;
+        int updated;
         switch (type) {
             case "org" -> {
                 EmergencyOrg entity = requireOrg(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 itemName = entity.getOrgName();
-                entity.setAuditStatus(status);
-                entity.setAuditRemark(remark);
-                orgMapper.updateById(entity);
+                updated = orgMapper.update(null, new LambdaUpdateWrapper<EmergencyOrg>()
+                        .eq(EmergencyOrg::getEmergencyOrgId, id)
+                        .eq(EmergencyOrg::getAuditStatus, "PENDING")
+                        .set(EmergencyOrg::getAuditStatus, status)
+                        .set(EmergencyOrg::getAuditRemark, remark));
             }
             case "team" -> {
                 RescueTeam entity = requireTeam(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 itemName = entity.getTeamName();
-                entity.setAuditStatus(status);
-                entity.setAuditRemark(remark);
-                teamMapper.updateById(entity);
+                updated = teamMapper.update(null, new LambdaUpdateWrapper<RescueTeam>()
+                        .eq(RescueTeam::getTeamId, id)
+                        .eq(RescueTeam::getAuditStatus, "PENDING")
+                        .set(RescueTeam::getAuditStatus, status)
+                        .set(RescueTeam::getAuditRemark, remark));
             }
             case "staff" -> {
                 RescueStaff entity = requireStaff(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 itemName = entity.getStaffName();
-                entity.setAuditStatus(status);
-                entity.setAuditRemark(remark);
-                staffMapper.updateById(entity);
+                updated = staffMapper.update(null, new LambdaUpdateWrapper<RescueStaff>()
+                        .eq(RescueStaff::getStaffId, id)
+                        .eq(RescueStaff::getAuditStatus, "PENDING")
+                        .set(RescueStaff::getAuditStatus, status)
+                        .set(RescueStaff::getAuditRemark, remark));
             }
             case "expert" -> {
                 EmergencyExpert entity = requireExpert(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 itemName = entity.getExpertName();
-                entity.setAuditStatus(status);
-                entity.setAuditRemark(remark);
-                expertMapper.updateById(entity);
+                updated = expertMapper.update(null, new LambdaUpdateWrapper<EmergencyExpert>()
+                        .eq(EmergencyExpert::getExpertId, id)
+                        .eq(EmergencyExpert::getAuditStatus, "PENDING")
+                        .set(EmergencyExpert::getAuditStatus, status)
+                        .set(EmergencyExpert::getAuditRemark, remark));
             }
             case "company" -> {
                 TransportCompany entity = requireCompany(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 itemName = entity.getCompanyName();
-                entity.setAuditStatus(status);
-                entity.setAuditNote(remark);
-                companyMapper.updateById(entity);
+                updated = companyMapper.update(null, new LambdaUpdateWrapper<TransportCompany>()
+                        .eq(TransportCompany::getCompanyId, id)
+                        .eq(TransportCompany::getAuditStatus, "PENDING")
+                        .set(TransportCompany::getAuditStatus, status)
+                        .set(TransportCompany::getAuditNote, remark));
             }
             case "vehicle" -> {
                 TransportVehicle entity = requireVehicle(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 itemName = entity.getPlate();
-                entity.setAuditStatus(status);
-                entity.setAuditRemark(remark);
-                vehicleMapper.updateById(entity);
+                updated = vehicleMapper.update(null, new LambdaUpdateWrapper<TransportVehicle>()
+                        .eq(TransportVehicle::getVehicleId, id)
+                        .eq(TransportVehicle::getAuditStatus, "PENDING")
+                        .set(TransportVehicle::getAuditStatus, status)
+                        .set(TransportVehicle::getAuditRemark, remark));
             }
             default -> {
                 TransportDriver entity = requireDriver(id);
                 auditGuard(entity.getAuditStatus(), entity.getCreateBy());
                 itemName = entity.getDriverName();
-                entity.setAuditStatus(status);
-                entity.setAuditRemark(remark);
-                driverMapper.updateById(entity);
+                updated = driverMapper.update(null, new LambdaUpdateWrapper<TransportDriver>()
+                        .eq(TransportDriver::getDriverId, id)
+                        .eq(TransportDriver::getAuditStatus, "PENDING")
+                        .set(TransportDriver::getAuditStatus, status)
+                        .set(TransportDriver::getAuditRemark, remark));
             }
+        }
+        if (updated != 1) {
+            throw new ServiceException("该记录审核状态已变更，请刷新后重试");
         }
         writeAuditApproval(type, id, itemName, "PENDING", status, remark);
         notifyAuditResult(type, id, itemName, status, remark);

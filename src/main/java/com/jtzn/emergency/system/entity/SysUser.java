@@ -1,5 +1,6 @@
 package com.jtzn.emergency.system.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -27,6 +28,7 @@ public class SysUser extends BaseEntity {
     private String username;
 
     /** 外部工号 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String externalEmployeeNo;
 
     /** BCrypt 密码 */

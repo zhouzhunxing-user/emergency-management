@@ -175,16 +175,31 @@ public class ResourceKnowledgeService {
         if (!approved && !StringUtils.hasText(remark)) {
             throw new ServiceException("请填写驳回原因");
         }
+        String targetStatus = approved ? "PUBLISHED" : "REJECTED";
+        LocalDateTime publishTime = approved ? LocalDateTime.now(BUSINESS_ZONE) : null;
+        int sharedFlag = approved && Boolean.TRUE.equals(shared) ? 1 : 0;
+        com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KnowledgeDoc> wrapper =
+                new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KnowledgeDoc>()
+                        .eq(KnowledgeDoc::getDocId, docId)
+                        .eq(KnowledgeDoc::getDocStatus, "PENDING")
+                        .set(KnowledgeDoc::getDocStatus, targetStatus)
+                        .set(KnowledgeDoc::getReviewer, support.userName())
+                        .set(KnowledgeDoc::getReviewNote, remark);
+        if (approved) {
+            wrapper.set(KnowledgeDoc::getPublishTime, publishTime)
+                    .set(KnowledgeDoc::getShared, sharedFlag);
+        }
+        int claimed = docMapper.update(null, wrapper);
+        if (claimed != 1) {
+            throw new ServiceException("该文献状态已变更，请刷新后重试");
+        }
         doc.setReviewer(support.userName());
         doc.setReviewNote(remark);
+        doc.setDocStatus(targetStatus);
         if (approved) {
-            doc.setDocStatus("PUBLISHED");
-            doc.setPublishTime(LocalDateTime.now(BUSINESS_ZONE));
-            doc.setShared(Boolean.TRUE.equals(shared) ? 1 : 0);
-        } else {
-            doc.setDocStatus("REJECTED");
+            doc.setPublishTime(publishTime);
+            doc.setShared(sharedFlag);
         }
-        docMapper.updateById(doc);
         appendVersion(doc, approved ? "审核通过并发布" : "审核退回", doc.getDocStatus());
         writeDocApproval(doc, approved ? "APPROVE" : "REJECT", "PENDING", doc.getDocStatus(), remark);
         notifyDocFlow(doc, approved ? "审核通过并已发布" : "审核退回：" + (remark == null ? "请修订后重新提交" : remark),
@@ -260,7 +275,8 @@ public class ResourceKnowledgeService {
                     .bizPath("/resource/knowledge?docId=" + doc.getDocId())
                     .title(title)
                     .content(templateService.content(doc.getOrgId(), "KNOWLEDGE_AUDIT_FLOW", vars))
-                    .dedupKey("KNOWLEDGE_FLOW:" + doc.getDocId() + ":" + status)
+                    .dedupKey("KNOWLEDGE_FLOW:" + doc.getDocId() + ":" + doc.getVersion() + ":" + status
+                            + ":" + System.currentTimeMillis())
                     .receiverIds(new ArrayList<>(targets))
                     .build());
         } catch (RuntimeException ex) {

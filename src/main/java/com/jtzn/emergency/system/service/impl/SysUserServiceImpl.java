@@ -138,11 +138,14 @@ public class SysUserServiceImpl implements SysUserService {
         }
         log.info("编辑用户前：{}；编辑后：{}，roleIds={}", snapshot(before), snapshot(user), roleIds);
         userMapper.updateById(user);
-        // deptId、phone 允许显式清空，不能被 MyBatis-Plus 默认 null 策略忽略。
+        String normalizedExternalNo = StringUtils.hasText(request.getExternalEmployeeNo())
+                ? request.getExternalEmployeeNo().trim() : null;
+        // deptId、phone、externalEmployeeNo 允许显式清空，不能被 MyBatis-Plus 默认 null 策略忽略。
         userMapper.update(null, new LambdaUpdateWrapper<SysUser>()
                 .eq(SysUser::getUserId, user.getUserId())
                 .set(SysUser::getDeptId, request.getDeptId())
-                .set(SysUser::getPhone, request.getPhone()));
+                .set(SysUser::getPhone, request.getPhone())
+                .set(SysUser::getExternalEmployeeNo, normalizedExternalNo));
         replaceUserRoles(user.getUserId(), roleIds);
     }
 
@@ -260,13 +263,14 @@ public class SysUserServiceImpl implements SysUserService {
      * 校验用户名唯一。
      */
     private void checkUsernameUnique(String username, Long excludeUserId) {
-        LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<SysUser>().eq(SysUser::getUsername, username);
-        if (excludeUserId != null) {
-            wrapper.ne(SysUser::getUserId, excludeUserId);
+        SysUser existing = userMapper.selectAnyByUsername(username);
+        if (existing == null || Objects.equals(existing.getUserId(), excludeUserId)) {
+            return;
         }
-        if (userMapper.selectCount(wrapper) > 0) {
-            throw new ServiceException("用户名已存在");
+        if (Integer.valueOf(1).equals(existing.getDeleted())) {
+            throw new ServiceException("该账号曾被删除且已被占用，请更换账号");
         }
+        throw new ServiceException("用户名已存在");
     }
 
     /**
@@ -276,14 +280,14 @@ public class SysUserServiceImpl implements SysUserService {
         if (!StringUtils.hasText(employeeNo)) {
             return;
         }
-        LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<SysUser>()
-                .eq(SysUser::getExternalEmployeeNo, employeeNo.trim());
-        if (excludeUserId != null) {
-            wrapper.ne(SysUser::getUserId, excludeUserId);
+        SysUser existing = userMapper.selectAnyByExternalEmployeeNo(employeeNo.trim());
+        if (existing == null || Objects.equals(existing.getUserId(), excludeUserId)) {
+            return;
         }
-        if (userMapper.selectCount(wrapper) > 0) {
-            throw new ServiceException("外部工号已存在");
+        if (Integer.valueOf(1).equals(existing.getDeleted())) {
+            throw new ServiceException("该外部工号曾被删除且已被占用，请更换工号");
         }
+        throw new ServiceException("外部工号已存在");
     }
 
     /**

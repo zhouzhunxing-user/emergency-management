@@ -35,4 +35,12 @@ public interface SysUserMapper extends BaseMapper<SysUser> {
             "</if>" +
             "ORDER BY user_id</script>")
     List<UserOption> selectUserOptions(@Param("orgIds") List<Long> orgIds);
+
+    /** 按用户名查询任意记录（含已逻辑删除），用于识别历史删除记录占用唯一键。 */
+    @Select("SELECT * FROM sys_user WHERE username = #{username} LIMIT 1")
+    SysUser selectAnyByUsername(@Param("username") String username);
+
+    /** 按外部工号查询任意记录（含已逻辑删除），用于识别历史删除记录占用唯一键。 */
+    @Select("SELECT * FROM sys_user WHERE external_employee_no = #{employeeNo} LIMIT 1")
+    SysUser selectAnyByExternalEmployeeNo(@Param("employeeNo") String employeeNo);
 }

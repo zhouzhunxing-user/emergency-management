@@ -171,9 +171,16 @@ public class SysDeptServiceImpl implements SysDeptService {
             throw new ServiceException("上级部门已停用");
         }
         SysDept current = parent;
-        while (current != null && !Long.valueOf(0L).equals(current.getParentId())) {
+        java.util.Set<Long> visited = new java.util.HashSet<>();
+        while (current != null) {
             if (deptId != null && deptId.equals(current.getDeptId())) {
                 throw new ServiceException("不能将部门移动到自身或其后代");
+            }
+            if (current.getDeptId() != null && !visited.add(current.getDeptId())) {
+                throw new ServiceException("部门层级存在循环引用");
+            }
+            if (current.getParentId() == null || Long.valueOf(0L).equals(current.getParentId())) {
+                break;
             }
             current = deptMapper.selectById(current.getParentId());
         }

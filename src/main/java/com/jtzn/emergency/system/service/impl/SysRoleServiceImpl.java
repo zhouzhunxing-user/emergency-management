@@ -210,15 +210,14 @@ public class SysRoleServiceImpl implements SysRoleService {
      * 校验角色编码唯一。
      */
     private void checkRoleCodeUnique(Long orgId, String roleCode, Long excludeRoleId) {
-        LambdaQueryWrapper<SysRole> wrapper = new LambdaQueryWrapper<SysRole>()
-                .eq(SysRole::getOrgId, orgId)
-                .eq(SysRole::getRoleCode, roleCode);
-        if (excludeRoleId != null) {
-            wrapper.ne(SysRole::getRoleId, excludeRoleId);
+        SysRole existing = roleMapper.selectAnyByOrgAndCode(orgId, roleCode);
+        if (existing == null || Objects.equals(existing.getRoleId(), excludeRoleId)) {
+            return;
         }
-        if (roleMapper.selectCount(wrapper) > 0) {
-            throw new ServiceException("该机构下角色编码已存在");
+        if (Integer.valueOf(1).equals(existing.getDeleted())) {
+            throw new ServiceException("该编码已被历史删除记录占用，请更换编码");
         }
+        throw new ServiceException("该机构下角色编码已存在");
     }
 
     /**

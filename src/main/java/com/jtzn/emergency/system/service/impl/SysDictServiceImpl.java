@@ -524,13 +524,13 @@ public class SysDictServiceImpl implements SysDictService {
      * 校验字典类型唯一。
      */
     private void checkTypeUnique(String dictType, Long excludeId) {
-        LambdaQueryWrapper<SysDictType> wrapper = new LambdaQueryWrapper<SysDictType>()
-                .eq(SysDictType::getDictType, dictType);
-        if (excludeId != null) {
-            wrapper.ne(SysDictType::getDictTypeId, excludeId);
+        SysDictType existing = typeMapper.selectAnyByDictType(dictType);
+        if (existing == null || Objects.equals(existing.getDictTypeId(), excludeId)) {
+            return;
         }
-        if (typeMapper.selectCount(wrapper) > 0) {
-            throw new ServiceException("字典类型已存在");
+        if (Integer.valueOf(1).equals(existing.getDeleted())) {
+            throw new ServiceException("该编码已被历史删除记录占用，请更换编码");
         }
+        throw new ServiceException("字典类型已存在");
     }
 }

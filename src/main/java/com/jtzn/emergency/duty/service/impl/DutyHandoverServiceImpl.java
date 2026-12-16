@@ -263,18 +263,20 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         } else {
             context = scheduleService.shiftContext();
             assertInitiator(context);
-            // 按当日与班次精确复用草稿，避免把昨天遗留的草稿当成今天的继续用
+            // 按当日与班次复用已有交接单，避免重复建单；已确认的班次不允许再次发起
             LocalDate targetDate = context.isReady() ? context.getDutyDate() : LocalDate.now(BUSINESS_ZONE);
             existing = handoverMapper.selectOne(new LambdaQueryWrapper<DutyHandover>()
                     .eq(DutyHandover::getOrgId, orgId)
-                    .eq(DutyHandover::getOutgoingLeaderId, userId)
-                    .eq(DutyHandover::getHandoverStatus, STATUS_DRAFT)
                     .eq(DutyHandover::getHandoverDate, targetDate)
-                    // 排班就绪时按班次精确匹配；未就绪时该日任何草稿都算同一次交班，避免重复建单
                     .eq(context.isReady(), DutyHandover::getShiftId, context.getShiftId())
+                    .eq(StringUtils.hasText(context.getShiftName()), DutyHandover::getShiftName,
+                            context.getShiftName())
                     .orderByDesc(DutyHandover::getHandoverId)
                     .last("LIMIT 1"));
             if (existing != null) {
+                if (STATUS_CONFIRMED.equals(existing.getHandoverStatus())) {
+                    throw new ServiceException("当前班次已完成交接，请勿重复发起");
+                }
                 return toVO(existing, true);
             }
             createOpinion = context.isReady() ? null : "排班未就绪，按值班长身份发起";

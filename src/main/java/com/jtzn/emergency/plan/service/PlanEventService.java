@@ -1482,36 +1482,45 @@ public class PlanEventService {
         PlanEvent event = (PlanEvent) detail.get("event");
         StringWriter output = new StringWriter();
         try (var csv = CsvUtil.getWriter(output)) {
-            csv.writeLine("事件编号", event.getEventNo(), "事件标题", event.getTitle(),
+            csv.writeLine("事件编号", com.jtzn.emergency.common.export.CsvExportUtils.safe(event.getEventNo()),
+                    "事件标题", com.jtzn.emergency.common.export.CsvExportUtils.safe(event.getTitle()),
                     "状态", eventStatusLabel(event.getStatus()));
             csv.writeLine("时间", "节点", "说明", "操作人");
             List<PlanEventLog> logs = timeline(eventId);
             for (PlanEventLog log : logs) {
                 csv.writeLine(log.getLogTime() == null ? "" : log.getLogTime().toString(),
-                        safe(log.getTitle()), safe(log.getContent()), safe(log.getOperator()));
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(log.getTitle()),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(log.getContent()),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(log.getOperator()));
             }
             PlanDisposal disposal = disposalByEvent(eventId);
             if (disposal != null) {
                 csv.writeLine("");
                 csv.writeLine("流程节点", "责任岗位", "时限", "输出", "标准");
                 for (Map<String, Object> row : support.parseMapList(disposal.getNodesJson())) {
-                    csv.writeLine(safe(row.get("name")), safe(row.get("owner")), safe(row.get("duration")),
-                            safe(row.get("output")), safe(row.get("standard")));
+                    csv.writeLine(com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("name")),
+                            com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("owner")),
+                            com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("duration")),
+                            com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("output")),
+                            com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("standard")));
                 }
                 csv.writeLine("");
                 csv.writeLine("任务", "责任单位", "时限", "标准");
                 for (Map<String, Object> row : support.parseMapList(disposal.getTasksJson())) {
-                    csv.writeLine(safe(row.get("task")), safe(row.get("owner")), safe(row.get("due")),
-                            safe(row.get("standard")));
+                    csv.writeLine(com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("task")),
+                            com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("owner")),
+                            com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("due")),
+                            com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("standard")));
                 }
             }
             csv.writeLine("");
             csv.writeLine("专家", "领域", "评分", "日期", "评价意见");
             for (PlanReview review : reviews(eventId)) {
-                csv.writeLine(safe(review.getExpertName()), safe(review.getExpertField()),
+                csv.writeLine(com.jtzn.emergency.common.export.CsvExportUtils.safe(review.getExpertName()),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(review.getExpertField()),
                         review.getScore() == null ? "" : review.getScore().toString(),
                         review.getReviewDate() == null ? "" : review.getReviewDate().toString(),
-                        safe(review.getOpinion()));
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(review.getOpinion()));
             }
         }
         // 前置 BOM，Windows Excel 直接打开中文不乱码
@@ -2002,8 +2011,8 @@ public class PlanEventService {
         }
     }
 
-    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
+    /** 纯文本转换：写库、拼标题、拼 JSON、审核备注不套用 CSV 公式转义前缀。 */
     private String safe(Object value) {
-        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
+        return value == null ? "" : String.valueOf(value);
     }
 }

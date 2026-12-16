@@ -98,6 +98,7 @@ public class SysOrgServiceImpl implements SysOrgService {
         orgDataScope.assertWritable(entity.getOrgId());
         Long oldParentId = entity.getParentId();
         String oldPath = entity.getOrgPath();
+        Integer oldLevel = entity.getOrgLevel();
         BeanUtil.copyProperties(request, entity, EntityUtils.ignoreNullAndBlank(request));
         entity.setOrgPath(oldPath);
 
@@ -122,6 +123,11 @@ public class SysOrgServiceImpl implements SysOrgService {
         if (parentChanged) {
             String newPath = buildOrgPath(parent, entity.getOrgId());
             orgMapper.updatePathPrefix(oldPath, newPath);
+            int levelDelta = (entity.getOrgLevel() == null ? 0 : entity.getOrgLevel())
+                    - (oldLevel == null ? 0 : oldLevel);
+            if (levelDelta != 0) {
+                orgMapper.addLevelForDescendants(newPath, levelDelta);
+            }
             entity.setOrgPath(newPath);
         }
         orgMapper.updateById(entity);

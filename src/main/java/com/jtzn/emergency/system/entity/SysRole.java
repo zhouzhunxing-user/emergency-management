@@ -1,5 +1,6 @@
 package com.jtzn.emergency.system.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -42,6 +43,7 @@ public class SysRole extends BaseEntity {
     private Integer status;
 
     /** 备注 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String remark;
 
     /** 分配用户数，非数据库字段 */

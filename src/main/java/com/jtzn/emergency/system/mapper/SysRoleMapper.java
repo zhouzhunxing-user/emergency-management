@@ -35,4 +35,8 @@ public interface SysRoleMapper extends BaseMapper<SysRole> {
             </script>
             """)
     List<SysRole> selectRoleListByOrgIds(@Param("orgIds") List<Long> orgIds);
+
+    /** 按机构与角色编码查询任意记录（含已逻辑删除），用于识别历史删除记录占用唯一键。 */
+    @Select("SELECT * FROM sys_role WHERE org_id = #{orgId} AND role_code = #{roleCode} LIMIT 1")
+    SysRole selectAnyByOrgAndCode(@Param("orgId") Long orgId, @Param("roleCode") String roleCode);
 }

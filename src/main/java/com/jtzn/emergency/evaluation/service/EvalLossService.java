@@ -1084,8 +1084,8 @@ public class EvalLossService {
         return text.length() > max ? text.substring(0, max) : text;
     }
 
-    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
+    /** 纯文本转换：成本项名称拼装不套用 CSV 公式转义前缀。 */
     private String safe(String value) {
-        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
+        return value == null ? "" : value;
     }
 }

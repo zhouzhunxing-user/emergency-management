@@ -127,6 +127,9 @@ public class ResourceAttachmentService {
         if (attachment == null) {
             throw new ServiceException("附件不存在");
         }
+        if (!java.util.Objects.equals(support.currentOrgId(), attachment.getOrgId())) {
+            throw new ServiceException("只能删除本机构上传的附件");
+        }
         assertWritableBiz(attachment.getBizType(), attachment.getBizId());
         // 本人上传，或拥有该业务类型的管理/审批权限即可删除，避免跨岗位误删他人凭证
         boolean manageable = hasAnyPermission(managePermissions(attachment.getBizType()));
@@ -277,9 +280,37 @@ public class ResourceAttachmentService {
         if (support.includeChildren()) {
             return false;
         }
+        if (!java.util.Objects.equals(support.currentOrgId(), attachment.getOrgId())) {
+            return false;
+        }
+        if (!isBizEditable(attachment.getBizType(), attachment.getBizId())) {
+            return false;
+        }
         boolean self = attachment.getUploadedBy() != null
                 && attachment.getUploadedBy().equals(support.userId());
         return self || hasAnyPermission(managePermissions(attachment.getBizType()));
+    }
+
+    /**
+     * 业务单据是否仍处于可增删附件状态。
+     */
+    private boolean isBizEditable(String bizType, Long bizId) {
+        return switch (bizType) {
+            case "STOCK_MOVE" -> {
+                ResourceStockMove move = moveMapper.selectById(bizId);
+                yield move == null || !Set.of("ACCEPTED", "REJECTED", "CANCELLED").contains(move.getStatus());
+            }
+            case "CHECK" -> {
+                ResourceStockCheck check = checkMapper.selectById(bizId);
+                yield check == null || !Set.of("ADJUSTED", "REJECTED", "CANCELLED").contains(check.getStatus());
+            }
+            case "TRANSFER" -> {
+                ResourceTransfer transfer = transferMapper.selectById(bizId);
+                yield transfer == null
+                        || !Set.of("SIGNED", "RETURNED", "REJECTED", "CANCELLED").contains(transfer.getStatus());
+            }
+            default -> true;
+        };
     }
 
     private Path root() {

@@ -120,6 +120,7 @@ public class PlanDocService {
         if (planId == null) {
             return List.of();
         }
+        requireReadable(planId);
         return reviewMapper.selectList(new LambdaQueryWrapper<PlanReview>()
                 .eq(PlanReview::getPlanId, planId)
                 .eq(PlanReview::getReviewType, "GUIDANCE")
@@ -790,10 +791,17 @@ public class PlanDocService {
             csv.writeLine("所属单位", "预案编号", "预案名称", "类型", "事件类别", "适用级别", "影响程度", "影响范围",
                     "适用路段", "版本", "状态", "生效日期", "复审日期", "编制人", "更新时间");
             for (PlanDoc item : list) {
-                csv.writeLine(safe(item.getOrgName()), safe(item.getPlanCode()), safe(item.getPlanName()),
-                        safe(item.getCategory()), safe(item.getEventType()), safe(item.getLevels()),
-                        safe(item.getImpacts()), safe(item.getImpactScope()), safe(item.getRoads()),
-                        safe(item.getVersion()), statusText(item.getStatus()),
+                csv.writeLine(com.jtzn.emergency.common.export.CsvExportUtils.safe(item.getOrgName()),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(item.getPlanCode()),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(item.getPlanName()),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(item.getCategory()),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(item.getEventType()),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(item.getLevels()),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(item.getImpacts()),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(item.getImpactScope()),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(item.getRoads()),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(item.getVersion()),
+                        statusText(item.getStatus()),
                         item.getEffectiveDate() == null ? "" : item.getEffectiveDate().toString(),
                         item.getReviewDueDate() == null ? "" : item.getReviewDueDate().toString(),
                         safe(item.getOwnerName()),
@@ -1106,8 +1114,8 @@ public class PlanDocService {
         return source != null && key != null && source.contains(key);
     }
 
-    /** 统一走 CsvExportUtils，防公式注入口径全平台一致。 */
+    /** 纯文本转换：写库、拼标题、拼 JSON 等业务字段不得套用 CSV 公式转义前缀。 */
     private String safe(Object value) {
-        return com.jtzn.emergency.common.export.CsvExportUtils.safe(value);
+        return value == null ? "" : String.valueOf(value);
     }
 }

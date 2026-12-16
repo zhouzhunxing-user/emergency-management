@@ -27,4 +27,15 @@ public interface SysOrgMapper extends BaseMapper<SysOrg> {
     @Update("UPDATE sys_org SET org_path = REPLACE(org_path, #{oldPath}, #{newPath}) "
             + "WHERE org_path = #{oldPath} OR org_path LIKE CONCAT(#{oldPath}, '/%')")
     int updatePathPrefix(@Param("oldPath") String oldPath, @Param("newPath") String newPath);
+
+    /**
+     * 同步调整子树机构层级。
+     *
+     * @param pathPrefix 子树物化路径前缀
+     * @param levelDelta 层级增量
+     * @return 更新条数
+     */
+    @Update("UPDATE sys_org SET org_level = org_level + #{levelDelta} "
+            + "WHERE org_path LIKE CONCAT(#{pathPrefix}, '/%') AND deleted = 0")
+    int addLevelForDescendants(@Param("pathPrefix") String pathPrefix, @Param("levelDelta") int levelDelta);
 }

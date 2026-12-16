@@ -439,13 +439,14 @@ public class SysMenuServiceImpl implements SysMenuService {
         if (!StringUtils.hasText(perms)) {
             return;
         }
-        LambdaQueryWrapper<SysMenu> wrapper = new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getPerms, perms);
-        if (excludeMenuId != null) {
-            wrapper.ne(SysMenu::getMenuId, excludeMenuId);
+        SysMenu existing = menuMapper.selectAnyByPerms(perms);
+        if (existing == null || Objects.equals(existing.getMenuId(), excludeMenuId)) {
+            return;
         }
-        if (menuMapper.selectCount(wrapper) > 0) {
-            throw new ServiceException("权限标识已存在");
+        if (Integer.valueOf(1).equals(existing.getDeleted())) {
+            throw new ServiceException("该权限标识已被历史删除记录占用，请更换权限标识");
         }
+        throw new ServiceException("权限标识已存在");
     }
 
     /**

@@ -1,6 +1,8 @@
 package com.jtzn.emergency.duty.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.jtzn.emergency.common.entity.BaseEntity;
@@ -58,9 +60,11 @@ public class DutyRecord extends BaseEntity {
     private String ownerName;
 
     /** 责任人ID */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long assigneeId;
 
     /** 责任人姓名快照 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String assigneeName;
 
     /** 所属机构ID */
@@ -85,21 +89,27 @@ public class DutyRecord extends BaseEntity {
     private LocalDateTime happenTime;
 
     /** 发生地点 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String location;
 
     /** 涉及单位 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String involvedUnit;
 
     /** 联系人 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String contactName;
 
     /** 联系电话 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String contactPhone;
 
     /** 类型扩展字段JSON */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String extraFields;
 
     /** 备注 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String remark;
 
     /** 处理结果 */
@@ -127,6 +137,7 @@ public class DutyRecord extends BaseEntity {
     private LocalDateTime reviewedAt;
 
     /** 整改期限 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime correctionDeadline;
 
     /** 归档时间 */

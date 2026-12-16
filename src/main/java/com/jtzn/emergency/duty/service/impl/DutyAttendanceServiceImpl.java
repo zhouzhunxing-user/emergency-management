@@ -469,6 +469,12 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         DutyAttendance entity = attendanceMapper.selectOne(new LambdaQueryWrapper<DutyAttendance>()
                 .eq(DutyAttendance::getExternalRecordId, record.getRecordId())
                 .last("LIMIT 1"));
+        if (entity != null && !Objects.equals(entity.getOrgId(), user.getOrgId())) {
+            throw new ServiceException("外部考勤流水号已被其他机构使用，禁止跨机构覆盖");
+        }
+        if (entity != null && allowedOrgId != null && !Objects.equals(allowedOrgId, entity.getOrgId())) {
+            throw new ServiceException("外部考勤流水号已被其他机构使用，禁止跨机构覆盖");
+        }
         if (entity != null && "DEMO".equals(entity.getDataSource())) {
             throw new ServiceException("外部记录不能覆盖演示原始行");
         }
@@ -612,7 +618,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
                                 .eq(scopedUserId != null, DutyAttendanceApplication::getApplicantId, scopedUserId)
                                 .eq(DutyAttendanceApplication::getApplicationType, "LEAVE")
                                 .eq(DutyAttendanceApplication::getStatus, "APPROVED")
-                                .lt(DutyAttendanceApplication::getStartTime, end.plusDays(1).atStartOfDay())
+                                .lt(DutyAttendanceApplication::getStartTime, end.plusDays(2).atStartOfDay())
                                 .gt(DutyAttendanceApplication::getEndTime, start.atStartOfDay()))
                 .stream().collect(Collectors.groupingBy(DutyAttendanceApplication::getApplicantId));
         if (leavesByUser.isEmpty()) return;

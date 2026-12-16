@@ -648,6 +648,10 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
             if (cell == null) {
                 throw new ServiceException("目标班组已在其他班次，当前班次为空，无法交换");
             }
+            DutyShift duplicateShift = getShift(duplicateCell.getShiftId(), schedule.getOrgId());
+            if (!shiftEndDateTime(request.getDutyDate(), duplicateShift).isAfter(LocalDateTime.now(BUSINESS_ZONE))) {
+                throw new ServiceException("被互换班次已结束，不能通过互换改写历史排班");
+            }
             Long originalGroupId = cell.getGroupId();
             duplicateCell.setGroupId(originalGroupId);
             scheduleCellMapper.updateById(duplicateCell);
@@ -720,8 +724,12 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
             if (cell == null) {
                 throw new ServiceException("目标班组当日已在其他班次，当前班次为空，无法调班");
             }
+            DutyShift duplicateShift = getShift(duplicateCell.getShiftId(), orgId);
+            if (!shiftEndDateTime(request.getDutyDate(), duplicateShift).isAfter(LocalDateTime.now(BUSINESS_ZONE))) {
+                throw new ServiceException("被互换班次已结束，不能通过互换改写历史排班");
+            }
             swappedShiftId = duplicateCell.getShiftId();
-            swappedShiftName = getShift(swappedShiftId, orgId).getShiftName();
+            swappedShiftName = duplicateShift.getShiftName();
             duplicateCell.setGroupId(beforeGroupId);
         }
         if (cell == null) {
