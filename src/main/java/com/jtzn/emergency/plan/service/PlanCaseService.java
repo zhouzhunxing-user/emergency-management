@@ -5,7 +5,9 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanCase;
+import com.jtzn.emergency.plan.entity.PlanDoc;
 import com.jtzn.emergency.plan.mapper.PlanCaseMapper;
+import com.jtzn.emergency.plan.mapper.PlanDocMapper;
 import com.jtzn.emergency.plan.pojo.PlanCaseStep;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -24,6 +26,7 @@ import java.util.Objects;
 public class PlanCaseService {
 
     private final PlanCaseMapper caseMapper;
+    private final PlanDocMapper planDocMapper;
     private final PlanSupport support;
 
     public List<PlanCase> list(String keyword, String eventType) {
@@ -34,7 +37,7 @@ public class PlanCaseService {
                         .orderByDesc(PlanCase::getCaseDate)
                         .orderByDesc(PlanCase::getCaseId)).stream()
                 .filter(item -> key.isEmpty() || contains(item.getTitle(), key) || contains(item.getLocation(), key)
-                        || contains(item.getKeywords(), key))
+                        || contains(item.getKeywords(), key) || contains(item.getSummary(), key))
                 .peek(item -> item.setOrgName(support.orgName(item.getOrgId())))
                 .toList();
     }
@@ -61,12 +64,25 @@ public class PlanCaseService {
         request.setStepsJson(support.toJson(request.getSteps()));
         if (request.getCaseId() == null) {
             request.setOrgId(support.currentOrgId());
+            request.setSourceEventId(null);
+            if (request.getPlanId() != null) {
+                PlanDoc plan = planDocMapper.selectById(request.getPlanId());
+                if (plan == null || !Objects.equals(support.currentOrgId(), plan.getOrgId())) {
+                    throw new ServiceException("关联预案不存在或不属于本机构");
+                }
+            }
             caseMapper.insert(request);
             return request.getCaseId();
         }
         PlanCase entity = caseMapper.selectById(request.getCaseId());
         if (entity == null || !Objects.equals(support.currentOrgId(), entity.getOrgId())) {
             throw new ServiceException("只能维护本机构的案例");
+        }
+        if (request.getPlanId() != null) {
+            PlanDoc plan = planDocMapper.selectById(request.getPlanId());
+            if (plan == null || !Objects.equals(support.currentOrgId(), plan.getOrgId())) {
+                throw new ServiceException("关联预案不存在或不属于本机构");
+            }
         }
         request.setOrgId(entity.getOrgId());
         // sourceEventId 由沉淀流程写入，编辑时不允许改写

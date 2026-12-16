@@ -115,6 +115,7 @@ public class PlanEventService {
                 .orderByDesc(PlanEvent::getOccurredAt)
                 .orderByDesc(PlanEvent::getEventId));
         List<PlanEvent> rows = list.stream().filter(item -> key.isEmpty() || contains(item.getTitle(), key)
+                        || contains(item.getEventNo(), key)
                         || contains(item.getLocation(), key) || contains(item.getKeywords(), key))
                 .peek(item -> item.setOrgName(support.orgName(item.getOrgId())))
                 .toList();
@@ -1482,7 +1483,7 @@ public class PlanEventService {
         StringWriter output = new StringWriter();
         try (var csv = CsvUtil.getWriter(output)) {
             csv.writeLine("事件编号", event.getEventNo(), "事件标题", event.getTitle(),
-                    "状态", event.getStatus());
+                    "状态", eventStatusLabel(event.getStatus()));
             csv.writeLine("时间", "节点", "说明", "操作人");
             List<PlanEventLog> logs = timeline(eventId);
             for (PlanEventLog log : logs) {
@@ -1957,6 +1958,22 @@ public class PlanEventService {
 
     private boolean contains(String source, String key) {
         return source != null && key != null && !key.isEmpty() && source.contains(key);
+    }
+
+    /** 事件状态中文名称，导出留痕不再直出英文枚举。 */
+    private String eventStatusLabel(String status) {
+        if (status == null) {
+            return "";
+        }
+        return switch (status) {
+            case "PENDING" -> "待生成方案";
+            case "GENERATED" -> "已生成初稿";
+            case "PUSHED" -> "已推送";
+            case "HANDLING" -> "处置中";
+            case "CLOSED" -> "已闭环";
+            case "CANCELED" -> "已作废";
+            default -> status;
+        };
     }
 
     private Long parseLong(Object value) {

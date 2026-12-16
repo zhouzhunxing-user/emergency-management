@@ -66,6 +66,7 @@ public class VisualDashboardService {
                     "SELECT COUNT(*) evalCount, AVG(total_score) avgScore FROM emg_eval_task"
                             + " WHERE deleted=0 AND total_score IS NOT NULL"
                             + " AND status IN ('CONFIRMED','REPORTED','ARCHIVED')"
+                            + " AND (is_history IS NULL OR is_history = 0)"
                             + " AND YEAR(create_time)=:year AND org_id IN (:orgIds)", params);
             result.put("yearEvalCount", evalRow.get("evalCount") == null ? 0L
                     : ((Number) evalRow.get("evalCount")).longValue());

@@ -52,6 +52,7 @@ public class ReportAttachmentPolicy implements AttachmentAccessPolicy {
 
     @Override
     public void assertWritable(Long reportId) {
+        bizScope.assertLocalWrite();
         if (!hasAnyAuthority(REPORT_WRITE_PERMISSIONS)) {
             throw new AccessDeniedException("没有维护报告附件的权限");
         }

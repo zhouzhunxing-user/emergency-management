@@ -1,6 +1,7 @@
 package com.jtzn.emergency.plan.controller;
 
 import com.jtzn.emergency.common.ApiResult;
+import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanDoc;
 import com.jtzn.emergency.plan.entity.PlanVersion;
 import com.jtzn.emergency.plan.service.PlanDocService;
@@ -73,12 +74,16 @@ public class PlanDocController {
     @PostMapping
     @PreAuthorize("hasAuthority('plan:doc:create')")
     public ApiResult<Long> add(@RequestBody PlanDoc request) {
+        request.setPlanId(null);
         return ApiResult.ok(planService.save(request));
     }
 
     @PutMapping
     @PreAuthorize("hasAuthority('plan:doc:edit')")
     public ApiResult<Long> edit(@RequestBody PlanDoc request) {
+        if (request.getPlanId() == null) {
+            throw new ServiceException("编辑预案必须传入预案ID");
+        }
         return ApiResult.ok(planService.save(request));
     }
 
@@ -185,7 +190,7 @@ public class PlanDocController {
     }
 
     @GetMapping("/match")
-    @PreAuthorize("hasAuthority('plan:doc:list')")
+    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:event:match')")
     public ApiResult<List<Map<String, Object>>> match(@RequestParam(required = false) String category,
                                                       @RequestParam(required = false) String level,
                                                       @RequestParam(required = false) String impact,

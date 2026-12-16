@@ -253,6 +253,8 @@ public class PlanTemplateService {
         request.setVersion(wasPublished ? nextVersion(entity.getVersion()) : entity.getVersion());
         if (publishNow) {
             request.setEffectiveDate(entity.getEffectiveDate() == null ? LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")) : entity.getEffectiveDate());
+        } else if (request.getEffectiveDate() == null) {
+            request.setEffectiveDate(entity.getEffectiveDate());
         }
         templateMapper.update(null, new LambdaUpdateWrapper<PlanTemplate>()
                 .eq(PlanTemplate::getTemplateId, entity.getTemplateId())
@@ -278,7 +280,11 @@ public class PlanTemplateService {
                 .set(PlanTemplate::getStaffJson, request.getStaffJson())
                 .set(PlanTemplate::getVariablesJson, request.getVariablesJson()));
         if (publishNow) {
-            writeLog(request, "UPDATE", "修订已发布模板并保持生效，版本升至 " + request.getVersion());
+            if (wasPublished) {
+                writeLog(request, "UPDATE", "修订已发布模板并保持生效，版本升至 " + request.getVersion());
+            } else {
+                writeLog(request, "UPDATE", "修改模板并直接发布，版本升至 " + request.getVersion());
+            }
             writeLog(request, "PUBLISH", "修订版本 " + request.getVersion() + " 直接发布生效");
         } else if (wasPublished) {
             writeLog(request, "UPDATE", "模板修改，版本升至 " + request.getVersion() + "，需重新发布后生效");

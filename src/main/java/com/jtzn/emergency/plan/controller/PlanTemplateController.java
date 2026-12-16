@@ -1,6 +1,7 @@
 package com.jtzn.emergency.plan.controller;
 
 import com.jtzn.emergency.common.ApiResult;
+import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanTemplate;
 import com.jtzn.emergency.plan.entity.PlanTemplateFeedback;
 import com.jtzn.emergency.plan.entity.PlanTemplateLog;
@@ -65,6 +66,7 @@ public class PlanTemplateController {
     @PostMapping
     @PreAuthorize("hasAuthority('plan:template:create')")
     public ApiResult<Long> add(@RequestBody PlanTemplate request) {
+        request.setTemplateId(null);
         return ApiResult.ok(planTemplateService.save(request));
     }
 
@@ -72,6 +74,9 @@ public class PlanTemplateController {
     @PreAuthorize("hasAuthority('plan:template:edit')")
     public ApiResult<Long> edit(@RequestBody PlanTemplate request,
                                 @RequestParam(defaultValue = "false") boolean publishNow) {
+        if (request.getTemplateId() == null) {
+            throw new ServiceException("编辑模板必须传入模板ID");
+        }
         return ApiResult.ok(planTemplateService.save(request, publishNow));
     }
 

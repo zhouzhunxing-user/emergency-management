@@ -54,25 +54,32 @@ public class PlanDrillService {
         if (request.getPlannedDate() == null) {
             throw new ServiceException("请填写计划日期");
         }
-        if (request.getPlanId() != null) {
+        PlanDrill entity = null;
+        if (request.getDrillId() != null) {
+            entity = drillMapper.selectById(request.getDrillId());
+            if (entity == null || !Objects.equals(support.currentOrgId(), entity.getOrgId())) {
+                throw new ServiceException("只能维护本机构的演练计划");
+            }
+            if (!"PLANNED".equals(entity.getStatus())) {
+                throw new ServiceException("仅待开展的演练计划可以编辑");
+            }
+        }
+        boolean planChanged = entity == null || !Objects.equals(request.getPlanId(), entity.getPlanId());
+        if (planChanged && request.getPlanId() != null) {
             PlanDoc plan = planDocMapper.selectById(request.getPlanId());
             if (plan == null || !Objects.equals(support.currentOrgId(), plan.getOrgId())) {
                 throw new ServiceException("关联预案不存在或不属于本机构");
             }
+            if (!"PUBLISHED".equals(plan.getStatus())) {
+                throw new ServiceException("演练计划只能关联已发布的预案");
+            }
         }
         request.setDrillType(StringUtils.hasText(request.getDrillType()) ? request.getDrillType() : "DRILL");
-        if (request.getDrillId() == null) {
+        if (entity == null) {
             request.setOrgId(support.currentOrgId());
             request.setStatus("PLANNED");
             drillMapper.insert(request);
             return request.getDrillId();
-        }
-        PlanDrill entity = drillMapper.selectById(request.getDrillId());
-        if (entity == null || !Objects.equals(support.currentOrgId(), entity.getOrgId())) {
-            throw new ServiceException("只能维护本机构的演练计划");
-        }
-        if (!"PLANNED".equals(entity.getStatus())) {
-            throw new ServiceException("仅待开展的演练计划可以编辑");
         }
         request.setOrgId(entity.getOrgId());
         request.setStatus(entity.getStatus());

@@ -361,12 +361,13 @@ public class PlanDocService {
         if (updated == 0) {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }
+        String previousStatus = doc.getStatus();
         doc.setStatus("DRAFT");
         doc.setApprover(null);
         doc.setApproveTime(null);
         doc.setApproveRemark(null);
         writeVersion(doc, "WITHDRAW", "撤回提交，退回草稿重新编辑");
-        writeApproval(doc, "WITHDRAW", "PENDING", "DRAFT", null);
+        writeApproval(doc, "WITHDRAW", previousStatus, "DRAFT", null);
     }
 
     @Transactional(rollbackFor = Exception.class)

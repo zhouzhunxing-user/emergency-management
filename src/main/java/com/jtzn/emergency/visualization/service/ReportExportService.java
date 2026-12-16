@@ -52,7 +52,7 @@ public class ReportExportService {
             info.add(List.of("报告编号", safe(report.getReportNo())));
             info.add(List.of("所属机构", safe(report.getOrgName())));
             info.add(List.of("关联对象", reportService.relatedLabel(report)));
-            info.add(List.of("报告类型", safe(report.getReportType())));
+            info.add(List.of("报告类型", reportTypeLabel(report.getReportType())));
             info.add(List.of("版本号", "V" + (report.getVersionNo() == null ? 1 : report.getVersionNo())));
             info.add(List.of("统计周期", safe(report.getPeriod())));
             info.add(List.of("报告状态", statusLabel(report.getStatus())));
@@ -122,7 +122,7 @@ public class ReportExportService {
             info.add(List.of("报告编号", safe(report.getReportNo())));
             info.add(List.of("所属机构", safe(report.getOrgName())));
             info.add(List.of("关联对象", reportService.relatedLabel(report)));
-            info.add(List.of("报告类型", safe(report.getReportType())));
+            info.add(List.of("报告类型", reportTypeLabel(report.getReportType())));
             info.add(List.of("版本号", "V" + (report.getVersionNo() == null ? 1 : report.getVersionNo())));
             info.add(List.of("统计周期", safe(report.getPeriod())));
             info.add(List.of("报告状态", statusLabel(report.getStatus())));
@@ -175,6 +175,33 @@ public class ReportExportService {
             throw new ServiceException("外部上传报告请直接下载原始附件");
         }
         return reportService.parseContent(report);
+    }
+
+    /**
+     * 报告类型中文名称。
+     *
+     * @param type 报告类型编码
+     * @return 中文名称
+     */
+    private String reportTypeLabel(String type) {
+        if (type == null) {
+            return "";
+        }
+        return switch (type) {
+            case "EVAL_SYSTEM" -> "应急体系评估报告";
+            case "EVAL_CAPABILITY" -> "应急能力评估报告";
+            case "EVAL_RESOURCE" -> "应急资源评估报告";
+            case "EVAL_PLAN" -> "预案评估报告";
+            case "EVAL_EFFECT" -> "处置效果评估报告";
+            case "EVAL_LOSS" -> "灾害损失评估报告";
+            case "EVAL_REPLAY" -> "事件流程再现报告";
+            case "STAT_MONTH" -> "月度应急事件处置统计报表";
+            case "STAT_YEAR" -> "年度应急事件统计报表";
+            case "STAT_REGION" -> "路段事件处置效率分析报表";
+            case "STAT_CUSTOM" -> "自定义统计报表";
+            case "EXTERNAL" -> "外部报告";
+            default -> type;
+        };
     }
 
     /**
