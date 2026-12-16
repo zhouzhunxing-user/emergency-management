@@ -57,9 +57,11 @@ public class ResourceMaterialController {
     // ------------------------------------------------------------------ 分类与仓库
 
     @GetMapping("/categories")
-    @PreAuthorize("hasAnyAuthority('resource:material:list', 'resource:category:edit', 'resource:setting:edit')")
-    public ApiResult<List<ResourceCategory>> categories() {
-        return ApiResult.ok(materialService.listCategories());
+    @PreAuthorize("hasAnyAuthority('resource:material:list', 'resource:category:edit', 'resource:setting:edit', "
+            + "'resource:share:view', 'resource:share:export', 'resource:share:rule')")
+    public ApiResult<List<ResourceCategory>> categories(
+            @RequestParam(required = false) Boolean includeDisabled) {
+        return ApiResult.ok(materialService.listCategories(Boolean.TRUE.equals(includeDisabled)));
     }
 
     @PostMapping("/categories")

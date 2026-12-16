@@ -33,6 +33,18 @@ public interface ResourceMaterialMapper extends BaseMapper<ResourceMaterial> {
     int deductIfEnough(@Param("materialId") Long materialId, @Param("qty") BigDecimal qty);
 
     /**
+     * 条件原子扣减库存并保留本级自留保底数量，用于跨机构调拨出库。
+     *
+     * @param materialId 物资ID
+     * @param qty        扣减数量（正数）
+     * @return 更新行数（0 表示库存不足或扣减后低于本级自留数量）
+     */
+    @Update("UPDATE emg_resource_material SET quantity = quantity - #{qty} "
+            + "WHERE material_id = #{materialId} AND deleted = 0 AND quantity >= #{qty} "
+            + "AND quantity - #{qty} >= COALESCE(self_reserve_qty, 0)")
+    int deductRespectingReserve(@Param("materialId") Long materialId, @Param("qty") BigDecimal qty);
+
+    /**
      * 原子累加库存。
      *
      * @param materialId 物资ID

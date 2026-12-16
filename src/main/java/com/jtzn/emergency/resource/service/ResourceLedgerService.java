@@ -1395,6 +1395,9 @@ public class ResourceLedgerService {
         if (!AUDIT_TYPES.contains(type)) {
             throw new ServiceException("不支持的审核类型");
         }
+        if (!approved && !StringUtils.hasText(remark)) {
+            throw new ServiceException("请填写驳回原因");
+        }
         String status = approved ? "APPROVED" : "REJECTED";
         String itemName;
         switch (type) {
@@ -2059,6 +2062,7 @@ public class ResourceLedgerService {
                 throw new ServiceException("第 " + line + " 行：车牌号和车辆类型不能为空");
             }
             long duplicate = vehicleMapper.selectCount(new LambdaQueryWrapper<TransportVehicle>()
+                    .eq(TransportVehicle::getOrgId, support.currentOrgId())
                     .eq(TransportVehicle::getPlate, plate));
             if (duplicate > 0) {
                 throw new ServiceException("第 " + line + " 行：车牌号已存在");

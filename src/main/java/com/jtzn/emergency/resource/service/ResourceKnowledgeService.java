@@ -156,9 +156,10 @@ public class ResourceKnowledgeService {
         if (!Set.of("DRAFT", "REJECTED").contains(doc.getDocStatus())) {
             throw new ServiceException("当前状态不能提交审核");
         }
+        String oldStatus = doc.getDocStatus();
         doc.setDocStatus("PENDING");
         docMapper.updateById(doc);
-        writeDocApproval(doc, "SUBMIT", "DRAFT", "PENDING", null);
+        writeDocApproval(doc, "SUBMIT", oldStatus, "PENDING", null);
         // 提交审核：通知具备文献审核权限的人员（排除本人，允许自审但不自己提醒自己）
         notifyDocFlow(doc, "已提交审核，等待审核", "PENDING",
                 noticeService.receiversByPermission(doc.getOrgId(), "resource:knowledge:review"), true);
@@ -170,6 +171,9 @@ public class ResourceKnowledgeService {
         KnowledgeDoc doc = requireDoc(docId);
         if (!"PENDING".equals(doc.getDocStatus())) {
             throw new ServiceException("该文献不在待审核状态");
+        }
+        if (!approved && !StringUtils.hasText(remark)) {
+            throw new ServiceException("请填写驳回原因");
         }
         doc.setReviewer(support.userName());
         doc.setReviewNote(remark);
@@ -288,7 +292,10 @@ public class ResourceKnowledgeService {
     @Transactional(rollbackFor = Exception.class)
     public void deleteDoc(Long docId) {
         support.assertLocalWrite();
-        requireDoc(docId);
+        KnowledgeDoc doc = requireDoc(docId);
+        if ("PENDING".equals(doc.getDocStatus())) {
+            throw new ServiceException("待审核文献不能删除，请等待审核完成");
+        }
         attachmentService.deleteByBiz(AttachmentBizType.KNOWLEDGE.name(), docId);
         versionMapper.delete(new LambdaQueryWrapper<KnowledgeVersion>()
                 .eq(KnowledgeVersion::getDocId, docId));

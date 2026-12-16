@@ -1,5 +1,6 @@
 package com.jtzn.emergency.resource.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -25,9 +26,13 @@ public class StaffCert extends BaseEntity {
     private Long orgId;
     private Long staffId;
     private String certName;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String certNo;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDate issuedDate;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDate expireDate;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String issuer;
     @TableField(exist = false)
     private String state;

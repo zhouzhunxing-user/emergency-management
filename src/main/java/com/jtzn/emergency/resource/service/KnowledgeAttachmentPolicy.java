@@ -63,6 +63,9 @@ public class KnowledgeAttachmentPolicy implements AttachmentAccessPolicy {
         if ("PENDING".equals(doc.getDocStatus())) {
             throw new ServiceException("待审核文献不能增删附件，请等待审核完成");
         }
+        if (!java.util.Set.of("DRAFT", "REJECTED").contains(doc.getDocStatus())) {
+            throw new ServiceException("已发布文献不能增删附件，请先退回编辑");
+        }
     }
 
     @Override

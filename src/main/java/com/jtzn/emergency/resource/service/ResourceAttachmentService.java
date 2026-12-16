@@ -160,6 +160,37 @@ public class ResourceAttachmentService {
 
     private void assertWritableBiz(String bizType, Long bizId) {
         assertBizInOrgs(bizType, bizId, Set.of(support.currentOrgId()), "仅本级单据允许上传或删除附件");
+        assertBizEditable(bizType, bizId);
+    }
+
+    /**
+     * 业务单据进入终态后禁止再增删附件，避免已验收/已调账/已签收凭证被事后替换。
+     */
+    private void assertBizEditable(String bizType, Long bizId) {
+        switch (bizType) {
+            case "STOCK_MOVE" -> {
+                ResourceStockMove move = moveMapper.selectById(bizId);
+                if (move != null && Set.of("ACCEPTED", "REJECTED", "CANCELLED").contains(move.getStatus())) {
+                    throw new ServiceException("已验收、已驳回或已取消的出入库单不能增删附件");
+                }
+            }
+            case "CHECK" -> {
+                ResourceStockCheck check = checkMapper.selectById(bizId);
+                if (check != null && Set.of("ADJUSTED", "REJECTED", "CANCELLED").contains(check.getStatus())) {
+                    throw new ServiceException("已调账、已驳回或已取消的盘点单不能增删附件");
+                }
+            }
+            case "TRANSFER" -> {
+                ResourceTransfer transfer = transferMapper.selectById(bizId);
+                if (transfer != null
+                        && Set.of("SIGNED", "RETURNED", "REJECTED", "CANCELLED").contains(transfer.getStatus())) {
+                    throw new ServiceException("已签收、已归还、已驳回或已取消的调拨单不能增删附件");
+                }
+            }
+            default -> {
+                // MATERIAL 等无终态单据不拦截
+            }
+        }
     }
 
     /**
@@ -241,8 +272,11 @@ public class ResourceAttachmentService {
         return row;
     }
 
-    /** 前端删除按钮显隐：本人上传，或拥有该业务类型的管理/审批权限。 */
+    /** 前端删除按钮显隐：本级视图下本人上传，或拥有该业务类型的管理/审批权限。 */
     private boolean canDelete(ResourceAttachment attachment) {
+        if (support.includeChildren()) {
+            return false;
+        }
         boolean self = attachment.getUploadedBy() != null
                 && attachment.getUploadedBy().equals(support.userId());
         return self || hasAnyPermission(managePermissions(attachment.getBizType()));
