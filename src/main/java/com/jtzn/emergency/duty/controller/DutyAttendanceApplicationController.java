@@ -18,27 +18,27 @@ public class DutyAttendanceApplicationController {
     private final DutyAttendanceApplicationService service;
 
     @GetMapping
-    @PreAuthorize("hasAnyAuthority('emg:duty:attendance:apply', 'emg:duty:attendance:approve')")
+    @PreAuthorize("isAuthenticated()")
     public ApiResult<List<DutyAttendanceApplication>> list(@RequestParam(defaultValue = "false") boolean team,
                                                          @RequestParam String month) {
         return ApiResult.ok(service.list(team, month));
     }
 
     @PostMapping
-    @PreAuthorize("hasAuthority('emg:duty:attendance:apply')")
+    @PreAuthorize("isAuthenticated()")
     public ApiResult<Long> submit(@RequestBody @Valid AttendanceApplicationRequest request) {
         return ApiResult.ok(service.submit(request));
     }
 
     @PostMapping("/{id}/withdraw")
-    @PreAuthorize("hasAuthority('emg:duty:attendance:apply')")
+    @PreAuthorize("isAuthenticated()")
     public ApiResult<Void> withdraw(@PathVariable Long id) {
         service.withdraw(id);
         return ApiResult.ok();
     }
 
     @PostMapping("/{id}/revoke")
-    @PreAuthorize("hasAnyAuthority('emg:duty:attendance:apply', 'emg:duty:attendance:approve')")
+    @PreAuthorize("isAuthenticated()")
     public ApiResult<Void> revoke(@PathVariable Long id) {
         service.revoke(id);
         return ApiResult.ok(null);
