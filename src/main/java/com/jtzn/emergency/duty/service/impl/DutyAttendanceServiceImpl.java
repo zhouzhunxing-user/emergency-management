@@ -312,7 +312,12 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
                 case "EARLY" -> early++;
                 case "ABSENT" -> absent++;
                 case "LEAVE" -> leave++;
-                case "NOT_SYNCED" -> unrecorded++;
+                case "NOT_SYNCED" -> {
+                    // 仅已结束且无打卡的班次计为无打卡记录，当天未到班/进行中班次不计入
+                    if ("无打卡记录".equals(item.getBusinessStatus())) {
+                        unrecorded++;
+                    }
+                }
                 default -> {
                     // 未来未到班等非已发生班次不参与考核
                 }
