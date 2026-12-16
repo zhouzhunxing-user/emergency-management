@@ -145,6 +145,8 @@ public class HistoricalEventImportService {
                 template.executeWithoutResult(status -> importOne(row, orgIds));
             } catch (ServiceException ex) {
                 failures.add(failure(row, ex.getMessage()));
+            } catch (org.springframework.security.access.AccessDeniedException ex) {
+                failures.add(failure(row, ex.getMessage()));
             } catch (RuntimeException ex) {
                 log.warn("历史事件导入失败：第 {} 行", row.rowNumber(), ex);
                 failures.add(failure(row, "导入失败，请检查数据是否完整"));

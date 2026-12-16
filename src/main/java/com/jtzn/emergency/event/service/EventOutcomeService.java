@@ -292,7 +292,9 @@ public class EventOutcomeService {
      * @return 是否变化
      */
     private boolean changed(String before, String after) {
-        return after != null && !Objects.equals(before == null ? "" : before.trim(), after.trim());
+        String b = before == null ? "" : before.trim();
+        String a = after == null ? "" : after.trim();
+        return !Objects.equals(b, a);
     }
 
     private boolean decimalChanged(BigDecimal before, BigDecimal after) {

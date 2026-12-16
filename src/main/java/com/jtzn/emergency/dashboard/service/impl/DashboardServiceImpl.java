@@ -634,20 +634,31 @@ public class DashboardServiceImpl implements DashboardService {
                 || authorities.contains("resource:staff:audit") || authorities.contains("resource:expert:audit")
                 || authorities.contains("resource:transport:audit");
         if (ledgerAudit && (authorities.contains("resource:ledger:view") || authorities.contains("resource:ledger:list"))) {
-            long count = emergencyOrgMapper.selectCount(new LambdaQueryWrapper<EmergencyOrg>()
-                            .eq(EmergencyOrg::getOrgId, orgId).eq(EmergencyOrg::getAuditStatus, STATUS_PENDING))
-                    + rescueTeamMapper.selectCount(new LambdaQueryWrapper<RescueTeam>()
-                            .eq(RescueTeam::getOrgId, orgId).eq(RescueTeam::getAuditStatus, STATUS_PENDING))
-                    + rescueStaffMapper.selectCount(new LambdaQueryWrapper<RescueStaff>()
-                            .eq(RescueStaff::getOrgId, orgId).eq(RescueStaff::getAuditStatus, STATUS_PENDING))
-                    + emergencyExpertMapper.selectCount(new LambdaQueryWrapper<EmergencyExpert>()
-                            .eq(EmergencyExpert::getOrgId, orgId).eq(EmergencyExpert::getAuditStatus, STATUS_PENDING))
-                    + transportCompanyMapper.selectCount(new LambdaQueryWrapper<TransportCompany>()
-                            .eq(TransportCompany::getOrgId, orgId).eq(TransportCompany::getAuditStatus, STATUS_PENDING))
-                    + transportVehicleMapper.selectCount(new LambdaQueryWrapper<TransportVehicle>()
-                            .eq(TransportVehicle::getOrgId, orgId).eq(TransportVehicle::getAuditStatus, STATUS_PENDING))
-                    + transportDriverMapper.selectCount(new LambdaQueryWrapper<TransportDriver>()
-                            .eq(TransportDriver::getOrgId, orgId).eq(TransportDriver::getAuditStatus, STATUS_PENDING));
+            long count = 0;
+            if (authorities.contains("resource:org:audit")) {
+                count += emergencyOrgMapper.selectCount(new LambdaQueryWrapper<EmergencyOrg>()
+                        .eq(EmergencyOrg::getOrgId, orgId).eq(EmergencyOrg::getAuditStatus, STATUS_PENDING));
+            }
+            if (authorities.contains("resource:team:audit")) {
+                count += rescueTeamMapper.selectCount(new LambdaQueryWrapper<RescueTeam>()
+                        .eq(RescueTeam::getOrgId, orgId).eq(RescueTeam::getAuditStatus, STATUS_PENDING));
+            }
+            if (authorities.contains("resource:staff:audit")) {
+                count += rescueStaffMapper.selectCount(new LambdaQueryWrapper<RescueStaff>()
+                        .eq(RescueStaff::getOrgId, orgId).eq(RescueStaff::getAuditStatus, STATUS_PENDING));
+            }
+            if (authorities.contains("resource:expert:audit")) {
+                count += emergencyExpertMapper.selectCount(new LambdaQueryWrapper<EmergencyExpert>()
+                        .eq(EmergencyExpert::getOrgId, orgId).eq(EmergencyExpert::getAuditStatus, STATUS_PENDING));
+            }
+            if (authorities.contains("resource:transport:audit")) {
+                count += transportCompanyMapper.selectCount(new LambdaQueryWrapper<TransportCompany>()
+                        .eq(TransportCompany::getOrgId, orgId).eq(TransportCompany::getAuditStatus, STATUS_PENDING))
+                        + transportVehicleMapper.selectCount(new LambdaQueryWrapper<TransportVehicle>()
+                        .eq(TransportVehicle::getOrgId, orgId).eq(TransportVehicle::getAuditStatus, STATUS_PENDING))
+                        + transportDriverMapper.selectCount(new LambdaQueryWrapper<TransportDriver>()
+                        .eq(TransportDriver::getOrgId, orgId).eq(TransportDriver::getAuditStatus, STATUS_PENDING));
+            }
             addTodo(vo, "resource-ledger-audit", "资源台账待审核", "机构、队伍、人员、专家、运输企业、车辆与驾驶员",
                     count, "/resource/ledger");
         }

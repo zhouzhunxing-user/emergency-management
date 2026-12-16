@@ -351,8 +351,12 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
         call.setDurationSeconds(answered
                 ? (int) Math.max(1, java.time.Duration.between(call.getAnsweredAt(), now).getSeconds())
                 : 0);
-        if (!StringUtils.hasText(call.getRecordingRef())) {
-            call.setRecordingRef(resolveRecordingRef(call.getCallId()));
+        if (answered) {
+            if (!StringUtils.hasText(call.getRecordingRef())) {
+                call.setRecordingRef(resolveRecordingRef(call.getCallId()));
+            }
+        } else {
+            call.setRecordingRef(null);
         }
     }
 

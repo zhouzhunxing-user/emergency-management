@@ -2109,6 +2109,9 @@ public class ResourceLedgerService {
             }
             String idCard = cells.get(7);
             if (!idCard.isEmpty()) {
+                if (idCard.contains("*")) {
+                    throw new ServiceException("第 " + line + " 行：身份证号为脱敏占位，请填写真实身份证号或留空");
+                }
                 long duplicate = staffMapper.selectCount(new LambdaQueryWrapper<RescueStaff>()
                         .eq(RescueStaff::getIdCard, idCard));
                 if (duplicate > 0) {

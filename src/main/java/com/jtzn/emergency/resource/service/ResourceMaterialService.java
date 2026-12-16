@@ -1003,6 +1003,9 @@ public class ResourceMaterialService {
         if (request.getCost() != null && request.getCost().compareTo(ZERO) < 0) {
             throw new ServiceException("调拨成本不能小于0");
         }
+        if (!StringUtils.hasText(request.getToLocation())) {
+            throw new ServiceException("请填写调入位置");
+        }
         if (inboundRequest) {
             SysOrg fromOrgEntity = orgMapper.selectById(fromOrg);
             if (fromOrgEntity == null || !Integer.valueOf(1).equals(fromOrgEntity.getStatus())) {
@@ -1029,9 +1032,6 @@ public class ResourceMaterialService {
                             + "，本级自留 " + material.getSelfReserveQty()
                             + "，可调拨 " + transferable + material.getUnit() + "）");
                 }
-            }
-            if (!StringUtils.hasText(request.getToLocation())) {
-                throw new ServiceException("请填写调入位置");
             }
             SysOrg targetOrg = orgMapper.selectById(toOrg);
             if (targetOrg == null || !Integer.valueOf(1).equals(targetOrg.getStatus())) {
@@ -1202,6 +1202,7 @@ public class ResourceMaterialService {
         // 先抢占单据状态再回滚库存，防止重复点击把库存加回两次
         claimTransferStatus(transfer, "OUTBOUND", "REJECTED");
         materialMapper.addQuantity(transfer.getMaterialId(), transfer.getQuantity());
+        autoShareService.triggerOnMaterialChanged(fromOrg, transfer.getMaterialId());
         String note = reason.strip();
         transfer.setRejectReason(note);
         transferMapper.updateById(transfer);
@@ -1281,6 +1282,8 @@ public class ResourceMaterialService {
                 throw new ServiceException("调入方库存不足，无法归还");
             }
             materialMapper.addQuantity(source.getMaterialId(), transfer.getQuantity());
+            notifyLowStock(inbound);
+            autoShareService.triggerOnMaterialChanged(toOrg, inbound.getMaterialId());
         }
         transfer.setReturnTime(LocalDateTime.now(BUSINESS_ZONE));
         transferMapper.updateById(transfer);

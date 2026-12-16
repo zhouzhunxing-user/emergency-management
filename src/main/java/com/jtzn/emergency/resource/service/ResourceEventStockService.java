@@ -152,7 +152,10 @@ public class ResourceEventStockService {
             BigDecimal available = stock.subtract(occupied).max(ZERO);
             BigDecimal qty = remaining.min(available);
             if (available.compareTo(ZERO) <= 0) {
-                skipped.add(material.getMaterialName() + "：现有库存已被在途待审批出库单占用，仍缺 " + fmt(remaining) + unit);
+                String reason = stock.compareTo(ZERO) <= 0
+                        ? "当前库存为 0，仍缺 "
+                        : "现有库存已被在途待审批出库单占用，仍缺 ";
+                skipped.add(material.getMaterialName() + "：" + reason + fmt(remaining) + unit);
                 shortfalls.add(shortfallRow(material, need, already, ZERO, remaining));
                 continue;
             }

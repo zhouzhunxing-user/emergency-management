@@ -113,6 +113,13 @@ public class DutyTransferServiceImpl implements DutyTransferService {
             if ("IGNORED".equals(linkedCall.getCallStatus())) {
                 throw new ServiceException("已忽略的来电不能发起转接咨诉");
             }
+            Long existingCount = taskMapper.selectCount(new LambdaQueryWrapper<DutyTransferTask>()
+                    .eq(DutyTransferTask::getOrgId, currentOrg())
+                    .eq(DutyTransferTask::getCallId, request.callId())
+                    .ne(DutyTransferTask::getStatus, "CANCELLED"));
+            if (existingCount != null && existingCount > 0) {
+                throw new ServiceException("该来电已发起转接咨诉，请勿重复创建");
+            }
             task.setRecordId(linkedCall.getRecordId()); task.setChannel(linkedCall.getChannel());
         }
         task.setTaskNo("ZB-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase());
@@ -171,14 +178,18 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         command.setSourceSummary("CUSTOMER".equals(call.getChannel()) ? "客服转接咨诉" : "语音来电转接咨诉");
         command.setSourceRefId(call.getCallId());
         command.setHappenTime(call.getCallTime());
-        command.setContactName(call.getCallerName());
+        command.setContactName(abbreviate(call.getCallerName(), 50));
         command.setContactPhone(call.getContactNumber());
         command.setAssigneeId(assigneeId);
         return recordService.createFromSource(command);
     }
 
     private String abbreviate(String value, int maxLength) {
-        return value.length() <= maxLength ? value : value.substring(0, maxLength) + "…";
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= maxLength ? value
+                : value.substring(0, Math.max(0, maxLength - 1)) + "…";
     }
 
     @Override

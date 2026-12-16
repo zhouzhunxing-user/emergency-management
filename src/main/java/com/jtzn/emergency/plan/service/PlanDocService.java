@@ -804,7 +804,7 @@ public class PlanDocService {
                         statusText(item.getStatus()),
                         item.getEffectiveDate() == null ? "" : item.getEffectiveDate().toString(),
                         item.getReviewDueDate() == null ? "" : item.getReviewDueDate().toString(),
-                        safe(item.getOwnerName()),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(item.getOwnerName()),
                         item.getUpdateTime() == null ? "" : item.getUpdateTime().toString());
             }
         }
@@ -1111,7 +1111,7 @@ public class PlanDocService {
     }
 
     private boolean contains(String source, String key) {
-        return source != null && key != null && source.contains(key);
+        return source != null && key != null && !key.isEmpty() && source.contains(key);
     }
 
     /** 纯文本转换：写库、拼标题、拼 JSON 等业务字段不得套用 CSV 公式转义前缀。 */

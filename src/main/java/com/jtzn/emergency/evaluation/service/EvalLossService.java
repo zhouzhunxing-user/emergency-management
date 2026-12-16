@@ -340,6 +340,13 @@ public class EvalLossService {
         if (!rows.isEmpty()) {
             task.setCostStatus("PENDING");
             taskMapper.updateById(task);
+        } else {
+            long remaining = costMapper.selectCount(new LambdaQueryWrapper<EvalCostItem>()
+                    .eq(EvalCostItem::getTaskId, taskId));
+            if (remaining == 0 && !"NONE".equals(task.getCostStatus())) {
+                task.setCostStatus("NONE");
+                taskMapper.updateById(task);
+            }
         }
         return costItems(taskId);
     }

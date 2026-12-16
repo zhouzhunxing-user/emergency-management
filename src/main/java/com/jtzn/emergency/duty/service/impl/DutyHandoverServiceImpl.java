@@ -200,9 +200,6 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
                 todo.or(q -> q.eq(DutyHandover::getHandoverStatus, STATUS_REVIEW));
             }
             if (permissions.contains(SIGN_PERMISSION)) {
-                todo.or(q -> q.eq(DutyHandover::getHandoverStatus, STATUS_REVIEW)
-                        .eq(DutyHandover::getIncomingLeaderId, userId)
-                        .ne(DutyHandover::getOutgoingLeaderId, userId));
                 todo.or(q -> q.eq(DutyHandover::getHandoverStatus, STATUS_PENDING)
                         .eq(DutyHandover::getIncomingLeaderId, userId)
                         .ne(DutyHandover::getOutgoingLeaderId, userId));
@@ -1256,7 +1253,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             item.setSource("DOCUMENT");
             item.setFocusFlag(false);
             item.setCheckedFlag(false);
-            item.setRemark("待审批".equals(String.valueOf(doc.get("status"))) ? "收发文待审批" : "收发文待签收");
+            item.setRemark("PENDING_APPROVAL".equals(String.valueOf(doc.get("status"))) ? "收发文待审批" : "收发文待签收");
             item.setSortOrder(sortOrder++);
             item.setCreateTime(now);
             itemMapper.insert(item);
