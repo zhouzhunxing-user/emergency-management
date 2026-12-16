@@ -188,7 +188,7 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                        WHEN i.source = 'PATROL' THEN
                            CASE WHEN p.task_status IN ('NORMAL', 'ACCEPTED', 'UNAVAILABLE') THEN 'COMPLETED' ELSE 'PENDING' END
                        WHEN i.source = 'CALL' THEN
-                           CASE WHEN c.call_id IS NULL OR c.call_status <> 'WAITING' THEN 'COMPLETED' ELSE 'PENDING' END
+                           CASE WHEN c.call_id IS NULL OR c.call_status != 'WAITING' THEN 'COMPLETED' ELSE 'PENDING' END
                        WHEN i.source = 'ASSURANCE' THEN
                            CASE WHEN a.task_id IS NULL OR a.status IN ('COMPLETED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
                        WHEN i.source = 'TRANSFER' THEN
@@ -233,7 +233,7 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                             WHEN i.source = 'PATROL' THEN
                                 CASE WHEN p.task_status IN ('NORMAL', 'ACCEPTED', 'UNAVAILABLE') THEN 'COMPLETED' ELSE 'PENDING' END
                             WHEN i.source = 'CALL' THEN
-                                CASE WHEN c.call_id IS NULL OR c.call_status <> 'WAITING' THEN 'COMPLETED' ELSE 'PENDING' END
+                                CASE WHEN c.call_id IS NULL OR c.call_status != 'WAITING' THEN 'COMPLETED' ELSE 'PENDING' END
                             WHEN i.source = 'ASSURANCE' THEN
                                 CASE WHEN a.task_id IS NULL OR a.status IN ('COMPLETED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
                             WHEN i.source = 'TRANSFER' THEN
@@ -254,7 +254,7 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                             WHEN i.source = 'PATROL' THEN
                                 CASE WHEN p.task_status IN ('NORMAL', 'ACCEPTED', 'UNAVAILABLE') THEN 'COMPLETED' ELSE 'PENDING' END
                             WHEN i.source = 'CALL' THEN
-                                CASE WHEN c.call_id IS NULL OR c.call_status <> 'WAITING' THEN 'COMPLETED' ELSE 'PENDING' END
+                                CASE WHEN c.call_id IS NULL OR c.call_status != 'WAITING' THEN 'COMPLETED' ELSE 'PENDING' END
                             WHEN i.source = 'ASSURANCE' THEN
                                 CASE WHEN a.task_id IS NULL OR a.status IN ('COMPLETED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
                             WHEN i.source = 'TRANSFER' THEN
