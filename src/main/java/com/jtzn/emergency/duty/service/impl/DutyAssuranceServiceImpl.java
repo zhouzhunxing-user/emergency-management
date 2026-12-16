@@ -257,7 +257,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     public DutyAssuranceVO assign(Long taskId, DutyAssuranceAssignRequest request) {
         requirePermission(ASSIGN);
         requireLocal();
-        DutyAssuranceTask task = requireTask(taskId);
+        DutyAssuranceTask task = requireTaskForUpdate(taskId);
         if (!OPEN_STATUSES.contains(task.getStatus())) {
             throw new ServiceException("已办结或已取消的任务不能重新分配");
         }
@@ -276,7 +276,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     @Transactional(rollbackFor = Exception.class)
     public DutyAssuranceVO act(Long taskId, DutyAssuranceActionRequest request) {
         requireLocal();
-        DutyAssuranceTask task = requireTask(taskId);
+        DutyAssuranceTask task = requireTaskForUpdate(taskId);
         String action = request.getAction();
         String from = task.getStatus();
         String to = from;
