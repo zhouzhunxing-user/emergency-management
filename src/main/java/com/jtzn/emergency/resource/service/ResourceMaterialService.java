@@ -997,6 +997,12 @@ public class ResourceMaterialService {
         if (!Integer.valueOf(1).equals(material.getStatus())) {
             throw new ServiceException("该物资已停用，不能发起调拨");
         }
+        if (material.getWarehouseId() != null) {
+            ResourceWarehouse warehouse = warehouseMapper.selectById(material.getWarehouseId());
+            if (warehouse == null || !Integer.valueOf(1).equals(warehouse.getStatus())) {
+                throw new ServiceException("该物资所属仓库已停用，不能发起调拨");
+            }
+        }
         if (request.getQuantity() == null || request.getQuantity().compareTo(ZERO) <= 0) {
             throw new ServiceException("调拨数量必须大于0");
         }
@@ -1164,13 +1170,13 @@ public class ResourceMaterialService {
         int claimed = transferMapper.update(null, new LambdaUpdateWrapper<ResourceTransfer>()
                 .eq(ResourceTransfer::getTransferId, transfer.getTransferId())
                 .eq(ResourceTransfer::getStatus, oldStatus)
-                .set(ResourceTransfer::getStatus, "CANCELLED"));
+                .set(ResourceTransfer::getStatus, "CANCELLED")
+                .set(ResourceTransfer::getRejectReason, note));
         if (claimed != 1) {
             throw new ServiceException("调拨单状态已变化，请刷新后重试");
         }
         transfer.setStatus("CANCELLED");
         transfer.setRejectReason(note);
-        transferMapper.updateById(transfer);
         appendTransferLog(transfer, "CANCEL", "取消调拨：" + note);
         writeTransferApproval(transfer, "CANCEL", oldStatus, "CANCELLED", note);
     }

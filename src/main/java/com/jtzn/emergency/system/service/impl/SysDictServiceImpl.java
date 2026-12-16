@@ -286,6 +286,9 @@ public class SysDictServiceImpl implements SysDictService {
      */
     private void updatePlatformData(SysDictData target, SysDictDataRequest request) {
         String newType = StringUtils.hasText(request.getDictType()) ? request.getDictType() : target.getDictType();
+        if (!Objects.equals(newType, target.getDictType()) && findTypeByCode(newType) == null) {
+            throw new ServiceException("字典类型不存在或已被删除");
+        }
         String newValue = StringUtils.hasText(request.getDictValue()) ? request.getDictValue() : target.getDictValue();
         SysDictData conflict = dataMapper.selectAnyByKey(0L, newType, newValue);
         if (conflict != null && !Objects.equals(conflict.getDictDataId(), target.getDictDataId())) {
@@ -365,6 +368,9 @@ public class SysDictServiceImpl implements SysDictService {
             }
             if (StringUtils.hasText(request.getDictValue())) {
                 newValue = request.getDictValue();
+            }
+            if (!Objects.equals(newType, target.getDictType()) && findTypeByCode(newType) == null) {
+                throw new ServiceException("字典类型不存在或已被删除");
             }
             boolean keyChanged = !Objects.equals(newType, target.getDictType())
                     || !Objects.equals(newValue, target.getDictValue());

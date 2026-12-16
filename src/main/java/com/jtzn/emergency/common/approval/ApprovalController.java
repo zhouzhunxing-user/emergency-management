@@ -114,6 +114,9 @@ public class ApprovalController {
     @Resource
     private BizScope bizScope;
 
+    @Resource
+    private List<ApprovalAccessPolicy> accessPolicies;
+
     /**
      * 查询某业务单据的完整审批历史（按时间正序）。
      * <p>
@@ -129,7 +132,7 @@ public class ApprovalController {
     public ApiResult<List<ApprovalRecord>> history(@RequestParam String bizType,
                                                   @RequestParam Long bizId) {
         String normalizedType = bizType == null ? "" : bizType.trim().toUpperCase(Locale.ROOT);
-        requireBizViewPermission(normalizedType);
+        requireBizViewPermission(normalizedType, bizId);
         List<ApprovalRecord> records = approvalPort.history(normalizedType, bizId);
         if (records.isEmpty()) {
             return ApiResult.ok(records);
@@ -148,16 +151,26 @@ public class ApprovalController {
     }
 
     /**
-     * 校验业务类型对应的模块查看权限：空值、未注册类型或权限不命中一律拒绝。
+     * 校验审批历史查看权限：优先按业务类型权限白名单放行；
+     * 未命中时交由对应业务的访问策略按单据维度判断（如申请人查看本人记录）。
      *
      * @param bizType 已规范化（trim + 大写）的业务类型
+     * @param bizId   业务对象ID
      */
-    private void requireBizViewPermission(String bizType) {
+    private void requireBizViewPermission(String bizType, Long bizId) {
         List<String> required = bizType.startsWith(RESOURCE_BIZ_PREFIX)
                 ? RESOURCE_PERMISSIONS
                 : BIZ_TYPE_PERMISSIONS.get(bizType);
-        if (required == null || required.stream().noneMatch(bizScope::hasPermission)) {
-            throw new AccessDeniedException("无权访问该审批历史");
+        if (required != null && required.stream().anyMatch(bizScope::hasPermission)) {
+            return;
         }
+        if (accessPolicies != null) {
+            for (ApprovalAccessPolicy policy : accessPolicies) {
+                if (policy.supports(bizType) && policy.canView(bizId, bizScope)) {
+                    return;
+                }
+            }
+        }
+        throw new AccessDeniedException("无权访问该审批历史");
     }
 }
