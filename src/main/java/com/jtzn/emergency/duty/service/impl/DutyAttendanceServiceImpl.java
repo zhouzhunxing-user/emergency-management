@@ -276,57 +276,70 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         YearMonth yearMonth = parseMonth(month);
         List<DutyAttendanceVO> records = loadPeriod(yearMonth.atDay(1), yearMonth.atEndOfMonth(), null);
         Map<Long, List<DutyAttendanceVO>> byUser = records.stream()
-                .filter(item -> ALLOWED_STATUS.contains(item.getAttendanceStatus()))
+                .filter(item -> item.getUserId() != null)
                 .collect(Collectors.groupingBy(DutyAttendanceVO::getUserId));
+        BigDecimal passRate = passRate();
         List<AttendanceAssessmentVO> result = new ArrayList<>();
-        byUser.forEach((userId, list) -> {
-            AttendanceAssessmentVO vo = new AttendanceAssessmentVO();
-            vo.setUserId(userId);
-            vo.setNickName(list.get(0).getNickName());
-            vo.setOrgName(list.get(0).getOrgName());
-            int normal = 0;
-            int late = 0;
-            int early = 0;
-            int absent = 0;
-            int leave = 0;
-            for (DutyAttendanceVO item : list) {
-                if (Integer.valueOf(1).equals(item.getAppealPassed())
-                        || Integer.valueOf(1).equals(item.getMakeupFlag())) {
-                    normal++;
-                    continue;
-                }
-                switch (item.getAttendanceStatus()) {
-                    case "NORMAL" -> normal++;
-                    case "LATE" -> late++;
-                    case "EARLY" -> early++;
-                    case "ABSENT" -> absent++;
-                    case "LEAVE" -> leave++;
-                    default -> {
-                        // 未知状态不参与考核
-                    }
-                }
-            }
-            int expected = normal + late + early + absent;
-            vo.setExpected(expected);
-            vo.setNormal(normal);
-            vo.setLate(late);
-            vo.setEarly(early);
-            vo.setAbsent(absent);
-            vo.setLeave(leave);
-            vo.setExceptionCount(late + early + absent);
-            BigDecimal rate = expected == 0
-                    ? BigDecimal.valueOf(100)
-                    : BigDecimal.valueOf(normal * 100.0 / expected).setScale(1, RoundingMode.HALF_UP);
-            vo.setAttendanceRate(rate);
-            BigDecimal passRate = passRate();
-            vo.setPass(rate.compareTo(passRate) >= 0);
-            vo.setPassRate(passRate);
-            result.add(vo);
-        });
-        result.sort(Comparator.comparing(AttendanceAssessmentVO::getAttendanceRate)
+        byUser.forEach((userId, list) -> result.add(buildAssessment(userId, list, passRate)));
+        result.sort(Comparator.comparing(AttendanceAssessmentVO::getAttendanceRate,
+                        Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(AttendanceAssessmentVO::getNickName,
                         Comparator.nullsLast(Comparator.naturalOrder())));
         return result;
+    }
+
+    /** 单人月度考核汇总：无已核实班次时出勤率为空并标记待统计，避免出现虚假 100%。 */
+    private AttendanceAssessmentVO buildAssessment(Long userId, List<DutyAttendanceVO> list, BigDecimal passRate) {
+        AttendanceAssessmentVO vo = new AttendanceAssessmentVO();
+        vo.setUserId(userId);
+        vo.setNickName(list.get(0).getNickName());
+        vo.setOrgName(list.get(0).getOrgName());
+        int normal = 0;
+        int late = 0;
+        int early = 0;
+        int absent = 0;
+        int leave = 0;
+        int unrecorded = 0;
+        for (DutyAttendanceVO item : list) {
+            if (Integer.valueOf(1).equals(item.getAppealPassed())
+                    || Integer.valueOf(1).equals(item.getMakeupFlag())) {
+                normal++;
+                continue;
+            }
+            switch (item.getAttendanceStatus()) {
+                case "NORMAL" -> normal++;
+                case "LATE" -> late++;
+                case "EARLY" -> early++;
+                case "ABSENT" -> absent++;
+                case "LEAVE" -> leave++;
+                case "NOT_SYNCED" -> unrecorded++;
+                default -> {
+                    // 未来未到班等非已发生班次不参与考核
+                }
+            }
+        }
+        int expected = normal + late + early + absent;
+        vo.setExpected(expected);
+        vo.setNormal(normal);
+        vo.setLate(late);
+        vo.setEarly(early);
+        vo.setAbsent(absent);
+        vo.setLeave(leave);
+        vo.setUnrecorded(unrecorded);
+        vo.setExceptionCount(late + early + absent);
+        vo.setPassRate(passRate);
+        if (expected == 0) {
+            vo.setAttendanceRate(null);
+            vo.setAssessmentStatus("PENDING");
+            vo.setPass(false);
+        } else {
+            BigDecimal rate = BigDecimal.valueOf(normal * 100.0 / expected).setScale(1, RoundingMode.HALF_UP);
+            vo.setAttendanceRate(rate);
+            boolean pass = rate.compareTo(passRate) >= 0;
+            vo.setAssessmentStatus(pass ? "PASS" : "FAIL");
+            vo.setPass(pass);
+        }
+        return vo;
     }
 
     @Override

@@ -37,13 +37,19 @@ public class AttendanceAssessmentVO {
     /** 请假 */
     private int leave;
 
+    /** 无打卡记录/待同步班次 */
+    private int unrecorded;
+
     /** 异常合计 */
     private int exceptionCount;
 
-    /** 出勤率百分比 */
+    /** 出勤率百分比（无应出勤班次时为空） */
     private BigDecimal attendanceRate;
 
-    /** 是否达标（出勤率不低于机构配置的达标线） */
+    /** 考核状态：PASS 达标、FAIL 未达标、PENDING 待统计 */
+    private String assessmentStatus;
+
+    /** 是否达标（出勤率不低于机构配置的达标线；待统计时为 false） */
     private boolean pass;
 
     /** 机构配置的出勤率达标线（百分比），前端据此展示达标线文案 */
