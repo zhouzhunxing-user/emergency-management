@@ -155,6 +155,9 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         if (!canRegister()) {
             throw new AccessDeniedException("当前账号没有信息记录登记权限");
         }
+        if ("PHONE".equals(param.getRecordType())) {
+            throw new ServiceException("业务电话请在通信安排模块登记");
+        }
         LocalDateTime happenTime = param.getHappenTime() == null
                 ? LocalDateTime.now(BUSINESS_ZONE) : param.getHappenTime();
         DutyRecord entity = new DutyRecord();
@@ -1114,10 +1117,29 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         return super.count(wrapper);
     }
 
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void closeFromTransfer(Long recordId, String remark) {
+        if (recordId == null) {
+            return;
+        }
+        DutyRecord record = this.getById(recordId);
+        if (record == null || Set.of(STATUS_COMPLETED, STATUS_ARCHIVED).contains(record.getRecordStatus())) {
+            return;
+        }
+        record.setRecordStatus(STATUS_COMPLETED);
+        record.setReviewStatus(REVIEW_APPROVED);
+        record.setCorrectionDeadline(null);
+        record.setCompletedAt(LocalDateTime.now(BUSINESS_ZONE));
+        this.updateById(record);
+        addLog(recordId, "转接咨诉联动", StringUtils.hasText(remark) ? remark : "转接咨诉办结联动");
+    }
+
     private DutyRecordVO toVO(DutyRecord entity, boolean detail) {
         DutyRecordVO vo = new DutyRecordVO();
         BeanUtil.copyProperties(entity, vo, CopyOptions.create().setIgnoreProperties("extraFields"));
         vo.setExtraFields(readExtraFields(entity.getExtraFields()));
+        vo.setOperable(isWritableRecord(entity));
         if (entity.getEventId() != null) {
             vo.setEventNo(eventQueryService.eventNo(entity.getEventId()));
         }
@@ -1132,6 +1154,28 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
                     .stream().map(this::toLogVO).collect(Collectors.toList()));
         }
         return vo;
+    }
+
+    /**
+     * 当前登录用户对该记录是否可写：含下级监管视图只读；
+     * 全机构数据范围可写全部，否则按记录归属（转派接手后仅责任人可写，PENDING 允许创建人自救）。
+     *
+     * @param entity 记录
+     * @return 是否可写
+     */
+    private boolean isWritableRecord(DutyRecord entity) {
+        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
+            return false;
+        }
+        Long orgId = SecurityUtils.getCurrentOrgId().orElse(null);
+        Long userId = SecurityUtils.getCurrentUserId().orElse(null);
+        if (orgId == null || userId == null || !Objects.equals(orgId, entity.getOrgId())) {
+            return false;
+        }
+        if (userDataScope.seesWholeOrg()) {
+            return true;
+        }
+        return canOperate(entity, userId);
     }
 
     private DutyRecordAttachmentVO toAttachmentVO(DutyRecordAttachment attachment) {

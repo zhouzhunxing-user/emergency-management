@@ -134,7 +134,9 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         }
         Long userId = userId();
         Set<Long> orgs = readableOrgs();
-        long todo = taskMapper.selectCount(summaryBase(orgs, keyword, mine, userId)
+        // 待办口径与 list(todo=true) 完全一致：当前登录人名下 ASSIGNED/IN_PROGRESS/RETURNED
+        long todo = taskMapper.selectCount(summaryBase(orgs, keyword, false, userId)
+                .eq(DutyAssuranceTask::getOwnerId, userId)
                 .in(DutyAssuranceTask::getStatus, OPEN_STATUSES));
         long accept = taskMapper.selectCount(summaryBase(orgs, keyword, mine, userId)
                 .eq(DutyAssuranceTask::getStatus, "PENDING_ACCEPT"));
@@ -225,7 +227,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         if (!hasPermission(CREATE) && !hasPermission(ASSIGN)) {
             throw new AccessDeniedException("当前角色没有编辑任务的权限");
         }
-        DutyAssuranceTask task = requireTask(taskId);
+        DutyAssuranceTask task = requireTaskForUpdate(taskId);
         if (!Set.of("ASSIGNED", "RETURNED").contains(task.getStatus())) {
             throw new ServiceException("仅待办理或已退回的任务支持编辑");
         }
@@ -347,10 +349,8 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
             case "CANCEL" -> {
                 requirePermission(ASSIGN);
                 requireState(!Set.of("COMPLETED", "CANCELLED").contains(from));
+                remark = required(request.getRemark(), "取消原因");
                 to = "CANCELLED";
-                if (remark == null) {
-                    remark = "任务取消";
-                }
             }
             default -> throw new ServiceException("不支持的保障任务操作");
         }
@@ -365,6 +365,8 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
             notifyAssurance(task, "验收通过", task.getOwnerId());
         } else if ("RETURNED".equals(to)) {
             notifyAssurance(task, "验收退回，请整改后重新提交", task.getOwnerId());
+        } else if ("CANCELLED".equals(to)) {
+            notifyAssurance(task, "已取消", task.getOwnerId());
         }
         return detail(taskId);
     }
@@ -447,6 +449,18 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         DutyAssuranceTask task = taskMapper.selectOne(new LambdaQueryWrapper<DutyAssuranceTask>()
                 .eq(DutyAssuranceTask::getTaskId, taskId)
                 .in(DutyAssuranceTask::getOrgId, readableOrgs()));
+        if (task == null) {
+            throw new ServiceException("保障任务不存在或不在当前范围");
+        }
+        return task;
+    }
+
+    /** 写操作加行锁查询，防止并发双写流转日志。 */
+    private DutyAssuranceTask requireTaskForUpdate(Long taskId) {
+        DutyAssuranceTask task = taskMapper.selectOne(new LambdaQueryWrapper<DutyAssuranceTask>()
+                .eq(DutyAssuranceTask::getTaskId, taskId)
+                .in(DutyAssuranceTask::getOrgId, readableOrgs())
+                .last("FOR UPDATE"));
         if (task == null) {
             throw new ServiceException("保障任务不存在或不在当前范围");
         }

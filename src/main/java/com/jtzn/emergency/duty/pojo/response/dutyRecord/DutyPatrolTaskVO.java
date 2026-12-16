@@ -89,6 +89,8 @@ public class DutyPatrolTaskVO {
     private LocalDateTime planReviewAt;
     private boolean executable;
     private boolean reviewable;
+    /** 点位摄像机离线或不可用，正常办结需人工核验 */
+    private boolean cameraOffline;
 
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime executedAt;

@@ -9,6 +9,7 @@ import com.jtzn.emergency.duty.mapper.DutyContactMapper;
 import com.jtzn.emergency.duty.pojo.request.directory.DutyContactRequest;
 import com.jtzn.emergency.duty.pojo.response.directory.DutyDirectoryVO.Contact;
 import com.jtzn.emergency.duty.pojo.response.directory.DutyDirectoryVO.Employee;
+import com.jtzn.emergency.duty.pojo.response.directory.DutyDirectoryVO;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.AuthPrincipal;
 import com.jtzn.emergency.security.SecurityUtils;
@@ -52,6 +53,36 @@ public class DutyDirectoryService {
     public List<String> categories() {
         AuthPrincipal current = personalScope();
         return mapper.categories(current.orgId(), current.userId());
+    }
+
+    /**
+     * 个人通讯录近 N 天生日提醒（全量联系人聚合，不受当前分页限制）。
+     *
+     * @param days 提前天数，默认 30
+     * @return 按剩余天数升序的生日列表
+     */
+    public List<DutyDirectoryVO.Birthday> upcomingBirthdays(int days) {
+        AuthPrincipal current = personalScope();
+        int range = Math.min(Math.max(days, 1), 366);
+        java.time.LocalDate today = java.time.LocalDate.now(ZONE_CN);
+        List<DutyContact> contacts = mapper.selectList(ownedQuery(current)
+                .isNotNull(DutyContact::getBirthday));
+        return contacts.stream()
+                .map(contact -> {
+                    java.time.LocalDate birthday = contact.getBirthday();
+                    java.time.LocalDate next = birthday.withYear(today.getYear());
+                    if (next.isBefore(today)) {
+                        next = birthday.withYear(today.getYear() + 1);
+                    }
+                    int remaining = (int) java.time.temporal.ChronoUnit.DAYS.between(today, next);
+                    return new DutyDirectoryVO.Birthday(contact.getContactId(), contact.getDisplayName(),
+                            birthday, remaining);
+                })
+                .filter(item -> item.days() <= range)
+                .sorted(java.util.Comparator.comparingInt(DutyDirectoryVO.Birthday::days)
+                        .thenComparing(DutyDirectoryVO.Birthday::displayName,
+                                java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())))
+                .toList();
     }
 
     @Transactional(rollbackFor = Exception.class)

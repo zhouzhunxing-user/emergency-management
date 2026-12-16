@@ -139,6 +139,9 @@ public class DutyRecordVO {
     /** 处理时间线 */
     private List<DutyRecordLogVO> timeline;
 
+    /** 当前登录用户是否可操作该记录（编辑/转派/删除/处理） */
+    private Boolean operable;
+
     /** 创建时间 */
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime createTime;

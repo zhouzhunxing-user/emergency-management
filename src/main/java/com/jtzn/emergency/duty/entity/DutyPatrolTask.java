@@ -28,12 +28,15 @@ public class DutyPatrolTask extends BaseEntity {
     private Long orgId;
 
     /** 所属班次ID */
+    @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private Long shiftId;
 
     /** 所属班次日期（跨天夜班凌晨归前一日） */
+    @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private LocalDate shiftDate;
 
     /** 班次名称快照 */
+    @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private String shiftName;
 
     /** 巡查点位 */

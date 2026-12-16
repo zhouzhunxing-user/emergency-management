@@ -268,8 +268,11 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
         requirePermission(CALL_PERMISSION);
         // 转写只针对语音通话：客服渠道记录没有录音，误触发会写入模拟录音与假转写
         DutyCall call = requireLocalVoiceCall(callId);
-        String audioRef = StringUtils.hasText(call.getRecordingRef())
-                ? call.getRecordingRef() : resolveRecordingRef(callId);
+        boolean hasRecording = StringUtils.hasText(call.getRecordingRef());
+        if ("RINGING".equals(call.getVoiceState()) || (call.getAnsweredAt() == null && !hasRecording)) {
+            throw new ServiceException("未接通的通话不能转写");
+        }
+        String audioRef = hasRecording ? call.getRecordingRef() : resolveRecordingRef(callId);
         AsrSummaryPort.AsrResult asr = asrSummaryPort.transcribeAndSummarize(callId, audioRef,
                 call.getCallerName(), call.getContactNumber(), call.getCallSummary());
         call.setRecordingRef(audioRef);

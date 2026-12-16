@@ -57,6 +57,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -123,17 +124,85 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
     }
 
     @Override
-    public PageResult<DutyComplaint> list(String status, String keyword, boolean mine, int page, int size) {
-        if (StringUtils.hasText(status) && !STATUSES.contains(status)) throw new ServiceException("未知工单状态");
+    public PageResult<DutyComplaint> list(String status, String keyword, boolean mine, String slaFilter, int page, int size) {
+        String safeSla = StringUtils.hasText(slaFilter) ? slaFilter.strip().toUpperCase(Locale.ROOT) : null;
+        if (safeSla != null && !Set.of("SOON", "OVERDUE").contains(safeSla)) {
+            throw new ServiceException("未知的 SLA 筛选条件");
+        }
+        if (StringUtils.hasText(status) && !STATUSES.contains(status)
+                && !Set.of("PENDING", "PROCESSING").contains(status)) {
+            throw new ServiceException("未知工单状态");
+        }
         if (keyword != null && keyword.length() > 100) throw new ServiceException("关键词不能超过100字");
         var query = new LambdaQueryWrapper<DutyComplaint>().in(DutyComplaint::getOrgId, readableOrgs())
-                .eq(StringUtils.hasText(status), DutyComplaint::getStatus, status)
                 .eq(mine, DutyComplaint::getAssigneeId, currentUser());
+        if ("PENDING".equals(status)) {
+            query.eq(DutyComplaint::getStatus, ACCEPTED);
+        } else if ("PROCESSING".equals(status)) {
+            query.in(DutyComplaint::getStatus, List.of(ASSIGNED, INVESTIGATING, RESOLVED));
+        } else {
+            query.eq(StringUtils.hasText(status), DutyComplaint::getStatus, status);
+        }
         if (StringUtils.hasText(keyword)) {
             query.apply("(INSTR(complaint_no,{0}) > 0 OR INSTR(title,{0}) > 0 OR INSTR(source_order_no,{0}) > 0)", keyword.trim());
         }
+        if (safeSla != null) {
+            LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+            query.notIn(DutyComplaint::getStatus, CLOSED, CANCELLED)
+                    .isNotNull(DutyComplaint::getComplaintTime);
+            if ("SOON".equals(safeSla)) {
+                query.ge(DutyComplaint::getComplaintTime, now.minusHours(24))
+                        .le(DutyComplaint::getComplaintTime, now.minusHours(20));
+            } else {
+                query.lt(DutyComplaint::getComplaintTime, now.minusHours(24));
+            }
+        }
         query.orderByDesc(DutyComplaint::getComplaintTime, DutyComplaint::getComplaintId);
         return PageResult.of(mapper.selectPage(new Page<>(Math.max(1, page), Math.max(1, Math.min(100, size))), query));
+    }
+
+    @Override
+    public Map<String, Long> summary(String keyword, boolean mine, String sourceChannel) {
+        if (keyword != null && keyword.length() > 100) {
+            throw new ServiceException("关键词不能超过100字");
+        }
+        LambdaQueryWrapper<DutyComplaint> query = new LambdaQueryWrapper<DutyComplaint>()
+                .in(DutyComplaint::getOrgId, readableOrgs())
+                .eq(mine, DutyComplaint::getAssigneeId, currentUser())
+                .eq(StringUtils.hasText(sourceChannel), DutyComplaint::getSourceChannel, sourceChannel);
+        if (StringUtils.hasText(keyword)) {
+            query.apply("(INSTR(complaint_no,{0}) > 0 OR INSTR(title,{0}) > 0 OR INSTR(source_order_no,{0}) > 0)",
+                    keyword.trim());
+        }
+        List<DutyComplaint> rows = mapper.selectList(query);
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        long pending = 0;
+        long processing = 0;
+        long soon = 0;
+        long overdue = 0;
+        long closed = 0;
+        for (DutyComplaint row : rows) {
+            String st = row.getStatus();
+            if (ACCEPTED.equals(st)) pending++;
+            if (Set.of(ASSIGNED, INVESTIGATING, RESOLVED).contains(st)) processing++;
+            if (CLOSED.equals(st)) closed++;
+            if (!CLOSED.equals(st) && !CANCELLED.equals(st) && row.getComplaintTime() != null) {
+                LocalDateTime due = row.getComplaintTime().plusHours(24);
+                if (due.isBefore(now)) {
+                    overdue++;
+                } else if (!due.isAfter(now.plusHours(4))) {
+                    soon++;
+                }
+            }
+        }
+        Map<String, Long> result = new java.util.LinkedHashMap<>();
+        result.put("all", (long) rows.size());
+        result.put("pending", pending);
+        result.put("processing", processing);
+        result.put("soon", soon);
+        result.put("overdue", overdue);
+        result.put("closed", closed);
+        return result;
     }
 
     @Override
@@ -321,6 +390,9 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
                 ticket.setRevisitByName(actor == null ? "未知用户" : actor.getNickName());
             }
             case ISSUE_LOOKUP -> {
+                if (CANCELLED.equals(ticket.getStatus())) {
+                    throw new ServiceException("已作废工单不能签发对外查询码");
+                }
                 byte[] bytes = new byte[24];
                 RANDOM.nextBytes(bytes);
                 String code = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
@@ -476,6 +548,11 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
                 ? record.getProcessResult() + "\n投诉工单已作废：" + reason
                 : "关联投诉工单已作废：" + reason);
         record.setCompletedAt(now);
+        record.setReviewStatus("APPROVED");
+        record.setCorrectionDeadline(null);
+        record.setReviewerId(actorId);
+        record.setReviewedAt(now);
+        record.setReviewComment("投诉工单作废自动联动");
         recordMapper.updateById(record);
         logLinkedRecord(ticket, actorId, "投诉工单作废",
                 "关联投诉工单 " + ticket.getComplaintNo() + " 已作废，自动同步办结信息记录：" + reason);

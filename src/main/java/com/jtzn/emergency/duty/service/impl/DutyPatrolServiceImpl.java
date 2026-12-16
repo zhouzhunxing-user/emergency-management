@@ -142,7 +142,21 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         task.setPlanReviewStatus("PENDING");
         task.setTaskStatus("TODO");
         taskMapper.insert(task);
-        appendReview(task, "SUBMIT", "创建任务并提交审批", requireUserId());
+        Long actor = requireUserId();
+        appendReview(task, "SUBMIT", "创建任务并提交审批", actor);
+        SysUser operator = userMapper.selectById(actor);
+        approvalPort.submit(ApprovalCommand.builder()
+                .orgId(task.getOrgId())
+                .bizType("PATROL_PLAN")
+                .bizId(task.getTaskId())
+                .bizNo("XC-" + task.getTaskId())
+                .bizTitle(task.getPointName())
+                .fromStatus(null)
+                .toStatus("PENDING")
+                .operatorId(actor)
+                .operatorName(operator == null ? null : operator.getNickName())
+                .remark("创建任务并提交审批")
+                .build());
         return toVO(task, null);
     }
 
@@ -304,7 +318,12 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     @Transactional(rollbackFor = Exception.class)
     public DutyPatrolTaskVO assign(Long taskId, DutyPatrolAssignRequest request) {
         DutyPatrolTask task = getRequiredTask(taskId);
-        assertManager();
+        if (!SecurityUtils.hasAuthority("emg:duty:patrol:assign")) {
+            throw new AccessDeniedException("当前账号没有巡查任务分配权限");
+        }
+        if (!approvedForExecution(task)) {
+            throw new ServiceException("未审批通过的巡查任务不可分配");
+        }
         if (!"TODO".equals(task.getTaskStatus())) {
             throw new ServiceException("已上报的整改事项请在信息记录中转派");
         }
@@ -402,10 +421,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     @Transactional(rollbackFor = Exception.class)
     public Long uploadAttachment(Long taskId, MultipartFile file) {
         DutyPatrolTask task = getRequiredTask(taskId);
-        Long userId = requireUserId();
-        if (!canExecute(task, userId)) {
-            throw new AccessDeniedException("仅巡查执行人、值班长或管理员可上传现场照片");
-        }
+        Long userId = requireExecutable(task);
         if (file == null || file.isEmpty()) {
             throw new ServiceException("请选择要上传的照片");
         }
@@ -590,6 +606,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         vo.setVideoSource(task.getVideoSource());
         vo.setPlaybackPath(safePlaybackPath(task.getPlaybackPath()));
         vo.setVideoQuality(task.getVideoQuality());
+        vo.setCameraOffline(task.getCameraCode() != null && !cameraAvailableForNormal(task));
         vo.setPlanReviewStatus(task.getPlanReviewStatus());
         vo.setPlanReviewName(task.getPlanReviewName());
         vo.setPlanReviewAt(task.getPlanReviewAt());

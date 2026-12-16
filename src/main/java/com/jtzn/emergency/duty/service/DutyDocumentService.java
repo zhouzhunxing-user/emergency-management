@@ -217,7 +217,7 @@ public class DutyDocumentService {
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> update(long id, int version, DocumentRequest req) {
         AuthPrincipal p = writable(); validate(req);
-        Map<String,Object> doc = detail(id);
+        Map<String,Object> doc = owned(id, p);
         String from = (String) doc.get("status");
         requireState("DRAFT".equals(from) || "RETURNED".equals(from));
         var a = new MapSqlParameterSource().addValue("id", id).addValue("org", p.orgId())
@@ -245,7 +245,7 @@ public class DutyDocumentService {
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> cancel(long id, int version) {
         AuthPrincipal p = writable();
-        Map<String,Object> doc = detail(id);
+        Map<String,Object> doc = owned(id, p);
         String from = (String) doc.get("status");
         requireState("DRAFT".equals(from) || "RETURNED".equals(from));
         var a = new MapSqlParameterSource().addValue("id", id).addValue("org", p.orgId())
@@ -257,6 +257,7 @@ public class DutyDocumentService {
                 + "WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0", a);
         if (n != 1) throw new ServiceException("文件状态已变化，请刷新后重试");
         log(p, id, "CANCEL", from, "CANCELLED", "删除/撤销收发文，原红头文号：" + doc.get("documentNo"));
+        writeDocApproval(id, p, "CANCEL", from, "CANCELLED", "撤销收发文");
         return detail(id);
     }
 
@@ -327,8 +328,8 @@ public class DutyDocumentService {
     /**
      * 收发文统一审批留痕（bizType = DUTY_DOCUMENT）。
      * <p>
-     * 提交审批记 SUBMIT、审批通过记 APPROVE、退回记 REJECT、归档记 CANCEL；
-     * 分发传阅属于业务动作，只进流转日志不进审批记录。
+     * 提交审批记 SUBMIT、审批通过记 APPROVE、退回记 REJECT、撤销记 CANCEL；
+     * 分发传阅与归档属于业务动作，只进流转日志不进审批记录。
      *
      * @param id     收发文ID
      * @param p      操作人
@@ -338,7 +339,7 @@ public class DutyDocumentService {
      * @param remark 审批意见
      */
     private void writeDocApproval(long id, AuthPrincipal p, String action, String from, String to, String remark) {
-        if (!Set.of("SUBMIT", "APPROVE", "RETURN", "ARCHIVE").contains(action)) {
+        if (!Set.of("SUBMIT", "APPROVE", "RETURN", "CANCEL").contains(action)) {
             return;
         }
         try {
@@ -365,7 +366,10 @@ public class DutyDocumentService {
                 case "SUBMIT" -> approvalPort.submit(cmd);
                 case "APPROVE" -> approvalPort.approve(cmd);
                 case "RETURN" -> approvalPort.reject(cmd);
-                default -> approvalPort.cancel(cmd);
+                case "CANCEL" -> approvalPort.cancel(cmd);
+                default -> {
+                    // 其它动作不写审批记录
+                }
             }
         } catch (RuntimeException ex) {
             // 审批留痕失败不得回滚已完成的收发文流转
@@ -397,7 +401,9 @@ public class DutyDocumentService {
     public Map<String, Object> uploadAttachment(long id, MultipartFile file) {
         AuthPrincipal p = writable();
         Map<String,Object> doc = owned(id, p);
-        if ("ARCHIVED".equals(doc.get("status"))) throw new ServiceException("文件已归档，不能再上传附件");
+        if (!Set.of("DRAFT", "RETURNED").contains(String.valueOf(doc.get("status")))) {
+            throw new ServiceException("仅草稿或已退回的收发文可以上传附件");
+        }
         if (file == null || file.isEmpty()) throw new ServiceException("请选择要上传的附件");
         if (file.getSize() > maxAttachmentBytes) {
             throw new ServiceException("单个附件不能超过 " + (maxAttachmentBytes / 1024 / 1024) + "MB");

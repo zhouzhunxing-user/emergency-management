@@ -36,6 +36,7 @@ public class DutyAssuranceTask extends BaseEntity {
     private String title;
 
     /** 任务描述 */
+    @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private String description;
 
     /** 优先级 LOW/NORMAL/HIGH/URGENT */
@@ -48,6 +49,7 @@ public class DutyAssuranceTask extends BaseEntity {
     private String ownerName;
 
     /** 计划开始时间 */
+    @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private LocalDateTime startAt;
 
     /** 完成时限 */
@@ -63,6 +65,7 @@ public class DutyAssuranceTask extends BaseEntity {
     private String progressNote;
 
     /** 完成时间 */
+    @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private LocalDateTime completedAt;
 
     /** 验收意见 */

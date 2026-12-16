@@ -53,6 +53,14 @@ public class DutyDirectoryController {
         return ApiResult.ok(service.categories());
     }
 
+    /** 个人通讯录近 N 天生日提醒，全量聚合不受分页限制。 */
+    @GetMapping("/contacts/birthdays")
+    @PreAuthorize(LIST)
+    public ApiResult<List<com.jtzn.emergency.duty.pojo.response.directory.DutyDirectoryVO.Birthday>> birthdays(
+            @RequestParam(defaultValue = "30") @Min(1) @Max(366) int days) {
+        return ApiResult.ok(service.upcomingBirthdays(days));
+    }
+
     @PostMapping("/contacts")
     @PreAuthorize(EDIT)
     public ApiResult<Contact> create(@Valid @RequestBody DutyContactRequest request) {

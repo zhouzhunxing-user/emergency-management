@@ -19,4 +19,8 @@ public final class DutyDirectoryVO {
                           String dataSource, Integer version,
                           @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8") LocalDateTime createTime,
                           @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8") LocalDateTime updateTime) {}
+
+    /** 近 N 天生日提醒。 */
+    public record Birthday(Long contactId, String displayName,
+                           @JsonFormat(pattern = "yyyy-MM-dd") LocalDate birthday, int days) {}
 }

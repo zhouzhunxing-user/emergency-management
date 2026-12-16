@@ -255,11 +255,32 @@ public class DutyTransferServiceImpl implements DutyTransferService {
                 .eq(DutyTransferTask::getTaskId, taskId).eq(DutyTransferTask::getOrgId, currentOrg())
                 .eq(DutyTransferTask::getVersion, request.version())) > 0;
         if (!updated) throw new ServiceException("任务已被其他用户更新，请刷新后重试");
-        String actionRemark = StringUtils.hasText(request.remark()) ? request.remark().strip() : status + " → " + next;
+        String actionRemark = StringUtils.hasText(request.remark())
+                ? request.remark().strip() : defaultActionRemark(logAction, next, task);
         append(task, logAction, actionRemark, status, next);
         writeTransferApproval(task, logAction, status, next, actionRemark);
+        if (("CLOSE".equals(logAction) || "CANCEL".equals(logAction)) && task.getRecordId() != null) {
+            recordService.closeFromTransfer(task.getRecordId(),
+                    "转接咨诉" + ("CLOSE".equals(logAction) ? "办结" : "取消") + "联动：" + actionRemark);
+        }
         notifyTransferByAction(task, logAction, next, actionRemark);
         return detail(taskId);
+    }
+
+    /** 流转默认备注：按动作生成可读中文，禁止把状态枚举直接落库。 */
+    private String defaultActionRemark(String action, String to, DutyTransferTask task) {
+        return switch (action) {
+            case "APPROVE" -> "审批通过，派单给 " + task.getAssigneeName();
+            case "RETURN" -> "IN_PROGRESS".equals(to) ? "退回重办" : "审批退回";
+            case "RESUBMIT" -> "修正后重新提交审批";
+            case "START" -> "开始办理";
+            case "PROGRESS" -> "更新办理进展";
+            case "REASSIGN" -> "改派给 " + task.getAssigneeName();
+            case "RESOLVE" -> "提交处理结果";
+            case "CLOSE" -> "完成回访并办结";
+            case "CANCEL" -> "取消转办任务";
+            default -> "状态更新";
+        };
     }
 
     /**
@@ -308,7 +329,7 @@ public class DutyTransferServiceImpl implements DutyTransferService {
             case "APPROVE" -> "审批通过，已派单给 " + task.getAssigneeName();
             case "RETURN" -> "被退回：" + remark;
             case "REASSIGN" -> "已改派给你，请及时办理";
-            case "RESUBMIT" -> "已重新提交审批";
+            case "RESUBMIT" -> "已重新提交审批，请审批";
             case "CANCEL" -> "任务已取消：" + remark;
             case "CLOSE" -> "已办结，满意度 " + task.getSatisfaction() + " 分";
             default -> null;
@@ -319,6 +340,12 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         java.util.List<Long> receivers;
         if ("APPROVE".equals(action) || "REASSIGN".equals(action)) {
             receivers = task.getAssigneeId() == null ? java.util.List.of() : java.util.List.of(task.getAssigneeId());
+        } else if ("RETURN".equals(action)) {
+            // 退回重办通知承办人；审批退回通知发起人
+            Long target = "IN_PROGRESS".equals(to) ? task.getAssigneeId() : task.getCreateBy();
+            receivers = target == null ? java.util.List.of() : java.util.List.of(target);
+        } else if ("RESUBMIT".equals(action)) {
+            receivers = noticeService.receiversByPermission(task.getOrgId(), APPROVE);
         } else {
             receivers = task.getCreateBy() == null ? java.util.List.of() : java.util.List.of(task.getCreateBy());
         }
@@ -367,7 +394,7 @@ public class DutyTransferServiceImpl implements DutyTransferService {
                     .bizPath("/duty/communications?tab=TRANSFER")
                     .title(title)
                     .content(templateService.content(task.getOrgId(), "TRANSFER_WORKFLOW", vars))
-                    .dedupKey("TRANSFER_FLOW:" + task.getTaskId() + ":" + status)
+                    .dedupKey("TRANSFER_FLOW:" + task.getTaskId() + ":" + status + ":v" + task.getVersion())
                     .receiverIds(new java.util.ArrayList<>(targets))
                     .build());
         } catch (RuntimeException ex) {

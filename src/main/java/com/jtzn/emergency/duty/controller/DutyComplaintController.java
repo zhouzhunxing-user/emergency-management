@@ -16,6 +16,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequiredArgsConstructor
@@ -26,8 +27,18 @@ public class DutyComplaintController {
     @PreAuthorize("hasAnyAuthority('emg:duty:comm:list', 'emg:duty:complaint:dispatch', 'emg:duty:complaint:work')")
     public ApiResult<PageResult<DutyComplaint>> list(@RequestParam(required = false) String status,
             @RequestParam(required = false) String keyword, @RequestParam(defaultValue = "false") boolean mine,
+            @RequestParam(required = false) String slaFilter,
             @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int size) {
-        return ApiResult.ok(service.list(status, keyword, mine, page, size));
+        return ApiResult.ok(service.list(status, keyword, mine, slaFilter, page, size));
+    }
+
+    /** 顶部统计条全量计数：与列表同源筛选口径。 */
+    @GetMapping("/emgDutyComplaint/summary")
+    @PreAuthorize("hasAnyAuthority('emg:duty:comm:list', 'emg:duty:complaint:dispatch', 'emg:duty:complaint:work')")
+    public ApiResult<Map<String, Long>> summary(@RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "false") boolean mine,
+            @RequestParam(required = false) String sourceChannel) {
+        return ApiResult.ok(service.summary(keyword, mine, sourceChannel));
     }
 
     @GetMapping("/emgDutyComplaint/{id}")

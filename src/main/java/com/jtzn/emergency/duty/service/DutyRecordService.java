@@ -153,6 +153,14 @@ public interface DutyRecordService extends IService<DutyRecord> {
     DutyRecordVO createFromInboundSource(Long orgId, Long actorId, DutyRecordSourceCommand command);
 
     /**
+     * 转接咨诉办结/取消联动办结关联信息记录：置为已办结、复核通过并清空整改期限。
+     *
+     * @param recordId 信息记录ID
+     * @param remark   联动说明
+     */
+    void closeFromTransfer(Long recordId, String remark);
+
+    /**
      * 关联事件：关联已有事件或登记为新事件。
      *
      * @param recordId 记录ID

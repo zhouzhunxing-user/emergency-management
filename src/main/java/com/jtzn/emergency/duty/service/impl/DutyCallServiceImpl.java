@@ -181,6 +181,9 @@ public class DutyCallServiceImpl implements DutyCallService {
         if (call == null) {
             throw new ServiceException("本级来电不存在或已被删除");
         }
+        if ("RINGING".equals(call.getVoiceState()) || "ACTIVE".equals(call.getVoiceState())) {
+            throw new ServiceException("请先挂断或拒接在线通话");
+        }
         if (!"WAITING".equals(call.getCallStatus())) {
             throw new ServiceException("只有待登记来电可以忽略");
         }
