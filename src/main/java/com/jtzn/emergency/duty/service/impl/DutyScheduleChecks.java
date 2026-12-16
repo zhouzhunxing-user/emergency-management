@@ -232,7 +232,7 @@ final class DutyScheduleChecks {
                                 + (other.adjacent() ? "（相邻月已发布）" : "")
                                 + "。请调整本月值班班组。");
             }
-            active.removeIf(b -> !b.end().isAfter(a.start()));
+            active.removeIf(b -> b.end().isBefore(a.start()));
             active.add(a);
         }
     }

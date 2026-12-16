@@ -600,9 +600,12 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     public DutyHandoverVO withdraw(Long handoverId) {
         DutyHandover handover = getCurrentOrg(handoverId);
         // 签字前都可撤回：审核中与已提交待接班都允许交班人改
+        if (STATUS_CONFIRMED.equals(handover.getHandoverStatus())) {
+            throw new ServiceException("已签字归档的交接单不能撤回");
+        }
         if (!STATUS_REVIEW.equals(handover.getHandoverStatus())
                 && !STATUS_PENDING.equals(handover.getHandoverStatus())) {
-            throw new ServiceException("已签字的交接单不能撤回，请联系接班人办理退回");
+            throw new ServiceException("当前状态的交接单无需撤回");
         }
         assertManager();
         if (!Objects.equals(handover.getOutgoingLeaderId(), requireUserId())) {
@@ -767,8 +770,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         if (item == null || !Objects.equals(item.getHandoverId(), handoverId)) {
             throw new ServiceException("交接事项不存在");
         }
-        if (item.getRecordId() != null || "PATROL".equals(item.getSource())) {
-            throw new ServiceException("关联台账或巡查的事项请在原单办理，不能手工闭环");
+        if (!Boolean.TRUE.equals(item.getManualFlag())) {
+            throw new ServiceException("关联业务事项请在原业务模块办理，仅手工补充事项支持直接标记闭环");
         }
         if ("COMPLETED".equals(item.getRecordStatus())) {
             return;
@@ -1413,6 +1416,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         long pendingReview = 0;
         long pendingConfirm = 0;
         long returned = 0;
+        long draft = 0;
         long overdue = 0;
         long confirmMinutes = 0;
         long confirmCount = 0;
@@ -1429,6 +1433,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
                 pendingConfirm++;
             } else if (STATUS_RETURNED.equals(handover.getHandoverStatus())) {
                 returned++;
+            } else if (STATUS_DRAFT.equals(handover.getHandoverStatus())) {
+                draft++;
             }
             if (!STATUS_CONFIRMED.equals(handover.getHandoverStatus())
                     && handover.getDueAt() != null && handover.getDueAt().isBefore(now)) {
@@ -1455,6 +1461,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         vo.setPendingReview(pendingReview);
         vo.setPendingConfirm(pendingConfirm);
         vo.setReturned(returned);
+        vo.setDraft(draft);
         vo.setOverdue(overdue);
         vo.setAvgConfirmHours(confirmCount == 0 ? java.math.BigDecimal.ZERO
                 : java.math.BigDecimal.valueOf(confirmMinutes / 60.0 / confirmCount)
@@ -1596,9 +1603,14 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             List<DutyHandoverItem> items = loadItems(handover.getHandoverId());
             Map<Long, DutyRecord> current = loadCurrentRecords(handover.getOrgId(), items);
             Map<Long, DutyPatrolTask> currentTasks = loadCurrentPatrolTasks(items);
+            Map<String, Map<Long, String>> sourceStatuses = loadSourceStatuses(items);
             vo.setItems(items.stream().map(item -> toItemVO(item,
                     item.getRecordId() == null ? null : current.get(item.getRecordId()),
-                    item.getSourceRefId() == null ? null : currentTasks.get(item.getSourceRefId()))).toList());
+                    !"PATROL".equals(item.getSource()) || item.getSourceRefId() == null
+                            ? null : currentTasks.get(item.getSourceRefId()),
+                    item.getSourceRefId() == null ? null
+                            : sourceStatuses.getOrDefault(item.getSource(), Collections.emptyMap())
+                                    .get(item.getSourceRefId()))).toList());
             vo.setAttachments(attachmentMapper.selectList(new LambdaQueryWrapper<DutyHandoverAttachment>()
                             .eq(DutyHandoverAttachment::getHandoverId, handover.getHandoverId())
                             .orderByAsc(DutyHandoverAttachment::getAttachmentId))
@@ -1620,7 +1632,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
                 .collect(Collectors.toMap(DutyRecord::getRecordId, record -> record));
     }
 
-    private DutyHandoverItemVO toItemVO(DutyHandoverItem item, DutyRecord current, DutyPatrolTask task) {
+    private DutyHandoverItemVO toItemVO(DutyHandoverItem item, DutyRecord current, DutyPatrolTask task,
+                                        String sourceStatus) {
         DutyHandoverItemVO vo = new DutyHandoverItemVO();
         vo.setItemId(item.getItemId());
         vo.setRecordId(item.getRecordId());
@@ -1646,6 +1659,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         } else if (task != null) {
             vo.setCurrentRecordStatus(task.getTaskStatus());
             vo.setCurrentAssigneeName(task.getOwnerName());
+        } else if (sourceStatus != null) {
+            vo.setCurrentRecordStatus(sourceStatus);
         }
         return vo;
     }
@@ -1653,13 +1668,65 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     /** 待办巡查任务的当前值，用于在交接单里展示任务是否已被执行。 */
     private Map<Long, DutyPatrolTask> loadCurrentPatrolTasks(List<DutyHandoverItem> items) {
         Set<Long> taskIds = items.stream()
-                .filter(item -> item.getRecordId() == null && item.getSourceRefId() != null)
+                .filter(item -> "PATROL".equals(item.getSource())
+                        && item.getRecordId() == null && item.getSourceRefId() != null)
                 .map(DutyHandoverItem::getSourceRefId).collect(Collectors.toSet());
         if (taskIds.isEmpty()) {
             return Map.of();
         }
         return patrolTaskMapper.selectBatchIds(taskIds).stream()
                 .collect(Collectors.toMap(DutyPatrolTask::getTaskId, Function.identity(), (a, b) -> a));
+    }
+
+    /** 批量读取来电/保障任务/转接咨诉/收发文四类关联业务的当前状态。 */
+    private Map<String, Map<Long, String>> loadSourceStatuses(List<DutyHandoverItem> items) {
+        Map<String, Set<Long>> idsBySource = new java.util.HashMap<>();
+        for (DutyHandoverItem item : items) {
+            String source = item.getSource();
+            if (item.getRecordId() != null || item.getSourceRefId() == null || source == null) {
+                continue;
+            }
+            if (Set.of("CALL", "ASSURANCE", "TRANSFER", "DOCUMENT").contains(source)) {
+                idsBySource.computeIfAbsent(source, key -> new HashSet<>()).add(item.getSourceRefId());
+            }
+        }
+        if (idsBySource.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, Map<Long, String>> result = new java.util.HashMap<>();
+        Set<Long> callIds = idsBySource.get("CALL");
+        if (callIds != null && !callIds.isEmpty()) {
+            Map<Long, String> map = new java.util.HashMap<>();
+            List<com.jtzn.emergency.duty.entity.DutyCall> calls = callMapper.selectBatchIds(callIds);
+            if (calls != null) {
+                calls.forEach(call -> map.put(call.getCallId(), call.getCallStatus()));
+            }
+            result.put("CALL", map);
+        }
+        Set<Long> assuranceIds = idsBySource.get("ASSURANCE");
+        if (assuranceIds != null && !assuranceIds.isEmpty()) {
+            Map<Long, String> map = new java.util.HashMap<>();
+            List<com.jtzn.emergency.duty.entity.DutyAssuranceTask> tasks = assuranceTaskMapper.selectBatchIds(assuranceIds);
+            if (tasks != null) {
+                tasks.forEach(task -> map.put(task.getTaskId(), task.getStatus()));
+            }
+            result.put("ASSURANCE", map);
+        }
+        Set<Long> transferIds = idsBySource.get("TRANSFER");
+        if (transferIds != null && !transferIds.isEmpty()) {
+            Map<Long, String> map = new java.util.HashMap<>();
+            List<com.jtzn.emergency.duty.entity.DutyTransferTask> tasks = transferTaskMapper.selectBatchIds(transferIds);
+            if (tasks != null) {
+                tasks.forEach(task -> map.put(task.getTaskId(), task.getStatus()));
+            }
+            result.put("TRANSFER", map);
+        }
+        Set<Long> documentIds = idsBySource.get("DOCUMENT");
+        if (documentIds != null && !documentIds.isEmpty()) {
+            Map<Long, String> docs = documentService.statusMap(documentIds);
+            result.put("DOCUMENT", docs == null ? Collections.emptyMap() : docs);
+        }
+        return result;
     }
 
     private DutyHandoverAttachmentVO toAttachmentVO(DutyHandoverAttachment attachment) {

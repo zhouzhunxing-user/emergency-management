@@ -1,6 +1,8 @@
 package com.jtzn.emergency.duty.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.jtzn.emergency.common.entity.BaseEntity;
@@ -73,12 +75,15 @@ public class DutyAttendance extends BaseEntity {
     private Integer exceptionHandled;
 
     /** 异常处理说明 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String exceptionRemark;
 
     /** 处理人 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long handledBy;
 
     /** 处理时间 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime handledTime;
 
     /** 外部更新时间 */

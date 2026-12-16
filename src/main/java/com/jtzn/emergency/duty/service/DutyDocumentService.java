@@ -63,6 +63,25 @@ public class DutyDocumentService {
             + "SELECT 1 FROM emg_duty_document_recipient r2 WHERE r2.document_id=d.document_id"
             + " AND r2.user_id=:uid AND r2.received_at IS NULL AND r2.deleted=0)";
 
+    /**
+     * 批量查询收发文当前状态，供交接单事项回显使用。
+     *
+     * @param ids 收发文ID集合
+     * @return 收发文ID到状态的映射
+     */
+    public Map<Long, String> statusMap(java.util.Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, String> result = new java.util.HashMap<>();
+        jdbc.query("SELECT document_id, status FROM emg_duty_document WHERE deleted=0 AND document_id IN (:ids)",
+                new MapSqlParameterSource("ids", ids),
+                rs -> {
+                    result.put(rs.getLong(1), rs.getString(2));
+                });
+        return result;
+    }
+
     public List<Map<String, Object>> list(String keyword, String type, String status, boolean ack, int page, int size) {
         AuthPrincipal p = principal();
         Set<Long> orgIds = p.includeChildren() ? orgScopeService.getOrgAndDescendantIds(p.orgId()) : java.util.Set.of(p.orgId());

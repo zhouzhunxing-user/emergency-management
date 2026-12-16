@@ -178,7 +178,8 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
             <script>
             SELECT i.item_id AS itemId, i.handover_id AS handoverId, h.handover_no AS handoverNo,
                    h.handover_date AS handoverDate, h.shift_name AS shiftName, h.confirmed_at AS confirmedAt,
-                   i.record_id AS recordId, i.record_no AS recordNo, i.record_title AS recordTitle,
+                   i.record_id AS recordId, i.source_ref_id AS sourceRefId,
+                   i.record_no AS recordNo, i.record_title AS recordTitle,
                    i.source AS source, i.owner_name AS ownerName, i.assignee_name AS assigneeName,
                    i.assigned_to_name AS assignedToName, i.item_group AS itemGroup,
                    i.manual_flag AS manualFlag, i.record_status AS snapshotStatus,
@@ -186,6 +187,18 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                        WHEN r.record_id IS NOT NULL THEN r.record_status
                        WHEN i.source = 'PATROL' THEN
                            CASE WHEN p.task_status IN ('NORMAL', 'ACCEPTED', 'UNAVAILABLE') THEN 'COMPLETED' ELSE 'PENDING' END
+                       WHEN i.source = 'CALL' THEN
+                           CASE WHEN c.call_id IS NULL OR c.call_status <> 'WAITING' THEN 'COMPLETED' ELSE 'PENDING' END
+                       WHEN i.source = 'ASSURANCE' THEN
+                           CASE WHEN a.task_id IS NULL OR a.status IN ('ACCEPTED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
+                       WHEN i.source = 'TRANSFER' THEN
+                           CASE WHEN t.task_id IS NULL OR t.status IN ('CLOSED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
+                       WHEN i.source = 'DOCUMENT' THEN
+                           CASE WHEN d.document_id IS NULL OR d.status IN ('ARCHIVED', 'CANCELLED')
+                                     OR (d.status IN ('APPROVED', 'DISTRIBUTED') AND NOT EXISTS (
+                                         SELECT 1 FROM emg_duty_document_recipient dr
+                                         WHERE dr.document_id = d.document_id AND dr.deleted = 0 AND dr.received_at IS NULL))
+                                THEN 'COMPLETED' ELSE 'PENDING' END
                        WHEN i.manual_flag = 1 THEN i.record_status
                    END AS currentStatus,
                    r.review_status AS currentReviewStatus,
@@ -196,6 +209,14 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
             LEFT JOIN emg_duty_record r ON r.record_id = i.record_id AND r.deleted = 0
             LEFT JOIN emg_duty_patrol_task p ON p.task_id = i.source_ref_id
                  AND i.source = 'PATROL' AND p.deleted = 0
+            LEFT JOIN emg_duty_call c ON c.call_id = i.source_ref_id
+                 AND i.source = 'CALL' AND c.deleted = 0
+            LEFT JOIN emg_duty_assurance_task a ON a.task_id = i.source_ref_id
+                 AND i.source = 'ASSURANCE' AND a.deleted = 0
+            LEFT JOIN emg_duty_transfer_task t ON t.task_id = i.source_ref_id
+                 AND i.source = 'TRANSFER' AND t.deleted = 0
+            LEFT JOIN emg_duty_document d ON d.document_id = i.source_ref_id
+                 AND i.source = 'DOCUMENT' AND d.deleted = 0
             WHERE h.handover_status = 'CONFIRMED'
               AND h.org_id IN
               <foreach collection="orgIds" item="orgId" open="(" separator="," close=")">#{orgId}</foreach>
@@ -211,6 +232,18 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                             WHEN r.record_id IS NOT NULL THEN r.record_status
                             WHEN i.source = 'PATROL' THEN
                                 CASE WHEN p.task_status IN ('NORMAL', 'ACCEPTED', 'UNAVAILABLE') THEN 'COMPLETED' ELSE 'PENDING' END
+                            WHEN i.source = 'CALL' THEN
+                                CASE WHEN c.call_id IS NULL OR c.call_status <> 'WAITING' THEN 'COMPLETED' ELSE 'PENDING' END
+                            WHEN i.source = 'ASSURANCE' THEN
+                                CASE WHEN a.task_id IS NULL OR a.status IN ('ACCEPTED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
+                            WHEN i.source = 'TRANSFER' THEN
+                                CASE WHEN t.task_id IS NULL OR t.status IN ('CLOSED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
+                            WHEN i.source = 'DOCUMENT' THEN
+                                CASE WHEN d.document_id IS NULL OR d.status IN ('ARCHIVED', 'CANCELLED')
+                                          OR (d.status IN ('APPROVED', 'DISTRIBUTED') AND NOT EXISTS (
+                                              SELECT 1 FROM emg_duty_document_recipient dr
+                                              WHERE dr.document_id = d.document_id AND dr.deleted = 0 AND dr.received_at IS NULL))
+                                     THEN 'COMPLETED' ELSE 'PENDING' END
                             WHEN i.manual_flag = 1 THEN i.record_status
                         END, 'PENDING') NOT IN ('COMPLETED', 'ARCHIVED')
                   </when>
@@ -220,6 +253,18 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                             WHEN r.record_id IS NOT NULL THEN r.record_status
                             WHEN i.source = 'PATROL' THEN
                                 CASE WHEN p.task_status IN ('NORMAL', 'ACCEPTED', 'UNAVAILABLE') THEN 'COMPLETED' ELSE 'PENDING' END
+                            WHEN i.source = 'CALL' THEN
+                                CASE WHEN c.call_id IS NULL OR c.call_status <> 'WAITING' THEN 'COMPLETED' ELSE 'PENDING' END
+                            WHEN i.source = 'ASSURANCE' THEN
+                                CASE WHEN a.task_id IS NULL OR a.status IN ('ACCEPTED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
+                            WHEN i.source = 'TRANSFER' THEN
+                                CASE WHEN t.task_id IS NULL OR t.status IN ('CLOSED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
+                            WHEN i.source = 'DOCUMENT' THEN
+                                CASE WHEN d.document_id IS NULL OR d.status IN ('ARCHIVED', 'CANCELLED')
+                                          OR (d.status IN ('APPROVED', 'DISTRIBUTED') AND NOT EXISTS (
+                                              SELECT 1 FROM emg_duty_document_recipient dr
+                                              WHERE dr.document_id = d.document_id AND dr.deleted = 0 AND dr.received_at IS NULL))
+                                     THEN 'COMPLETED' ELSE 'PENDING' END
                             WHEN i.manual_flag = 1 THEN i.record_status
                         END, 'PENDING') IN ('COMPLETED', 'ARCHIVED')
                   </otherwise>

@@ -35,6 +35,9 @@ public class DutyHandoverTrackVO {
     /** 台账记录ID，手工补充为空 */
     private Long recordId;
 
+    /** 关联业务主键：待巡查任务/来电/保障任务/转接任务/收发文ID */
+    private Long sourceRefId;
+
     /** 事项编号快照 */
     private String recordNo;
 

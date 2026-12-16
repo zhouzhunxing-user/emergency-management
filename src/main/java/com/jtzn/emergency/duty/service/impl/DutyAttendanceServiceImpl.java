@@ -344,6 +344,9 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         if (attendance == null) {
             throw new ServiceException("考勤记录不存在或不属于当前机构");
         }
+        if (Integer.valueOf(1).equals(attendance.getAppealPassed())) {
+            throw new ServiceException("该记录已申诉通过，无需重复补签");
+        }
         if (!DutyAttendanceStatus.isException(attendance.getAttendanceStatus(),
                 attendance.getLateMinutes(), attendance.getEarlyMinutes())
                 || Integer.valueOf(1).equals(attendance.getMakeupFlag())) {

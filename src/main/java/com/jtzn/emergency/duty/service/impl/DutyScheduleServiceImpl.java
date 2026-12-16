@@ -617,6 +617,10 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         }
         DutyGroup group = getGroup(request.getGroupId(), schedule.getOrgId());
         DutyShift shift = getShift(request.getShiftId(), schedule.getOrgId());
+        if (request.getDutyDate() != null && request.getDutyDate().equals(today)
+                && !shiftEndDateTime(today, shift).isAfter(LocalDateTime.now(BUSINESS_ZONE))) {
+            throw new ServiceException("该班次已结束，不能再修改或调班");
+        }
         if (!Integer.valueOf(1).equals(group.getStatus()) || !Integer.valueOf(1).equals(shift.getStatus())) {
             throw new ServiceException("仅可安排启用的班组和班次");
         }
@@ -682,6 +686,10 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         if (!Integer.valueOf(1).equals(shift.getStatus())) {
             throw new ServiceException("仅可调整启用的班次");
         }
+        if (request.getDutyDate().equals(today)
+                && !shiftEndDateTime(today, shift).isAfter(LocalDateTime.now(BUSINESS_ZONE))) {
+            throw new ServiceException("该班次已结束，不能再修改或调班");
+        }
         List<Long> shiftIds = scheduleShiftIds(schedule);
         if (!shiftIds.contains(shift.getShiftId())) {
             throw new ServiceException("该班次不在本月排班范围内");
@@ -730,8 +738,18 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         Map<Long, DutyGroup> groupMap = groups(orgId, false).stream()
                 .collect(Collectors.toMap(DutyGroup::getGroupId, Function.identity()));
         DutyScheduleChecks.Result check = checkResult(orgId, month, shiftIds, cells, groupMap, today);
+        // 只拦截本次调班影响范围内、与当天直接相关的阻塞项，避免其他日期已有问题导致无法逐天修复
+        LocalDate adjustDate = request.getDutyDate();
+        Set<LocalDate> affectedDates = Set.of(adjustDate, adjustDate.minusDays(1), adjustDate.plusDays(1));
         List<DutyScheduleIssueVO> blockers = check.issues().stream()
-                .filter(issue -> "BLOCKER".equals(issue.getLevel())).toList();
+                .filter(issue -> "BLOCKER".equals(issue.getLevel()))
+                .filter(issue -> issue.getDutyDate() == null
+                        || affectedDates.contains(issue.getDutyDate())
+                        || (issue.getRelatedDutyDate() != null && affectedDates.contains(issue.getRelatedDutyDate())))
+                .filter(issue -> issue.getDutyDate() == null
+                        || adjustDate.equals(issue.getDutyDate())
+                        || adjustDate.equals(issue.getRelatedDutyDate()))
+                .toList();
         if (!blockers.isEmpty()) {
             DutyScheduleIssueVO first = blockers.get(0);
             throw new ServiceException(first.getTitle() + "：" + first.getDetail());
@@ -745,7 +763,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         if (duplicateCell != null) {
             scheduleCellMapper.updateById(duplicateCell);
         }
-        ensureSnapshotForGroup(schedule, group.getGroupId(), group);
+        ensureSnapshotForGroup(schedule, group.getGroupId(), groupMap.get(group.getGroupId()));
         if (beforeGroupId != null) {
             ensureSnapshotForGroup(schedule, beforeGroupId, groupMap.get(beforeGroupId));
         }
@@ -824,7 +842,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
             row.setAttendanceNormalRate(attendanceNormalRate(orgId, schedule.getScheduleMonth()));
             months.add(row);
             totalChanges += row.getChangeCount();
-            totalSlots += assigned;
+            totalSlots += (groupId != null || userId != null) ? filteredSlots : assigned;
             if (STATUS_PUBLISHED.equals(schedule.getStatus())) {
                 counted.add(new LedgerMonth(schedule, cells, shiftNames, snapshots));
             }
@@ -921,7 +939,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
                     groupIds.add(groupId);
                     leaderMap.put(groupId, Integer.valueOf(1).equals(member.getIsLeader()));
                 }));
-        if (groupIds.isEmpty()) {
+        if (snapshots.isEmpty()) {
             for (DutyGroup group : groups(orgId, false)) {
                 if (Objects.equals(group.getLeaderId(), userId)
                         || (group.getMemberIds() != null && group.getMemberIds().contains(userId))) {
@@ -930,6 +948,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
                 }
             }
         }
+        Map<Long, DutyGroup> orgGroupMap = groupMap(orgId);
         List<DutyShift> shifts = monthShifts(schedule);
         Map<Long, DutyShift> shiftMap = shifts.stream()
                 .collect(Collectors.toMap(DutyShift::getShiftId, Function.identity()));
@@ -948,7 +967,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
             if (!groupIds.contains(cell.getGroupId())) continue;
             DutyShift shift = shiftMap.get(cell.getShiftId());
             if (shift == null) continue;
-            DutyGroup group = groupMap(orgId).get(cell.getGroupId());
+            DutyGroup group = orgGroupMap.get(cell.getGroupId());
             List<DutyScheduleMemberSnapshot> members = snapshots.get(cell.getGroupId());
             List<String> teammates = new ArrayList<>();
             if (members != null && !members.isEmpty()) {
@@ -983,7 +1002,18 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         result.setItems(items);
         result.setTotalShifts(items.size());
         result.setShiftCounts(shiftCounts);
-        result.setUpcomingCount((int) items.stream().filter(item -> !item.getDutyDate().isBefore(today)).count());
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        result.setUpcomingCount((int) items.stream()
+                .filter(item -> !item.isOnLeave())
+                .filter(item -> !item.getDutyDate().isBefore(today))
+                .filter(item -> {
+                    if (item.getDutyDate().isAfter(today)) {
+                        return true;
+                    }
+                    DutyShift shift = shiftMap.get(item.getShiftId());
+                    return shift == null || shiftEndDateTime(item.getDutyDate(), shift).isAfter(now);
+                })
+                .count());
         return result;
     }
 
@@ -992,10 +1022,13 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
     public void publish(Long scheduleId) {
         Long orgId = writableOrgLock();
         DutySchedule schedule = getSchedule(orgId, scheduleId);
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
+        if (YearMonth.parse(schedule.getScheduleMonth()).isBefore(YearMonth.from(today))) {
+            throw new ServiceException("历史月份排班已归档，不能发布");
+        }
         if (STATUS_PUBLISHED.equals(schedule.getStatus())) return;
         DutyScheduleVO vo = buildVO(schedule);
         // 历史日期已经过去，重发时不再用它拦发布
-        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         long blockers = vo.getIssues().stream()
                 .filter(issue -> "BLOCKER".equals(issue.getLevel()))
                 .filter(issue -> issue.getDutyDate() == null || !issue.getDutyDate().isBefore(today))
@@ -1025,8 +1058,13 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         Long orgId = writableOrgLock();
         DutySchedule schedule = getSchedule(orgId, scheduleId);
         LocalDate today = LocalDate.now(BUSINESS_ZONE);
-        if (YearMonth.parse(schedule.getScheduleMonth()).isBefore(YearMonth.from(today))) {
-            throw new ServiceException("历史月份排班已归档锁定，不能撤回");
+        YearMonth scheduleMonth = YearMonth.parse(schedule.getScheduleMonth());
+        YearMonth currentMonth = YearMonth.from(today);
+        if (!scheduleMonth.isAfter(currentMonth)) {
+            if (scheduleMonth.isBefore(currentMonth)) {
+                throw new ServiceException("历史月份排班已归档锁定，不能撤回");
+            }
+            throw new ServiceException("本月排班已进入执行期，不可撤回草稿；如需调整后续班次请使用临时调班");
         }
         schedule.setStatus(STATUS_DRAFT);
         scheduleMapper.updateById(schedule);
@@ -1102,10 +1140,13 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         }).collect(Collectors.toList()));
         List<DutyScheduleIssueVO> issues = check.issues();
         if (vo.isPublished()) {
-            // 已发布排班保留当天及未来的请假预警供查看，历史与草稿阻断项不再展示
+            // 已发布排班保留今日及未来的运行期风险（请假预警与运行期阻塞），历史与草稿期阻断项不再展示
+            Set<String> runtimeBlockerCodes = Set.of(
+                    "LEAVE_EMPTY_GROUP", "INVALID_GROUP", "INVALID_MEMBERS", "TIME_OVERLAP", "GROUP_DUPLICATE");
             issues = issues.stream()
-                    .filter(issue -> "WARNING".equals(issue.getLevel()))
                     .filter(issue -> issue.getDutyDate() == null || !issue.getDutyDate().isBefore(today))
+                    .filter(issue -> "WARNING".equals(issue.getLevel())
+                            || runtimeBlockerCodes.contains(issue.getCode()))
                     .toList();
         }
         vo.setIssues(issues);
@@ -1393,6 +1434,16 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
             case SATURDAY -> "周六";
             case SUNDAY -> "周日";
         };
+    }
+
+    /** 班次结束时刻：跨夜班（结束时间不晚于开始时间）结束在次日，其余结束在当日。 */
+    private LocalDateTime shiftEndDateTime(LocalDate dutyDate, DutyShift shift) {
+        if (shift == null || shift.getStartTime() == null || shift.getEndTime() == null) {
+            return dutyDate.atStartOfDay();
+        }
+        LocalDate endDate = shift.getEndTime().isAfter(shift.getStartTime())
+                ? dutyDate : dutyDate.plusDays(1);
+        return endDate.atTime(shift.getEndTime());
     }
 
     private boolean overlaps(LocalDate date, DutyShift shift, DutyAttendanceApplication leave) {

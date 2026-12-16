@@ -27,6 +27,9 @@ public class DutyHandoverStatsVO {
     /** 待补正或已退回 */
     private long returned;
 
+    /** 草稿 */
+    private long draft;
+
     /** 已超期未确认 */
     private long overdue;
 

@@ -54,6 +54,7 @@ public class DutyHandover extends BaseEntity {
     private String incomingLeaderName;
 
     /** 代班说明：接班人不是排班下一班组长时填写 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String handoverNote;
 
     /** DRAFT/PENDING/CONFIRMED */

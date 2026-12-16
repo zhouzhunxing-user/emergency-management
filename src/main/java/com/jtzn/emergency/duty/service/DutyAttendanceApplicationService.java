@@ -28,6 +28,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
@@ -146,8 +148,13 @@ public class DutyAttendanceApplicationService {
         long requested = Duration.between(application.getStartTime(), application.getEndTime()).toMinutes();
         if (occupiedMinutes + requested > limitHours * 60L) {
             throw new ServiceException("本月加班申请累计已达上限 " + limitHours + " 小时（已占 "
-                    + occupiedMinutes / 60 + " 小时，本次 " + requested / 60 + " 小时）");
+                    + hoursText(occupiedMinutes) + " 小时，本次 " + hoursText(requested) + " 小时）");
         }
+    }
+
+    private String hoursText(long minutes) {
+        return BigDecimal.valueOf(minutes).divide(BigDecimal.valueOf(60), 1, RoundingMode.HALF_UP)
+                .stripTrailingZeros().toPlainString();
     }
 
     /** 同人同机构请假时间段不能与已有待审或已批准请假重叠。 */
@@ -181,7 +188,13 @@ public class DutyAttendanceApplicationService {
     @Transactional(rollbackFor = Exception.class)
     public void revoke(Long id) {
         AuthPrincipal actor = writableActor();
-        DutyAttendanceApplication row = mapper.selectById(id);
+        if (orgMapper.lockDutyConfiguration(actor.orgId()) == null) {
+            throw new AccessDeniedException("当前机构不存在");
+        }
+        DutyAttendanceApplication row = mapper.selectOne(new LambdaQueryWrapper<DutyAttendanceApplication>()
+                .eq(DutyAttendanceApplication::getApplicationId, id)
+                .eq(DutyAttendanceApplication::getOrgId, actor.orgId())
+                .last("FOR UPDATE"));
         if (row == null || !Objects.equals(row.getOrgId(), actor.orgId())) {
             throw new ServiceException("请假申请不存在或不在当前机构");
         }
@@ -192,8 +205,9 @@ public class DutyAttendanceApplicationService {
         if (!actor.userId().equals(row.getApplicantId()) && !approver) {
             throw new AccessDeniedException("只能撤销本人请假，或由有审批权限的人员办理");
         }
-        if (orgMapper.lockDutyConfiguration(actor.orgId()) == null) {
-            throw new AccessDeniedException("当前机构不存在");
+        if (row.getEndTime() != null && (YearMonth.from(row.getEndTime()).isBefore(YearMonth.now(BUSINESS_ZONE))
+                || row.getEndTime().isBefore(LocalDateTime.now(BUSINESS_ZONE)))) {
+            throw new ServiceException("已结束或历史月份的请假不可自助销假");
         }
         row.setStatus("CANCELLED");
         row.setWithdrawnAt(now());
@@ -325,6 +339,9 @@ public class DutyAttendanceApplicationService {
         if (record == null || !DutyAttendanceStatus.isException(record.getAttendanceStatus(),
                 record.getLateMinutes(), record.getEarlyMinutes())) {
             throw new ServiceException("只能申诉本人考勤异常");
+        }
+        if (Integer.valueOf(1).equals(record.getMakeupFlag()) || Integer.valueOf(1).equals(record.getAppealPassed())) {
+            throw new ServiceException("该考勤记录已补签或申诉通过，无需重复申诉");
         }
         if (mapper.selectCount(new LambdaQueryWrapper<DutyAttendanceApplication>()
                 .eq(DutyAttendanceApplication::getAttendanceId, attendanceId)
