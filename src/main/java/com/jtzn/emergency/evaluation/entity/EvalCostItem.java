@@ -1,6 +1,8 @@
 package com.jtzn.emergency.evaluation.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.jtzn.emergency.common.entity.BaseEntity;
@@ -27,14 +29,18 @@ public class EvalCostItem extends BaseEntity {
     /** MATERIAL/EQUIPMENT/LABOR/VEHICLE/OTHER */
     private String category;
     private String itemName;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String spec;
     private BigDecimal quantity;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String unit;
     private BigDecimal unitPrice;
     private BigDecimal amount;
     /** AUTO/MANUAL */
     private String sourceType;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String sourceRef;
     private Integer editedFlag;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String note;
 }

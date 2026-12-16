@@ -603,10 +603,7 @@ public class EvalLossService {
             return result;
         }
         EvalTask effect = effects.get(0);
-        List<EvalIndicator> dimensions = indicatorMapper.selectList(new LambdaQueryWrapper<EvalIndicator>()
-                .eq(EvalIndicator::getSystemId, effect.getIndicatorSystemId())
-                .isNull(EvalIndicator::getParentId)
-                .orderByAsc(EvalIndicator::getSortOrder));
+        List<EvalIndicator> dimensions = indicatorTree(effect.getIndicatorSystemId());
         Map<Long, EvalScore> scores = scoreMapper.selectList(new LambdaQueryWrapper<EvalScore>()
                         .eq(EvalScore::getTaskId, effect.getTaskId())).stream()
                 .collect(java.util.stream.Collectors.toMap(EvalScore::getIndicatorId, item -> item, (a, b) -> a));
@@ -725,6 +722,54 @@ public class EvalLossService {
         draft.put("basis", basis);
         draft.put("measure", measure);
         return draft;
+    }
+
+    /**
+     * 按体系一次查出全部指标，组装一级维度与二级指标树。
+     *
+     * @param systemId 指标体系ID
+     * @return 维度列表（children 已挂载）
+     */
+    private List<EvalIndicator> indicatorTree(Long systemId) {
+        if (systemId == null) {
+            return List.of();
+        }
+        List<EvalIndicator> all = indicatorMapper.selectList(new LambdaQueryWrapper<EvalIndicator>()
+                .eq(EvalIndicator::getSystemId, systemId)
+                .orderByAsc(EvalIndicator::getLevel)
+                .orderByAsc(EvalIndicator::getSortOrder)
+                .orderByAsc(EvalIndicator::getIndicatorId));
+        if (all == null || all.isEmpty()) {
+            return List.of();
+        }
+        List<EvalIndicator> dimensions = new ArrayList<>();
+        Map<Long, EvalIndicator> byId = new LinkedHashMap<>();
+        for (EvalIndicator row : all) {
+            boolean levelOne = Integer.valueOf(1).equals(row.getLevel());
+            boolean rootByParent = Long.valueOf(0L).equals(row.getParentId())
+                    && !Integer.valueOf(2).equals(row.getLevel());
+            if (levelOne || rootByParent) {
+                row.setChildren(new ArrayList<>());
+                dimensions.add(row);
+                byId.put(row.getIndicatorId(), row);
+            }
+        }
+        for (EvalIndicator row : all) {
+            if (byId.containsKey(row.getIndicatorId())) {
+                continue;
+            }
+            boolean levelTwo = Integer.valueOf(2).equals(row.getLevel());
+            boolean childByParent = row.getLevel() == null && row.getParentId() != null
+                    && !Long.valueOf(0L).equals(row.getParentId());
+            if (!levelTwo && !childByParent) {
+                continue;
+            }
+            EvalIndicator parent = byId.get(row.getParentId());
+            if (parent != null) {
+                parent.getChildren().add(row);
+            }
+        }
+        return dimensions;
     }
 
     public List<EvalReward> rewardList(Long taskId) {

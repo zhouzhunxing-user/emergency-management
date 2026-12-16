@@ -17,11 +17,13 @@ import com.jtzn.emergency.evaluation.calculator.EvalCalculatorContext;
 import com.jtzn.emergency.evaluation.calculator.IndicatorCalculator;
 import com.jtzn.emergency.evaluation.entity.EvalIndicator;
 import com.jtzn.emergency.evaluation.entity.EvalIndicatorSystem;
+import com.jtzn.emergency.evaluation.entity.EvalLossItem;
 import com.jtzn.emergency.evaluation.entity.EvalScore;
 import com.jtzn.emergency.evaluation.entity.EvalSetting;
 import com.jtzn.emergency.evaluation.entity.EvalTask;
 import com.jtzn.emergency.evaluation.mapper.EvalIndicatorMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalIndicatorSystemMapper;
+import com.jtzn.emergency.evaluation.mapper.EvalLossItemMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalScoreMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalSettingMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalTaskMapper;
@@ -85,6 +87,8 @@ public class EvalTaskService {
             "EFFECT", "处置效果评估", "LOSS", "灾害损失评估");
     private static final Map<String, String> TYPE_PREFIX = Map.of(
             "SYSTEM", "TX", "CAPABILITY", "NL", "PLAN", "YA", "EFFECT", "XG", "LOSS", "SS");
+    private static final Map<String, String> SCORE_TYPE_LABELS = Map.of(
+            "MANUAL", "人工打分", "GRADE", "按档位判定", "CHECKLIST", "对照检查", "FORMULA", "自动取数");
     private static final Set<String> EVENT_TYPES = Set.of("EFFECT", "LOSS");
 
     /** 计入统计、上期对比与预案得分的有效状态：已确认、已出报告、已归档 */
@@ -114,6 +118,8 @@ public class EvalTaskService {
     private final org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate jdbc;
     private final BizNoGenerator bizNoGenerator;
     private final ApprovalPort approvalPort;
+    /** 总览灾害损失聚合：按已核定损失任务汇总全部损失明细金额。 */
+    private final EvalLossItemMapper lossItemMapper;
 
     public record CreateRequest(String evalType, Long objectId, String period) {
     }
@@ -186,6 +192,26 @@ public class EvalTaskService {
         result.put("avgScore", average(rows.stream()
                 .filter(item -> EFFECTIVE_STATUSES.contains(item.getStatus()) && item.getTotalScore() != null)
                 .map(EvalTask::getTotalScore).toList()));
+        // 灾害损失聚合：全量已核定损失任务数 + 全部损失明细金额合计（万元），与损失明细页口径一致
+        List<Long> confirmedLossIds = rows.stream()
+                .filter(item -> "LOSS".equals(item.getEvalType()))
+                .filter(item -> "CONFIRMED".equals(item.getLossStatus()))
+                .filter(item -> !"CANCELLED".equals(item.getStatus()))
+                .map(EvalTask::getTaskId)
+                .filter(Objects::nonNull)
+                .toList();
+        result.put("lossConfirmed", (long) confirmedLossIds.size());
+        BigDecimal lossTotalAmount = null;
+        if (!confirmedLossIds.isEmpty()) {
+            List<EvalLossItem> lossItems = lossItemMapper.selectList(new LambdaQueryWrapper<EvalLossItem>()
+                    .in(EvalLossItem::getTaskId, confirmedLossIds));
+            lossTotalAmount = (lossItems == null ? List.<EvalLossItem>of() : lossItems).stream()
+                    .map(EvalLossItem::getAmount)
+                    .filter(Objects::nonNull)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add)
+                    .setScale(2, RoundingMode.HALF_UP);
+        }
+        result.put("lossTotalAmount", lossTotalAmount);
         // 事件侧必须与任务侧同口径按周期筛选，否则「应评事件」会把历次年度事件全算进来，
         // 覆盖率分子分母跨期混算，甚至出现超过 100% 的假象
         List<PlanEvent> closed = eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
@@ -943,6 +969,7 @@ public class EvalTaskService {
             score.setNaReason(trimTo(input.naReason(), 500));
             score.setScore(null);
             score.setManualFlag(0);
+            score.setGradeLabel(null);
             return;
         }
         score.setNaReason(null);
@@ -1164,9 +1191,12 @@ public class EvalTaskService {
             for (EvalIndicator dimension : dimensions) {
                 for (EvalIndicator indicator : safeChildren(dimension)) {
                     EvalScore score = scores.get(indicator.getIndicatorId());
+                    String scoreType = indicator.getScoreType();
+                    String scoreTypeLabel = scoreType == null ? ""
+                            : SCORE_TYPE_LABELS.getOrDefault(scoreType, scoreType);
                     csv.writeLine(dimension.getIndicatorName(), indicator.getIndicatorName(),
                             indicator.getWeight() == null ? "" : indicator.getWeight().toPlainString(),
-                            indicator.getScoreType(),
+                            scoreTypeLabel,
                             score == null || score.getScore() == null ? "" : score.getScore().toPlainString(),
                             score != null && Integer.valueOf(1).equals(score.getNotApplicable()) ? "是" : "否",
                             score == null ? "" : safe(score.getAutoValueText()),

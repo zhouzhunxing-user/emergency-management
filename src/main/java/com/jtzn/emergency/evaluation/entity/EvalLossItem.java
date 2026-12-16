@@ -1,6 +1,8 @@
 package com.jtzn.emergency.evaluation.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.jtzn.emergency.common.entity.BaseEntity;
@@ -28,11 +30,16 @@ public class EvalLossItem extends BaseEntity {
     private String category;
     private String itemName;
     /** LIGHT/GENERAL/LARGER/MAJOR */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String degree;
     private BigDecimal quantity;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String unit;
     private BigDecimal amount;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long standardId;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String basis;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String note;
 }

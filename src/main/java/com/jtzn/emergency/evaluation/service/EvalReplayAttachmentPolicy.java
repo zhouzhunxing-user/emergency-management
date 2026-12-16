@@ -55,6 +55,7 @@ public class EvalReplayAttachmentPolicy implements AttachmentAccessPolicy {
 
     @Override
     public void assertWritable(Long nodeId) {
+        bizScope.assertLocalWrite();
         if (!SecurityUtils.hasAuthority("eval:replay:edit")) {
             throw new AccessDeniedException("没有维护过程再现材料的权限");
         }

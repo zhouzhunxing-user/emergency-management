@@ -1,6 +1,8 @@
 package com.jtzn.emergency.evaluation.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.fasterxml.jackson.annotation.JsonFormat;
@@ -31,7 +33,9 @@ public class EvalReward extends BaseEntity {
     private String targetType;
     private String targetName;
     private String deed;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String basis;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String measure;
     /** PENDING/CONFIRMED/ADJUSTED/REVOKED */
     private String status;

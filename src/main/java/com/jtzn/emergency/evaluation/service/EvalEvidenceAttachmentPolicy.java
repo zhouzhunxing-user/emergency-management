@@ -51,6 +51,7 @@ public class EvalEvidenceAttachmentPolicy implements AttachmentAccessPolicy {
 
     @Override
     public void assertWritable(Long scoreId) {
+        bizScope.assertLocalWrite();
         EvalTask task = evalTaskOfScore(scoreId);
         boolean allowed = SecurityUtils.hasAuthority("eval:task:score")
                 || ("LOSS".equals(task.getEvalType())

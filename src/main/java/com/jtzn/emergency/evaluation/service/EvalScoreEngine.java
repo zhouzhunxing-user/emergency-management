@@ -132,7 +132,8 @@ public class EvalScoreEngine {
             }
             for (EvalIndicator indicator : safeChildren(dimension)) {
                 EvalScore score = scores.get(indicator.getIndicatorId());
-                if (score == null || score.getGradeLabel() == null) {
+                if (score == null || Integer.valueOf(1).equals(score.getNotApplicable())
+                        || score.getGradeLabel() == null) {
                     continue;
                 }
                 if (result == null || indexOfHarm(score.getGradeLabel()) > indexOfHarm(result)) {
