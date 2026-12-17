@@ -7,9 +7,11 @@ import com.jtzn.emergency.common.approval.ApprovalCommand;
 import com.jtzn.emergency.common.approval.ApprovalPort;
 import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
 import com.jtzn.emergency.common.file.FileStorageService;
+import com.jtzn.emergency.duty.entity.DutyHandoverItem;
 import com.jtzn.emergency.duty.entity.DutyPatrolAttachment;
 import com.jtzn.emergency.duty.entity.DutyPatrolTask;
 import com.jtzn.emergency.duty.entity.DutyPatrolCamera;
+import com.jtzn.emergency.duty.mapper.DutyHandoverItemMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolAttachmentMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolCameraMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolReviewLogMapper;
@@ -17,6 +19,7 @@ import com.jtzn.emergency.duty.entity.DutyRecord;
 import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.duty.entity.DutyPatrolReviewLog;
+import com.jtzn.emergency.system.log.OperationLogRecorder;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyPatrolReviewRequest;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolCameraVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyPatrolStatsVO;
@@ -39,6 +42,8 @@ import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.mapper.SysUserRoleMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
@@ -73,6 +78,7 @@ import java.util.stream.Collectors;
  * 日常巡查服务实现：巡查任务与异常上报在这一页完成，上报后同步生成台账记录。
  */
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class DutyPatrolServiceImpl implements DutyPatrolService {
 
@@ -95,6 +101,12 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     private final FileStorageService fileStorageService;
     private final ApprovalPort approvalPort;
     private final DutyShiftResolver shiftResolver;
+
+    @Autowired(required = false)
+    private DutyHandoverItemMapper handoverItemMapper;
+
+    @Autowired(required = false)
+    private OperationLogRecorder operationLogRecorder;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -780,6 +792,44 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         }
         return java.math.BigDecimal.valueOf(part * 100.0 / total)
                 .setScale(1, java.math.RoundingMode.HALF_UP);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long taskId) {
+        DutyPatrolTask task = getRequiredTask(taskId);
+        if (!"TODO".equals(task.getTaskStatus()) || task.getRecordId() != null) {
+            throw new ServiceException("仅待巡查且未上报异常的任务可删除");
+        }
+        if (handoverItemMapper != null) {
+            long refCount = handoverItemMapper.selectCount(new LambdaQueryWrapper<DutyHandoverItem>()
+                    .eq(DutyHandoverItem::getSource, "PATROL")
+                    .eq(DutyHandoverItem::getSourceRefId, taskId));
+            if (refCount > 0) {
+                throw new ServiceException("该巡查任务已被交接班引用，不能删除");
+            }
+        }
+        List<DutyPatrolAttachment> attachments = attachmentMapper.selectList(
+                new LambdaQueryWrapper<DutyPatrolAttachment>()
+                        .eq(DutyPatrolAttachment::getTaskId, taskId));
+        for (DutyPatrolAttachment attachment : attachments) {
+            if (fileStorageService != null && StringUtils.hasText(attachment.getStoredName())) {
+                try {
+                    fileStorageService.delete("duty-patrol/" + attachment.getStoredName());
+                } catch (Exception ex) {
+                    log.warn("删除巡查附件存储文件失败，忽略继续: taskId={}, storedName={}",
+                            taskId, attachment.getStoredName(), ex);
+                }
+            }
+            attachmentMapper.deleteById(attachment.getAttachmentId());
+        }
+        reviewMapper.delete(new LambdaQueryWrapper<DutyPatrolReviewLog>()
+                .eq(DutyPatrolReviewLog::getTaskId, taskId));
+        taskMapper.deleteById(taskId);
+        if (operationLogRecorder != null) {
+            operationLogRecorder.record("应急值守", "DELETE", "日常巡查",
+                    "删除巡查任务：" + nullToEmpty(task.getPointName()) + "（ID=" + taskId + "）");
+        }
     }
 
     private void assertManager() {

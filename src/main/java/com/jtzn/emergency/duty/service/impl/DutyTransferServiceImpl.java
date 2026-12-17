@@ -12,10 +12,16 @@ import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.duty.entity.DutyCall;
 import com.jtzn.emergency.duty.entity.DutyComplaint;
+import com.jtzn.emergency.duty.entity.DutyHandoverItem;
+import com.jtzn.emergency.duty.entity.DutyRecord;
+import com.jtzn.emergency.duty.entity.DutyRecordLog;
 import com.jtzn.emergency.duty.entity.DutyTransferLog;
 import com.jtzn.emergency.duty.entity.DutyTransferTask;
 import com.jtzn.emergency.duty.mapper.DutyCallMapper;
 import com.jtzn.emergency.duty.mapper.DutyComplaintMapper;
+import com.jtzn.emergency.duty.mapper.DutyHandoverItemMapper;
+import com.jtzn.emergency.duty.mapper.DutyRecordLogMapper;
+import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.duty.mapper.DutyTransferLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyTransferTaskMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyTransferActionRequest;
@@ -28,6 +34,7 @@ import com.jtzn.emergency.duty.service.DutyTransferService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.log.OperationLogRecorder;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
@@ -42,6 +49,7 @@ import org.springframework.util.StringUtils;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.LinkedHashSet;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -67,6 +75,18 @@ public class DutyTransferServiceImpl implements DutyTransferService {
 
     @Autowired(required = false)
     private DutyComplaintMapper complaintMapper;
+
+    @Autowired(required = false)
+    private DutyHandoverItemMapper handoverItemMapper;
+
+    @Autowired(required = false)
+    private DutyRecordMapper dutyRecordMapper;
+
+    @Autowired(required = false)
+    private DutyRecordLogMapper dutyRecordLogMapper;
+
+    @Autowired(required = false)
+    private OperationLogRecorder operationLogRecorder;
 
     @Override
     public PageResult<DutyTransferTask> list(String status, String keyword, boolean mine, int page, int size) {
@@ -467,5 +487,59 @@ public class DutyTransferServiceImpl implements DutyTransferService {
     private Long userId() { return bizScope.userId(); }
     private static String required(String value,String label) { if (!StringUtils.hasText(value)) throw new ServiceException("请填写"+label); return value.strip(); }
     private static void requireState(boolean allowed) { if (!allowed) throw new ServiceException("当前任务状态不可执行此操作"); }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long taskId) {
+        requireLocal();
+        DutyTransferTask task = requireTask(new LambdaQueryWrapper<DutyTransferTask>()
+                .eq(DutyTransferTask::getOrgId, currentOrg())
+                .eq(DutyTransferTask::getTaskId, taskId)
+                .last("FOR UPDATE"));
+        if (!Set.of("PENDING_APPROVAL", "RETURNED", "CANCELLED").contains(task.getStatus())) {
+            throw new ServiceException("仅待审批、已退回或已撤回的转接任务可删除");
+        }
+        if (handoverItemMapper != null) {
+            long refCount = handoverItemMapper.selectCount(new LambdaQueryWrapper<DutyHandoverItem>()
+                    .eq(DutyHandoverItem::getSource, "TRANSFER")
+                    .eq(DutyHandoverItem::getSourceRefId, taskId));
+            if (refCount > 0) {
+                throw new ServiceException("该转接任务已被交接班引用，不能删除");
+            }
+            if (task.getRecordId() != null) {
+                long recRefCount = handoverItemMapper.selectCount(new LambdaQueryWrapper<DutyHandoverItem>()
+                        .eq(DutyHandoverItem::getRecordId, task.getRecordId()));
+                if (recRefCount > 0) {
+                    throw new ServiceException("该转接任务已被交接班引用，不能删除");
+                }
+            }
+        }
+        if (task.getRecordId() != null && dutyRecordMapper != null) {
+            DutyRecord mirror = dutyRecordMapper.selectById(task.getRecordId());
+            if (mirror != null && "TRANSFER".equals(mirror.getSource())) {
+                if (dutyRecordLogMapper != null) {
+                    dutyRecordLogMapper.delete(new LambdaQueryWrapper<DutyRecordLog>()
+                            .eq(DutyRecordLog::getRecordId, mirror.getRecordId()));
+                }
+                dutyRecordMapper.deleteById(mirror.getRecordId());
+            }
+        }
+        if (task.getCallId() != null && task.getRecordId() != null && callMapper != null) {
+            DutyCall call = callMapper.selectById(task.getCallId());
+            if (call != null && Objects.equals(call.getRecordId(), task.getRecordId())) {
+                callMapper.update(null, new LambdaUpdateWrapper<DutyCall>()
+                        .eq(DutyCall::getCallId, call.getCallId())
+                        .set(DutyCall::getRecordId, null));
+            }
+        }
+        logMapper.delete(new LambdaQueryWrapper<DutyTransferLog>()
+                .eq(DutyTransferLog::getTaskId, taskId));
+        taskMapper.deleteById(taskId);
+        if (operationLogRecorder != null) {
+            operationLogRecorder.record("应急值守", "DELETE", "转接协同",
+                    "删除转接任务：" + (task.getTaskNo() == null ? "" : task.getTaskNo() + " ")
+                            + (task.getTitle() == null ? "" : task.getTitle()));
+        }
+    }
 }
 

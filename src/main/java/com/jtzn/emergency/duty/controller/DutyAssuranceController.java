@@ -15,6 +15,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -176,5 +177,18 @@ public class DutyAssuranceController {
     @PreAuthorize("hasAuthority('emg:duty:assurance:list')")
     public ResponseEntity<Resource> download(@PathVariable Long attachmentId) {
         return service.downloadAttachment(attachmentId);
+    }
+
+    /**
+     * 逻辑删除保障任务（仅待办理或已取消任务可删除）。
+     *
+     * @param id 任务ID
+     * @return 空结果
+     */
+    @DeleteMapping("/{id}")
+    @PreAuthorize("hasAuthority('emg:duty:assurance:delete')")
+    public ApiResult<Void> delete(@PathVariable Long id) {
+        service.delete(id);
+        return ApiResult.ok();
     }
 }

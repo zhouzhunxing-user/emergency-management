@@ -78,6 +78,14 @@ public class DutyComplaintController {
         return ApiResult.ok(service.act(id, request));
     }
 
+    /** 逻辑删除客服工单（仅待分派或已作废可删除）。 */
+    @DeleteMapping("/emgDutyComplaint/{id}")
+    @PreAuthorize("hasAuthority('emg:duty:complaint:delete')")
+    public ApiResult<Void> delete(@PathVariable Long id, @RequestParam int version) {
+        service.delete(id, version);
+        return ApiResult.ok();
+    }
+
     @PostMapping("/open/complaints/progress")
     public ApiResult<DutyComplaintVO.PublicProgress> lookup(@Valid @RequestBody LookupRequest request, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");

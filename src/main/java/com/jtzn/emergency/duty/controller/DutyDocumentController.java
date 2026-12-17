@@ -88,6 +88,20 @@ public class DutyDocumentController {
         return service.downloadAttachment(attachmentId);
     }
 
+    /**
+     * 逻辑删除收发文（仅草稿、退回或已撤销可删除）。
+     *
+     * @param id      收发文ID
+     * @param version 乐观锁版本号
+     * @return 空结果
+     */
+    @DeleteMapping("/{id}")
+    @PreAuthorize("hasAuthority('emg:duty:document:delete')")
+    public ApiResult<Void> delete(@PathVariable long id, @RequestParam int version) {
+        service.delete(id, version);
+        return ApiResult.ok();
+    }
+
     public record DocumentRequest(@NotBlank @Size(max=80) String documentNo,@NotBlank String documentType,
         @NotBlank @Size(max=40) String category,@NotBlank @Size(max=200) String title,
         @NotBlank String content,String confidentiality,LocalDate retentionUntil){

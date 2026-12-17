@@ -46,4 +46,12 @@ public class DutyTransferController {
     public ApiResult<DutyTransferVO> act(@PathVariable Long id, @Valid @RequestBody DutyTransferActionRequest request) {
         return ApiResult.ok(service.act(id, request));
     }
+
+    /** 逻辑删除转接协同任务（仅待审批、已退回或已撤回可删除）。 */
+    @DeleteMapping("/{id}")
+    @PreAuthorize("hasAuthority('emg:duty:transfer:delete')")
+    public ApiResult<Void> delete(@PathVariable Long id) {
+        service.delete(id);
+        return ApiResult.ok();
+    }
 }

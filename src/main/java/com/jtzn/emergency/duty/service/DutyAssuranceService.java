@@ -117,4 +117,11 @@ public interface DutyAssuranceService {
      * @return 文件流
      */
     ResponseEntity<Resource> downloadAttachment(Long attachmentId);
+
+    /**
+     * 逻辑删除保障任务。
+     *
+     * @param taskId 任务ID
+     */
+    void delete(Long taskId);
 }

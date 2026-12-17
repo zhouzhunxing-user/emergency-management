@@ -1,6 +1,7 @@
 package com.jtzn.emergency.duty.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.common.notice.NoticeService;
@@ -10,13 +11,17 @@ import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.duty.entity.DutyCall;
 import com.jtzn.emergency.duty.entity.DutyComplaint;
 import com.jtzn.emergency.duty.entity.DutyComplaintLog;
+import com.jtzn.emergency.duty.entity.DutyHandoverItem;
 import com.jtzn.emergency.duty.entity.DutyRecord;
 import com.jtzn.emergency.duty.entity.DutyRecordLog;
+import com.jtzn.emergency.duty.entity.DutyTransferTask;
 import com.jtzn.emergency.duty.mapper.DutyCallMapper;
 import com.jtzn.emergency.duty.mapper.DutyComplaintLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyComplaintMapper;
+import com.jtzn.emergency.duty.mapper.DutyHandoverItemMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
+import com.jtzn.emergency.duty.mapper.DutyTransferTaskMapper;
 import com.jtzn.emergency.duty.integration.ComplaintWorkorderInboundHandler;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyComplaintActionRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyComplaintDirectRequest;
@@ -34,6 +39,7 @@ import com.jtzn.emergency.integration.port.ComplaintWorkorderPort;
 import com.jtzn.emergency.integration.service.IntegrationSyncLogService;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.log.OperationLogRecorder;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
@@ -98,6 +104,15 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
 
     @Autowired(required = false)
     private DutyRecordService recordService;
+
+    @Autowired(required = false)
+    private DutyHandoverItemMapper handoverItemMapper;
+
+    @Autowired(required = false)
+    private DutyTransferTaskMapper transferTaskMapper;
+
+    @Autowired(required = false)
+    private OperationLogRecorder operationLogRecorder;
 
 
 
@@ -623,5 +638,71 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
 
     private static void requireState(boolean allowed) {
         if (!allowed) throw new ServiceException("当前状态不可执行此操作");
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long id, int version) {
+        requireLocal();
+        DutyComplaint ticket = requireTicket(new LambdaQueryWrapper<DutyComplaint>()
+                .eq(DutyComplaint::getOrgId, currentOrg())
+                .eq(DutyComplaint::getComplaintId, id)
+                .last("FOR UPDATE"));
+        if (!Objects.equals(ticket.getVersion(), version)) {
+            throw new ServiceException("工单状态已变化，请刷新后重试");
+        }
+        if (!ACCEPTED.equals(ticket.getStatus()) && !CANCELLED.equals(ticket.getStatus())) {
+            throw new ServiceException("仅待分派或已作废的客服工单可删除");
+        }
+        if (handoverItemMapper != null) {
+            long refCount = handoverItemMapper.selectCount(new LambdaQueryWrapper<DutyHandoverItem>()
+                    .eq(DutyHandoverItem::getSource, "COMPLAINT")
+                    .eq(DutyHandoverItem::getSourceRefId, id));
+            if (refCount > 0) {
+                throw new ServiceException("该客服工单已被交接班引用，不能删除");
+            }
+            if (ticket.getRecordId() != null) {
+                long recRefCount = handoverItemMapper.selectCount(new LambdaQueryWrapper<DutyHandoverItem>()
+                        .eq(DutyHandoverItem::getRecordId, ticket.getRecordId()));
+                if (recRefCount > 0) {
+                    throw new ServiceException("该客服工单已被交接班引用，不能删除");
+                }
+            }
+        }
+        if (ticket.getRecordId() != null) {
+            if (recordLogMapper != null) {
+                recordLogMapper.delete(new LambdaQueryWrapper<DutyRecordLog>()
+                        .eq(DutyRecordLog::getRecordId, ticket.getRecordId()));
+            }
+            recordMapper.deleteById(ticket.getRecordId());
+        }
+        if (ticket.getCallId() != null && callMapper != null) {
+            DutyCall call = callMapper.selectById(ticket.getCallId());
+            if (call != null) {
+                if (ticket.getRecordId() != null && Objects.equals(call.getRecordId(), ticket.getRecordId())) {
+                    callMapper.update(null, new LambdaUpdateWrapper<DutyCall>()
+                            .eq(DutyCall::getCallId, call.getCallId())
+                            .set(DutyCall::getRecordId, null));
+                }
+                if ("CUSTOMER".equals(call.getChannel())) {
+                    long otherComplaints = mapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
+                            .eq(DutyComplaint::getCallId, call.getCallId())
+                            .ne(DutyComplaint::getComplaintId, id));
+                    long otherTransfers = transferTaskMapper == null ? 0 : transferTaskMapper.selectCount(
+                            new LambdaQueryWrapper<DutyTransferTask>().eq(DutyTransferTask::getCallId, call.getCallId()));
+                    if (otherComplaints == 0 && otherTransfers == 0) {
+                        callMapper.deleteById(call.getCallId());
+                    }
+                }
+            }
+        }
+        logMapper.delete(new LambdaQueryWrapper<DutyComplaintLog>()
+                .eq(DutyComplaintLog::getComplaintId, id));
+        mapper.deleteById(id);
+        if (operationLogRecorder != null) {
+            operationLogRecorder.record("应急值守", "DELETE", "客服工单",
+                    "删除客服工单：" + (ticket.getComplaintNo() == null ? "" : ticket.getComplaintNo() + " ")
+                            + (ticket.getTitle() == null ? "" : ticket.getTitle()));
+        }
     }
 }

@@ -11,9 +11,11 @@ import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.AuthPrincipal;
 import com.jtzn.emergency.security.SecurityUtils;
+import com.jtzn.emergency.system.log.OperationLogRecorder;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
@@ -43,6 +45,9 @@ public class DutyDocumentService {
     private final CommonTemplateService templateService;
     private final FileStorageService fileStorageService;
     private final ApprovalPort approvalPort;
+
+    @Autowired(required = false)
+    private OperationLogRecorder operationLogRecorder;
 
     @org.springframework.beans.factory.annotation.Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -322,6 +327,55 @@ public class DutyDocumentService {
         if(pending!=null && pending>0) throw new ServiceException("仍有未签收人员，暂不能归档");
         updateState(id,p,version,from,"ARCHIVED","ARCHIVE","文件归档",false);
         return detail(id);
+    }
+
+    /**
+     * 逻辑删除收发文（仅草稿、退回或已撤销状态，且未被交接班引用时允许删除）。
+     *
+     * @param id      收发文ID
+     * @param version 乐观锁版本号
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(long id, int version) {
+        AuthPrincipal p = writable();
+        Map<String, Object> doc = detail(id);
+        String status = String.valueOf(doc.get("status"));
+        if (!Set.of("DRAFT", "RETURNED", "CANCELLED").contains(status)) {
+            throw new ServiceException("仅草稿、退回或已撤销的收发文可删除");
+        }
+        Integer refCount = jdbc.queryForObject(
+                "SELECT COUNT(1) FROM emg_duty_handover_item WHERE source='DOCUMENT' AND source_ref_id=:id",
+                new MapSqlParameterSource("id", id),
+                Integer.class);
+        if (refCount != null && refCount > 0) {
+            throw new ServiceException("该收发文已被交接班引用，不能删除");
+        }
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        var args = new MapSqlParameterSource()
+                .addValue("id", id)
+                .addValue("org", p.orgId())
+                .addValue("uid", p.userId())
+                .addValue("version", version)
+                .addValue("status", status)
+                .addValue("now", now);
+        int n = jdbc.update(
+                "UPDATE emg_duty_document SET deleted=1,version=version+1,update_by=:uid,update_time=:now,"
+                        + "document_no=CASE WHEN document_no LIKE '%#C%' OR document_no LIKE '%#D%' THEN document_no "
+                        + "ELSE CONCAT(LEFT(document_no,60),'#D',document_id) END "
+                        + "WHERE document_id=:id AND org_id=:org AND version=:version AND status=:status AND deleted=0",
+                args);
+        if (n != 1) {
+            throw new ServiceException("文件状态已变化，请刷新后重试");
+        }
+        jdbc.update(
+                "UPDATE emg_duty_document_recipient SET deleted=1,update_by=:uid,update_time=:now "
+                        + "WHERE document_id=:id AND org_id=:org AND deleted=0",
+                new MapSqlParameterSource().addValue("id", id).addValue("org", p.orgId())
+                        .addValue("uid", p.userId()).addValue("now", now));
+        if (operationLogRecorder != null) {
+            operationLogRecorder.record("应急值守", "DELETE", "收发文",
+                    "删除收发文：" + String.valueOf(doc.get("documentNo")) + " " + String.valueOf(doc.get("title")));
+        }
     }
 
     private void updateState(long id,AuthPrincipal p,int version,String from,String to,String action,String remark,boolean approval){

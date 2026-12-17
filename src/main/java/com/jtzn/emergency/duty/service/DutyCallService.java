@@ -41,4 +41,7 @@ public interface DutyCallService {
 
     /** 将待登记来电标记为已忽略（如骚扰/误拨/无效来电）。 */
     void ignore(Long callId, String remark);
+
+    /** 逻辑删除未关联下游业务的来电记录。 */
+    void delete(Long callId);
 }

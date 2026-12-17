@@ -13,4 +13,5 @@ public interface DutyTransferService {
     List<DutyTransferVO.Candidate> candidates();
     DutyTransferVO create(DutyTransferCreateRequest request);
     DutyTransferVO act(Long taskId, DutyTransferActionRequest request);
+    void delete(Long taskId);
 }

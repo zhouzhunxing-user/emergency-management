@@ -22,6 +22,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Size;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -196,6 +197,14 @@ public class DutyCallController {
     public ApiResult<Void> ignore(@PathVariable Long callId,
                                   @RequestBody(required = false) @Valid IgnoreRequest request) {
         dutyCallService.ignore(callId, request == null ? null : request.remark());
+        return ApiResult.ok();
+    }
+
+    /** 逻辑删除未关联下游业务的来电记录。 */
+    @DeleteMapping("/{callId}")
+    @PreAuthorize("hasAuthority('emg:duty:comm:delete')")
+    public ApiResult<Void> delete(@PathVariable Long callId) {
+        dutyCallService.delete(callId);
         return ApiResult.ok();
     }
 

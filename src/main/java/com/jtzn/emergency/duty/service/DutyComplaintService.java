@@ -52,4 +52,7 @@ public interface DutyComplaintService {
 
     /** 模拟接收客服工单（仅 MOCK 模式）。 */
     DutyComplaintVO.Detail simulatePush();
+
+    /** 逻辑删除客服工单（仅待分派或已作废可删除）。 */
+    void delete(Long id, int version);
 }

@@ -9,9 +9,15 @@ import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.duty.entity.DutyAssuranceAttachment;
 import com.jtzn.emergency.duty.entity.DutyAssuranceLog;
 import com.jtzn.emergency.duty.entity.DutyAssuranceTask;
+import com.jtzn.emergency.duty.entity.DutyHandoverItem;
+import com.jtzn.emergency.duty.entity.DutyRecord;
+import com.jtzn.emergency.duty.entity.DutyRecordLog;
 import com.jtzn.emergency.duty.mapper.DutyAssuranceAttachmentMapper;
 import com.jtzn.emergency.duty.mapper.DutyAssuranceLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyAssuranceTaskMapper;
+import com.jtzn.emergency.duty.mapper.DutyHandoverItemMapper;
+import com.jtzn.emergency.duty.mapper.DutyRecordLogMapper;
+import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceActionRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceCreateRequest;
@@ -29,6 +35,7 @@ import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.log.OperationLogRecorder;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.pojo.response.UserOption;
@@ -40,6 +47,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -99,6 +107,21 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
 
     @Autowired(required = false)
     private DutyRecordService recordService;
+
+    @Autowired(required = false)
+    private DutyRecordMapper dutyRecordMapper;
+
+    @Autowired(required = false)
+    private DutyRecordLogMapper dutyRecordLogMapper;
+
+    @Autowired(required = false)
+    private DutyHandoverItemMapper handoverItemMapper;
+
+    @Autowired(required = false)
+    private NamedParameterJdbcTemplate jdbc;
+
+    @Autowired(required = false)
+    private OperationLogRecorder operationLogRecorder;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -707,6 +730,82 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     private Long userId() {
         // 统一委托 BizScope
         return bizScope.userId();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long taskId) {
+        requireLocal();
+        Long orgId = currentOrg();
+        DutyAssuranceTask task = taskMapper.selectOne(new LambdaQueryWrapper<DutyAssuranceTask>()
+                .eq(DutyAssuranceTask::getTaskId, taskId)
+                .eq(DutyAssuranceTask::getOrgId, orgId)
+                .last("FOR UPDATE"));
+        if (task == null) {
+            throw new ServiceException("保障任务不存在");
+        }
+        if (!"ASSIGNED".equals(task.getStatus()) && !"CANCELLED".equals(task.getStatus())) {
+            throw new ServiceException("仅待办理或已取消的保障任务可删除");
+        }
+        if (jdbc != null) {
+            Integer evalCount = jdbc.queryForObject(
+                    "SELECT COUNT(1) FROM eval_improvement WHERE deleted = 0 AND assurance_task_id = :taskId",
+                    Map.of("taskId", taskId),
+                    Integer.class);
+            if (evalCount != null && evalCount > 0) {
+                throw new ServiceException("该保障任务已关联应急评估改进项，不能删除");
+            }
+        }
+        List<DutyRecord> mirrorRecords = dutyRecordMapper == null ? List.of()
+                : dutyRecordMapper.selectList(new LambdaQueryWrapper<DutyRecord>()
+                        .eq(DutyRecord::getOrgId, task.getOrgId())
+                        .eq(DutyRecord::getSource, "ASSURANCE")
+                        .eq(DutyRecord::getSourceRefId, taskId));
+        if (handoverItemMapper != null) {
+            long sourceRefCount = handoverItemMapper.selectCount(new LambdaQueryWrapper<DutyHandoverItem>()
+                    .eq(DutyHandoverItem::getSource, "ASSURANCE")
+                    .eq(DutyHandoverItem::getSourceRefId, taskId));
+            if (sourceRefCount > 0) {
+                throw new ServiceException("该保障任务已被交接班引用，不能删除");
+            }
+            if (!mirrorRecords.isEmpty()) {
+                List<Long> mirrorIds = mirrorRecords.stream().map(DutyRecord::getRecordId).toList();
+                long recordRefCount = handoverItemMapper.selectCount(new LambdaQueryWrapper<DutyHandoverItem>()
+                        .in(DutyHandoverItem::getRecordId, mirrorIds));
+                if (recordRefCount > 0) {
+                    throw new ServiceException("该保障任务已被交接班引用，不能删除");
+                }
+            }
+        }
+        for (DutyRecord mirror : mirrorRecords) {
+            if (dutyRecordLogMapper != null) {
+                dutyRecordLogMapper.delete(new LambdaQueryWrapper<DutyRecordLog>()
+                        .eq(DutyRecordLog::getRecordId, mirror.getRecordId()));
+            }
+            dutyRecordMapper.deleteById(mirror.getRecordId());
+        }
+        List<DutyAssuranceAttachment> attachments = attachmentMapper.selectList(
+                new LambdaQueryWrapper<DutyAssuranceAttachment>()
+                        .eq(DutyAssuranceAttachment::getTaskId, taskId));
+        for (DutyAssuranceAttachment attachment : attachments) {
+            if (fileStorageService != null && StringUtils.hasText(attachment.getStoredName())) {
+                try {
+                    fileStorageService.delete("duty-assurance/" + attachment.getStoredName());
+                } catch (Exception ex) {
+                    log.warn("删除保障任务附件存储文件失败，忽略继续: taskId={}, storedName={}",
+                            taskId, attachment.getStoredName(), ex);
+                }
+            }
+            attachmentMapper.deleteById(attachment.getAttachmentId());
+        }
+        logMapper.delete(new LambdaQueryWrapper<DutyAssuranceLog>()
+                .eq(DutyAssuranceLog::getTaskId, taskId));
+        taskMapper.deleteById(taskId);
+        if (operationLogRecorder != null) {
+            operationLogRecorder.record("应急值守", "DELETE", "保障任务",
+                    "删除保障任务：" + (task.getTaskNo() == null ? "" : task.getTaskNo() + " ")
+                            + (task.getTitle() == null ? "" : task.getTitle()));
+        }
     }
 
     private Path attachmentRoot() {

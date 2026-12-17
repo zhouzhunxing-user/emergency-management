@@ -96,4 +96,11 @@ public interface DutyPatrolService {
      * @return 文件流
      */
     ResponseEntity<Resource> downloadAttachment(Long attachmentId);
+
+    /**
+     * 逻辑删除巡查任务。
+     *
+     * @param taskId 巡查任务ID
+     */
+    void delete(Long taskId);
 }

@@ -31,6 +31,7 @@ import com.jtzn.emergency.duty.support.DutyShiftResolver;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysUser;
+import com.jtzn.emergency.system.log.OperationLogRecorder;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.mapper.SysUserRoleMapper;
 import lombok.RequiredArgsConstructor;
@@ -75,6 +76,9 @@ public class DutyCallServiceImpl implements DutyCallService {
 
     @Autowired(required = false)
     private DutyTransferTaskMapper transferTaskMapper;
+
+    @Autowired(required = false)
+    private OperationLogRecorder operationLogRecorder;
 
     @Override
     public PageResult<DutyCallVO> list(DutyCallQueryRequest param, int page, int size) {
@@ -223,6 +227,41 @@ public class DutyCallServiceImpl implements DutyCallService {
         String note = blankToNull(remark);
         call.setCallSummary(note == null ? "已忽略（无效/骚扰来电）" : note);
         callMapper.updateById(call);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long callId) {
+        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
+            throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再操作");
+        }
+        DutyCall call = callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
+                .eq(DutyCall::getOrgId, requireCurrentOrgId())
+                .eq(DutyCall::getCallId, callId)
+                .last("FOR UPDATE"));
+        if (call == null) {
+            throw new ServiceException("本级来电不存在或已被删除");
+        }
+        String voiceState = call.getVoiceState();
+        if ("RINGING".equals(voiceState) || "ACTIVE".equals(voiceState) || "IN_CALL".equals(voiceState)) {
+            throw new ServiceException("通话中或响铃中的来电不能删除");
+        }
+        boolean hasRecord = call.getRecordId() != null && recordMapper.selectById(call.getRecordId()) != null;
+        boolean hasComplaint = complaintMapper != null && complaintMapper.selectCount(
+                new LambdaQueryWrapper<DutyComplaint>().eq(DutyComplaint::getCallId, callId)) > 0;
+        boolean hasTransfer = transferTaskMapper != null && transferTaskMapper.selectCount(
+                new LambdaQueryWrapper<DutyTransferTask>().eq(DutyTransferTask::getCallId, callId)) > 0;
+        if (hasRecord || hasComplaint || hasTransfer) {
+            throw new ServiceException("该来电已关联值班记录、客服工单或转接任务，不能删除");
+        }
+        if (!"IGNORED".equals(call.getCallStatus()) && call.getRecordId() != null) {
+            throw new ServiceException("该来电已关联值班记录、客服工单或转接任务，不能删除");
+        }
+        callMapper.deleteById(callId);
+        if (operationLogRecorder != null) {
+            operationLogRecorder.record("应急值守", "DELETE", "语音来电",
+                    "删除来电记录：" + nullToEmpty(call.getContactNumber()) + "（ID=" + callId + "）");
+        }
     }
 
     private Long requireRegistrar() {
