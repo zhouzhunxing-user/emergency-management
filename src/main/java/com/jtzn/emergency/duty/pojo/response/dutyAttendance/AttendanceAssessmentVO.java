@@ -19,7 +19,7 @@ public class AttendanceAssessmentVO {
     /** 机构名称 */
     private String orgName;
 
-    /** 应出勤班次（不含请假） */
+    /** 当月已结束应出勤班次（含无打卡记录、不含请假与未到班） */
     private int expected;
 
     /** 正常出勤 */
@@ -37,13 +37,13 @@ public class AttendanceAssessmentVO {
     /** 请假 */
     private int leave;
 
-    /** 无打卡记录/待同步班次 */
+    /** 当月已结束无打卡记录班次（计入应出勤分母） */
     private int unrecorded;
 
     /** 异常合计 */
     private int exceptionCount;
 
-    /** 出勤率百分比（无应出勤班次时为空） */
+    /** 出勤率百分比（正常出勤 / 当月已结束应出勤班次，无应出勤班次时为空） */
     private BigDecimal attendanceRate;
 
     /** 考核状态：PASS 达标、FAIL 未达标、PENDING 待统计 */

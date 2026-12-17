@@ -288,7 +288,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
         return result;
     }
 
-    /** 单人月度考核汇总：无已核实班次时出勤率为空并标记待统计，避免出现虚假 100%。 */
+    /** 单人月度考核汇总：应出勤含当月已结束的无打卡记录班次（不含请假与未到班）；无应出勤班次时出勤率为空并标记待统计，避免出现虚假 100%。 */
     private AttendanceAssessmentVO buildAssessment(Long userId, List<DutyAttendanceVO> list, BigDecimal passRate) {
         AttendanceAssessmentVO vo = new AttendanceAssessmentVO();
         vo.setUserId(userId);
@@ -323,7 +323,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
                 }
             }
         }
-        int expected = normal + late + early + absent;
+        int expected = normal + late + early + absent + unrecorded;
         vo.setExpected(expected);
         vo.setNormal(normal);
         vo.setLate(late);
