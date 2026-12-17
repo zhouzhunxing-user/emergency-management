@@ -126,25 +126,35 @@ public class DashboardServiceImpl implements DashboardService {
     private static final Map<String, String> TYPE_LABELS = Map.ofEntries(
             Map.entry("PHONE", "业务电话"),
             Map.entry("VISITOR", "来访人员"),
+            Map.entry("VISIT", "来访人员"),
             Map.entry("POWER", "电力记录"),
             Map.entry("ROAD", "路段养护"),
             Map.entry("EQUIPMENT", "机电维护"),
             Map.entry("ZERO", "基层零报告"),
             Map.entry("WEATHER", "天气预警"),
             Map.entry("SHIFT_LOG", "值班日志"),
+            Map.entry("PATROL", "巡查发现"),
+            Map.entry("DOCUMENT", "收发文"),
             Map.entry("ASSURANCE_TASK", "保障任务"));
     private static final Map<String, String> STATUS_LABELS = Map.of(
             "PENDING", "待处理",
             "PROCESSING", "处理中",
             "PENDING_REVIEW", "待复核",
             "COMPLETED", "已办结",
+            "CLOSED", "已闭环",
             "ARCHIVED", "已归档");
-    private static final Map<String, String> SOURCE_LABELS = Map.of(
-            "SYSTEM", "系统推送",
-            "VOICE", "语音来电",
-            "CUSTOMER", "客服工单",
-            "PATROL", "巡查发现",
-            "MANUAL", "手工登记");
+    private static final Map<String, String> SOURCE_LABELS = Map.ofEntries(
+            Map.entry("SYSTEM", "系统推送"),
+            Map.entry("VOICE", "语音来电"),
+            Map.entry("PHONE", "电话来电"),
+            Map.entry("CUSTOMER", "客服工单"),
+            Map.entry("PATROL", "巡查发现"),
+            Map.entry("MANUAL", "手工登记"),
+            Map.entry("ASSURANCE", "保障任务"),
+            Map.entry("TRANSFER", "转接咨诉"),
+            Map.entry("DOCUMENT", "收发文"),
+            Map.entry("CALL", "来电接入"),
+            Map.entry("COMPLAINT", "投诉工单"));
 
     private final DutyRecordMapper dutyRecordMapper;
     private final SysOrgMapper orgMapper;
