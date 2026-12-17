@@ -66,6 +66,8 @@ public interface DutyScheduleService {
 
     void withdraw(Long scheduleId);
 
+    void delete(Long scheduleId);
+
     /**
      * 按当前时刻解析已发布排班中的当班与下一班及其班组值班长。
      *

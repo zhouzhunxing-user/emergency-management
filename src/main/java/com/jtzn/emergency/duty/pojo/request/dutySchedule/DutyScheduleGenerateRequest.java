@@ -35,7 +35,7 @@ public class DutyScheduleGenerateRequest {
     @Max(value = 31, message = "每班连续天数不能大于 31")
     private Integer daysPerTurn;
 
-    /** 轮转方向：FORWARD 早→中→夜→休；BACKWARD 早→休→夜→中 */
+    /** 轮转方向：FORWARD 按物理时间顺轮（如夜→白→中→休，换班休整≥24h）；BACKWARD 逆轮（用于三班三倒等无轮休组场景） */
     @Pattern(regexp = "FORWARD|BACKWARD", message = "轮转方向不正确")
     private String direction;
 

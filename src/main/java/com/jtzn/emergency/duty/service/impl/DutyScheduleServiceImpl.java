@@ -42,6 +42,7 @@ import com.jtzn.emergency.duty.service.DutyConfigService;
 import com.jtzn.emergency.duty.service.DutyNoticeService;
 import com.jtzn.emergency.duty.service.DutyScheduleService;
 import com.jtzn.emergency.duty.support.DutyGenerateConfig;
+import com.jtzn.emergency.duty.support.DutyTime;
 import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
@@ -285,6 +286,8 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         Map<LocalDate, List<DutyScheduleGenerator.GeneratedCell>> preserved = new LinkedHashMap<>();
         boolean currentMonth = yearMonth.equals(YearMonth.from(today));
         if (schedule == null) {
+            jdbc.update("DELETE FROM emg_duty_schedule WHERE org_id = :orgId AND schedule_month = :month AND deleted = 1",
+                    new MapSqlParameterSource("orgId", orgId).addValue("month", month));
             schedule = new DutySchedule();
             schedule.setOrgId(orgId);
             schedule.setScheduleMonth(month);
@@ -364,6 +367,9 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         config.setDaysPerTurn(daysPerTurn);
         config.setDirection(direction);
         config.setInitialTurnOffset(initialTurnOffset);
+        config.setStartGroupId(startGroup.getGroupId());
+        config.setStartShiftId(startShift.getShiftId());
+        config.setStartDay(DutyScheduleGenerator.resolveBaseDay(yearMonth, preserved));
         schedule.setGenerateConfig(config.toJson());
         scheduleMapper.updateById(schedule);
         recordLog(schedule, "GENERATE", null, null, null, null, null, null, null, null, null,
@@ -387,6 +393,12 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         vo.setLockedPastDays(lockedPastDays(targetSchedule, target, today));
         List<DutyShift> active = activeShifts(orgId);
         List<DutyGroup> activeGroups = groups(orgId, true);
+        // 当月已有草稿且存在已锁定历史日期时，优先从昨日（最后锁定日）平滑续接今日及以后，避免接缝处连轴转。
+        if (vo.isExistingDraft() && vo.getLockedPastDays() > 0 && target.equals(YearMonth.from(today))) {
+            if (applyMidMonthContinuation(vo, targetSchedule, target, today, activeGroups)) {
+                return vo;
+            }
+        }
         DutySchedule previous = monthSchedule(orgId, previousMonth);
         if (previous == null) {
             applyRecommendedTemplate(vo, active, activeGroups);
@@ -403,6 +415,55 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         List<DutyGroup> orderedGroups = orderedPreviousGroups(activeGroups, config, usedGroupIds);
         if (previousShifts.isEmpty() || orderedGroups.size() < previousShifts.size()) {
             applyRecommendedTemplate(vo, active, activeGroups);
+            return vo;
+        }
+        // 优先按上月保存的完整生成参数按理论相位推算次月 1 日，避免上月末临时调班带偏下月整月轮转。
+        if (config != null && config.getStartGroupId() != null && config.getStartShiftId() != null
+                && config.getDaysPerTurn() != null
+                && previousShifts.stream().anyMatch(s -> Objects.equals(s.getShiftId(), config.getStartShiftId()))
+                && orderedGroups.stream().anyMatch(g -> Objects.equals(g.getGroupId(), config.getStartGroupId()))) {
+            int daysPerTurn = config.getDaysPerTurn();
+            String direction = resolveInheritedDirection(config, orderedGroups.size(), previousShifts.size());
+            int prevOffset = config.getInitialTurnOffset() == null ? 0 : Math.max(0, config.getInitialTurnOffset());
+            int offset = 0;
+            Long startGroupId = config.getStartGroupId();
+            if (daysPerTurn > 0) {
+                int anchorDay = config.getStartDay() == null ? 1
+                        : Math.min(previousMonth.lengthOfMonth(), Math.max(1, config.getStartDay()));
+                int totalDays = (previousMonth.lengthOfMonth() - anchorDay + 1) + (prevOffset % daysPerTurn);
+                int turns = totalDays / daysPerTurn;
+                offset = totalDays % daysPerTurn;
+                int step = "BACKWARD".equals(direction) ? 1 : -1;
+                int index = indexOfGroup(orderedGroups, config.getStartGroupId());
+                startGroupId = orderedGroups.get(Math.floorMod(index + step * turns, orderedGroups.size())).getGroupId();
+            }
+            final Long resolvedStartGroupId = startGroupId;
+            vo.setInheritedFromPrevious(true);
+            vo.setTemplate(config.getTemplate() != null
+                    ? config.getTemplate() : templateOf(orderedGroups.size(), previousShifts.size(), daysPerTurn));
+            vo.setShiftIds(previousShifts.stream().map(DutyShift::getShiftId).collect(Collectors.toList()));
+            vo.setGroupIds(orderedGroups.stream().map(DutyGroup::getGroupId).collect(Collectors.toList()));
+            vo.setDaysPerTurn(daysPerTurn);
+            vo.setDirection(direction);
+            vo.setStartGroupId(resolvedStartGroupId);
+            vo.setStartShiftId(config.getStartShiftId());
+            vo.setInitialTurnOffset(offset);
+            vo.setNote(noteOf(daysPerTurn, orderedGroups.size(), previousShifts.size()));
+            String nextGroupName = orderedGroups.stream()
+                    .filter(group -> Objects.equals(group.getGroupId(), resolvedStartGroupId))
+                    .map(DutyGroup::getGroupName).findFirst().orElse("起始班组");
+            String shiftName = previousShifts.stream()
+                    .filter(s -> Objects.equals(s.getShiftId(), config.getStartShiftId()))
+                    .map(DutyShift::getShiftName).findFirst().orElse("起始班次");
+            if (daysPerTurn == 0) {
+                vo.setPreviousSummary("已按 " + previousMonth + " 的固定班组延续（" + shiftName + " 仍由" + nextGroupName + "值守）");
+            } else if (offset == 0) {
+                vo.setPreviousSummary("已按 " + previousMonth + " 理论轮转自动承接（" + target.atDay(1) + " 起由"
+                        + nextGroupName + "开启新一轮 " + shiftName + "，不受月末临时调班干扰）");
+            } else {
+                vo.setPreviousSummary("已按 " + previousMonth + " 理论轮转自动承接（" + target.atDay(1) + " " + shiftName
+                        + " 继续由" + nextGroupName + "值守第 " + (offset + 1) + " 天后再换班）");
+            }
             return vo;
         }
         Map<LocalDate, Map<Long, Long>> pattern = new LinkedHashMap<>();
@@ -458,6 +519,72 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
                     + " 将继续第 " + (tailRun + 1) + " 天后再换班）");
         }
         return vo;
+    }
+
+    /** 当月已有锁定历史日期时，按最后锁定日（昨日）推算今日起的无缝衔接参数。 */
+    private boolean applyMidMonthContinuation(DutyScheduleSuggestVO vo, DutySchedule targetSchedule,
+            YearMonth target, LocalDate today, List<DutyGroup> activeGroups) {
+        List<DutyShift> currentShifts = monthShifts(targetSchedule).stream()
+                .filter(shift -> Integer.valueOf(1).equals(shift.getStatus()) && shift.getStartTime() != null
+                        && shift.getEndTime() != null)
+                .collect(Collectors.toList());
+        List<DutyScheduleCell> pastCells = loadCells(targetSchedule).stream()
+                .filter(cell -> cell.getDutyDate().isBefore(today))
+                .collect(Collectors.toList());
+        if (currentShifts.isEmpty() || pastCells.isEmpty()) {
+            return false;
+        }
+        Set<Long> usedGroupIds = pastCells.stream().map(DutyScheduleCell::getGroupId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        DutyGenerateConfig config = DutyGenerateConfig.fromJson(targetSchedule.getGenerateConfig());
+        List<DutyGroup> orderedGroups = orderedPreviousGroups(activeGroups, config, usedGroupIds);
+        if (orderedGroups.size() < currentShifts.size()) {
+            return false;
+        }
+        Map<LocalDate, Map<Long, Long>> pattern = new LinkedHashMap<>();
+        for (DutyScheduleCell cell : pastCells) {
+            pattern.computeIfAbsent(cell.getDutyDate(), key -> new LinkedHashMap<>())
+                    .put(cell.getShiftId(), cell.getGroupId());
+        }
+        LocalDate lastLocked = today.minusDays(1);
+        Map<Long, Long> lastPattern = pattern.getOrDefault(lastLocked, Map.of());
+        List<DutyShift> chronoShifts = DutyScheduleGenerator.chronologicalShifts(currentShifts);
+        DutyShift anchorShift = chronoShifts.get(0);
+        Long anchorGroupId = lastPattern.get(anchorShift.getShiftId());
+        if (anchorGroupId == null || orderedGroups.stream().noneMatch(g -> Objects.equals(g.getGroupId(), anchorGroupId))) {
+            return false;
+        }
+        int run = 0;
+        for (LocalDate d = lastLocked; !d.isBefore(target.atDay(1)); d = d.minusDays(1)) {
+            Map<Long, Long> day = pattern.get(d);
+            if (day == null || !day.equals(lastPattern)) break;
+            run++;
+        }
+        int daysPerTurn = config != null && config.getDaysPerTurn() != null
+                ? config.getDaysPerTurn() : inferDaysPerTurn(pattern, target);
+        String direction = resolveInheritedDirection(config, orderedGroups.size(), currentShifts.size());
+        int offset = 0;
+        Long startGroupId = anchorGroupId;
+        if (daysPerTurn > 0 && run >= daysPerTurn) {
+            int step = "BACKWARD".equals(direction) ? 1 : -1;
+            int index = indexOfGroup(orderedGroups, anchorGroupId);
+            startGroupId = orderedGroups.get(Math.floorMod(index + step, orderedGroups.size())).getGroupId();
+        } else if (daysPerTurn > 0) {
+            offset = run;
+        }
+        vo.setInheritedFromPrevious(true);
+        vo.setTemplate(config != null && config.getTemplate() != null
+                ? config.getTemplate() : templateOf(orderedGroups.size(), currentShifts.size(), daysPerTurn));
+        vo.setShiftIds(currentShifts.stream().map(DutyShift::getShiftId).collect(Collectors.toList()));
+        vo.setGroupIds(orderedGroups.stream().map(DutyGroup::getGroupId).collect(Collectors.toList()));
+        vo.setDaysPerTurn(daysPerTurn);
+        vo.setDirection(direction);
+        vo.setStartGroupId(startGroupId);
+        vo.setStartShiftId(anchorShift.getShiftId());
+        vo.setInitialTurnOffset(offset);
+        vo.setNote(noteOf(daysPerTurn, orderedGroups.size(), currentShifts.size()));
+        vo.setPreviousSummary("已自动衔接至 " + lastLocked + " 排班，仅重新生成 " + today + " 及以后日期");
+        return true;
     }
 
     @Override
@@ -745,7 +872,8 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
 
         Map<Long, DutyGroup> groupMap = groups(orgId, false).stream()
                 .collect(Collectors.toMap(DutyGroup::getGroupId, Function.identity()));
-        DutyScheduleChecks.Result check = checkResult(orgId, month, shiftIds, cells, groupMap, today);
+        Map<Long, DutyGroup> checkGroupMap = overlaySnapshots(groupMap, snapshots(schedule));
+        DutyScheduleChecks.Result check = checkResult(orgId, month, shiftIds, cells, checkGroupMap, today);
         // 只拦截本次调班影响范围内、与当天直接相关的阻塞项，避免其他日期已有问题导致无法逐天修复
         LocalDate adjustDate = request.getDutyDate();
         Set<LocalDate> affectedDates = Set.of(adjustDate, adjustDate.minusDays(1), adjustDate.plusDays(1));
@@ -1080,6 +1208,34 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         log.info("撤回排班：orgId={}，scheduleId={}", schedule.getOrgId(), scheduleId);
     }
 
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long scheduleId) {
+        Long orgId = writableOrgLock();
+        DutySchedule schedule = getSchedule(orgId, scheduleId);
+        if (STATUS_PUBLISHED.equals(schedule.getStatus())) {
+            throw new ServiceException("已发布排班不能删除，请先撤回草稿");
+        }
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
+        YearMonth scheduleMonth = YearMonth.parse(schedule.getScheduleMonth());
+        if (scheduleMonth.isBefore(YearMonth.from(today))) {
+            throw new ServiceException("历史月份排班已归档，不能删除");
+        }
+        if (lockedPastDays(schedule, scheduleMonth, today) > 0) {
+            throw new ServiceException("本月已含历史锁定排班，不能整月删除");
+        }
+        scheduleCellMapper.delete(new LambdaQueryWrapper<DutyScheduleCell>()
+                .eq(DutyScheduleCell::getScheduleId, schedule.getScheduleId()));
+        scheduleShiftMapper.delete(new LambdaQueryWrapper<DutyScheduleShift>()
+                .eq(DutyScheduleShift::getScheduleId, schedule.getScheduleId()));
+        snapshotMapper.delete(new LambdaQueryWrapper<DutyScheduleMemberSnapshot>()
+                .eq(DutyScheduleMemberSnapshot::getScheduleId, schedule.getScheduleId()));
+        recordLog(schedule, "DELETE", null, null, null, null, null, null, null, null, null, "删除月度排班草稿");
+        jdbc.update("DELETE FROM emg_duty_schedule WHERE schedule_id = :id",
+                new MapSqlParameterSource("id", schedule.getScheduleId()));
+        log.info("删除排班草稿：orgId={}，scheduleId={}，month={}", orgId, scheduleId, schedule.getScheduleMonth());
+    }
+
     private DutyScheduleVO buildVO(DutySchedule schedule) {
         Long orgId = schedule.getOrgId();
         List<Long> requiredShiftIds = scheduleShiftIds(schedule);
@@ -1112,7 +1268,9 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         vo.setAssignedSlots(assigned);
         vo.setCoveragePercent(required == 0 ? 0 : Math.round(assigned * 100f / required));
         LocalDate today = LocalDate.now(BUSINESS_ZONE);
-        DutyScheduleChecks.Result check = checkResult(orgId, month, requiredShiftIds, cells, groupMap, today);
+        Map<Long, DutyGroup> checkGroupMap = vo.isPublished() && !snapshots.isEmpty()
+                ? overlaySnapshots(groupMap, snapshots) : groupMap;
+        DutyScheduleChecks.Result check = checkResult(orgId, month, requiredShiftIds, cells, checkGroupMap, today);
         vo.setCells(cells.stream().map(cell -> {
             DutyScheduleCellVO cellVO = new DutyScheduleCellVO();
             cellVO.setDutyDate(cell.getDutyDate());
@@ -1173,6 +1331,12 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
                 new LambdaQueryWrapper<DutyScheduleCell>()
                         .in(DutyScheduleCell::getScheduleId, neighbors.stream().map(DutySchedule::getScheduleId).toList())
                         .in(DutyScheduleCell::getDutyDate, start.minusDays(1), next));
+        Map<Long, Map<Long, DutyGroup>> adjacentGroupsBySchedule = new LinkedHashMap<>();
+        for (DutySchedule neighbor : neighbors) {
+            Map<Long, List<DutyScheduleMemberSnapshot>> neighborSnapshots = snapshots(neighbor);
+            adjacentGroupsBySchedule.put(neighbor.getScheduleId(),
+                    neighborSnapshots.isEmpty() ? groups : overlaySnapshots(groups, neighborSnapshots));
+        }
         Set<Long> ids = new HashSet<>(shiftIds);
         adjacent.forEach(row -> ids.add(row.getShiftId()));
         Map<Long, DutyShift> shiftMap = ids.isEmpty() ? Collections.emptyMap() : shiftMapper.selectBatchIds(ids).stream()
@@ -1197,7 +1361,35 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
                         .eq(DutyAttendanceApplication::getStatus, "APPROVED")
                         .lt(DutyAttendanceApplication::getStartTime, next.plusDays(1).atStartOfDay())
                         .gt(DutyAttendanceApplication::getEndTime, start.atStartOfDay()));
-        return DutyScheduleChecks.analyze(month, shiftIds, shiftMap, cells, adjacent, groups, users, leave, today);
+        return DutyScheduleChecks.analyze(month, shiftIds, shiftMap, cells, adjacent, groups,
+                adjacentGroupsBySchedule, users, leave, today);
+    }
+
+    /** 用已发布排班的人员快照覆盖班组成员视图，确保展示与校验口径一致。 */
+    private Map<Long, DutyGroup> overlaySnapshots(Map<Long, DutyGroup> baseGroups,
+            Map<Long, List<DutyScheduleMemberSnapshot>> snapshots) {
+        if (snapshots == null || snapshots.isEmpty()) {
+            return baseGroups;
+        }
+        Map<Long, DutyGroup> result = new LinkedHashMap<>(baseGroups);
+        snapshots.forEach((groupId, members) -> {
+            if (members == null || members.isEmpty()) return;
+            DutyGroup base = baseGroups.get(groupId);
+            DutyGroup copy = new DutyGroup();
+            copy.setGroupId(groupId);
+            copy.setOrgId(base != null ? base.getOrgId() : members.get(0).getOrgId());
+            copy.setGroupName(members.get(0).getGroupName());
+            copy.setStatus(base != null ? base.getStatus() : 1);
+            copy.setSortOrder(base != null ? base.getSortOrder() : 0);
+            copy.setLeaderId(members.stream().filter(m -> Integer.valueOf(1).equals(m.getIsLeader()))
+                    .map(DutyScheduleMemberSnapshot::getUserId).findFirst().orElse(null));
+            copy.setLeaderName(members.stream().filter(m -> Integer.valueOf(1).equals(m.getIsLeader()))
+                    .map(DutyScheduleMemberSnapshot::getNickName).findFirst().orElse(null));
+            copy.setMemberIds(members.stream().map(DutyScheduleMemberSnapshot::getUserId).collect(Collectors.toList()));
+            copy.setMemberNames(members.stream().map(DutyScheduleMemberSnapshot::getNickName).collect(Collectors.toList()));
+            result.put(groupId, copy);
+        });
+        return result;
     }
 
     private List<DutyScheduleCell> loadCells(DutySchedule schedule) {
@@ -1444,21 +1636,17 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
         };
     }
 
-    /** 班次结束时刻：跨夜班（结束时间不晚于开始时间）结束在次日，其余结束在当日。 */
+    /** 班次结束时刻统一委托 DutyTime 计算。 */
     private LocalDateTime shiftEndDateTime(LocalDate dutyDate, DutyShift shift) {
-        if (shift == null || shift.getStartTime() == null || shift.getEndTime() == null) {
-            return dutyDate.atStartOfDay();
-        }
-        LocalDate endDate = shift.getEndTime().isAfter(shift.getStartTime())
-                ? dutyDate : dutyDate.plusDays(1);
-        return endDate.atTime(shift.getEndTime());
+        return DutyTime.shiftEndDateTime(dutyDate, shift);
     }
 
     private boolean overlaps(LocalDate date, DutyShift shift, DutyAttendanceApplication leave) {
-        if (leave.getStartTime() == null || leave.getEndTime() == null) return false;
-        LocalDate endDate = Integer.valueOf(1).equals(shift.getCrossDay()) ? date.plusDays(1) : date;
+        if (leave.getStartTime() == null || leave.getEndTime() == null || shift == null || shift.getStartTime() == null) {
+            return false;
+        }
         LocalDateTime start = date.atTime(shift.getStartTime());
-        LocalDateTime end = endDate.atTime(shift.getEndTime());
+        LocalDateTime end = DutyTime.shiftEndDateTime(date, shift);
         return start.isBefore(leave.getEndTime()) && leave.getStartTime().isBefore(end);
     }
 
@@ -1570,7 +1758,7 @@ public class DutyScheduleServiceImpl implements DutyScheduleService {
      * @return 班次上下文
      */
     private DutyShiftContextVO buildShiftContext(DutySchedule schedule, LocalDate dutyDate, DutyShift current) {
-        List<DutyShift> shifts = monthShifts(schedule);
+        List<DutyShift> shifts = DutyScheduleGenerator.chronologicalShifts(monthShifts(schedule));
         int index = 0;
         for (int i = 0; i < shifts.size(); i++) {
             if (Objects.equals(shifts.get(i).getShiftId(), current.getShiftId())) {

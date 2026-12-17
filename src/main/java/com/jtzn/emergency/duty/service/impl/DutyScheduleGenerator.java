@@ -2,6 +2,7 @@ package com.jtzn.emergency.duty.service.impl;
 
 import com.jtzn.emergency.duty.entity.DutyGroup;
 import com.jtzn.emergency.duty.entity.DutyShift;
+import com.jtzn.emergency.duty.support.DutyTime;
 
 import java.time.Duration;
 import java.time.LocalDate;
@@ -49,6 +50,23 @@ final class DutyScheduleGenerator {
     }
 
     /**
+     * 计算当月重生成时的轮转起始日号：无保留日期时为 1，存在保留日期时取最大保留日期的次日（上限月末）。
+     */
+    static int resolveBaseDay(YearMonth month, Map<LocalDate, ?> preserved) {
+        if (preserved == null || preserved.isEmpty()) {
+            return 1;
+        }
+        LocalDate maxPreserved = preserved.keySet().stream()
+                .filter(Objects::nonNull)
+                .max(Comparator.naturalOrder())
+                .orElse(null);
+        if (maxPreserved == null) {
+            return 1;
+        }
+        return Math.min(month.lengthOfMonth(), maxPreserved.getDayOfMonth() + 1);
+    }
+
+    /**
      * 生成整月单元格。
      *
      * @param preserved 需要原样保留的日期（当月重生成时 {@code < today} 的历史单元格），键为日期
@@ -69,6 +87,7 @@ final class DutyScheduleGenerator {
         if (daysPerTurn > 0) {
             offset = offset % daysPerTurn;
         }
+        int baseDay = resolveBaseDay(month, preserved);
         List<GeneratedCell> cells = new ArrayList<>();
         for (int day = 1; day <= month.lengthOfMonth(); day++) {
             LocalDate dutyDate = month.atDay(day);
@@ -77,7 +96,7 @@ final class DutyScheduleGenerator {
                 cells.addAll(kept);
                 continue;
             }
-            int turn = daysPerTurn == 0 ? 0 : (day - 1 + offset) / daysPerTurn;
+            int turn = daysPerTurn == 0 ? 0 : (day - baseDay + offset) / daysPerTurn;
             for (int chronoIndex = 0; chronoIndex < chronoShifts.size(); chronoIndex++) {
                 int groupIndex = Math.floorMod(
                         startGroupIndex + chronoIndex - startChronoIndex + step * turn, groupCount);
@@ -134,13 +153,7 @@ final class DutyScheduleGenerator {
     }
 
     private static LocalDateTime endOf(LocalDate date, DutyShift shift) {
-        LocalTime endTime = shift.getEndTime();
-        if (endTime == null) {
-            return date.atTime(shift.getStartTime() == null ? LocalTime.MIN : shift.getStartTime());
-        }
-        boolean crossDay = Integer.valueOf(1).equals(shift.getCrossDay())
-                || (shift.getStartTime() != null && !endTime.isAfter(shift.getStartTime()));
-        return crossDay ? date.plusDays(1).atTime(endTime) : date.atTime(endTime);
+        return DutyTime.shiftEndDateTime(date, shift);
     }
 
     private static Set<Long> people(DutyGroup group) {

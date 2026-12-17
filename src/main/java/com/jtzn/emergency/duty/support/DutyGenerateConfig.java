@@ -37,6 +37,15 @@ public class DutyGenerateConfig {
     /** 跨月承接偏移量 */
     private Integer initialTurnOffset = 0;
 
+    /** 本月生成时的起始班组ID（供次月按理论相位精确承接，不受月末临时调班干扰） */
+    private Long startGroupId;
+
+    /** 本月生成时的起始班次ID */
+    private Long startShiftId;
+
+    /** 本月生成参数的起始日号（默认 1，月中续接重生成时为首个未锁定日号） */
+    private Integer startDay = 1;
+
     public String toJson() {
         try {
             return MAPPER.writeValueAsString(this);

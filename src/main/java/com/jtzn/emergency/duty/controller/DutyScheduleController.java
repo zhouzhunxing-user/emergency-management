@@ -167,4 +167,11 @@ public class DutyScheduleController {
         scheduleService.withdraw(id);
         return ApiResult.ok();
     }
+
+    @DeleteMapping("/{id}")
+    @PreAuthorize("hasAuthority('emg:duty:schedule:edit')")
+    public ApiResult<Void> delete(@PathVariable Long id) {
+        scheduleService.delete(id);
+        return ApiResult.ok();
+    }
 }

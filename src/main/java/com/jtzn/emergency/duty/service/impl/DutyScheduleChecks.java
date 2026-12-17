@@ -5,8 +5,10 @@ import com.jtzn.emergency.duty.entity.DutyGroup;
 import com.jtzn.emergency.duty.entity.DutyScheduleCell;
 import com.jtzn.emergency.duty.entity.DutyShift;
 import com.jtzn.emergency.duty.pojo.response.dutySchedule.DutyScheduleIssueVO;
+import com.jtzn.emergency.duty.support.DutyTime;
 import com.jtzn.emergency.system.entity.SysUser;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
@@ -25,6 +27,7 @@ import java.util.stream.Collectors;
 final class DutyScheduleChecks {
 
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");
+    private static final long SHORT_REST_MINUTES = 8L * 60L;
 
     private DutyScheduleChecks() { }
 
@@ -56,6 +59,16 @@ final class DutyScheduleChecks {
             Map<Long, DutyShift> shifts, List<DutyScheduleCell> cells, List<DutyScheduleCell> adjacentCells,
             Map<Long, DutyGroup> groups, Map<Long, SysUser> users, List<DutyAttendanceApplication> leave,
             LocalDate today) {
+        return analyze(month, requiredShiftIds, shifts, cells, adjacentCells, groups, null, users, leave, today);
+    }
+
+    /**
+     * 执行排班检查，支持按邻居排班 {@code scheduleId} 隔离上下两邻月的已发布人员快照。
+     */
+    static Result analyze(YearMonth month, List<Long> requiredShiftIds,
+            Map<Long, DutyShift> shifts, List<DutyScheduleCell> cells, List<DutyScheduleCell> adjacentCells,
+            Map<Long, DutyGroup> groups, Map<Long, Map<Long, DutyGroup>> adjacentGroupsBySchedule,
+            Map<Long, SysUser> users, List<DutyAttendanceApplication> leave, LocalDate today) {
         List<DutyScheduleIssueVO> issues = new ArrayList<>();
         Map<String, CellLeaveInfo> cellLeaves = new LinkedHashMap<>();
         if (requiredShiftIds.isEmpty()) {
@@ -115,7 +128,10 @@ final class DutyScheduleChecks {
         }
         for (DutyScheduleCell cell : adjacentCells) {
             DutyShift shift = shifts.get(cell.getShiftId());
-            DutyGroup group = groups.get(cell.getGroupId());
+            Map<Long, DutyGroup> neighborGroups = (adjacentGroupsBySchedule != null && cell.getScheduleId() != null)
+                    ? adjacentGroupsBySchedule.getOrDefault(cell.getScheduleId(), groups)
+                    : groups;
+            DutyGroup group = neighborGroups.get(cell.getGroupId());
             if (shift != null && validTime(shift) && group != null) {
                 // 已发布邻月仍有排班义务；班组或班次后来停用不自动解除义务。
                 assignments.add(assignment(slot(cell), shift, group, people(group), true));
@@ -222,6 +238,16 @@ final class DutyScheduleChecks {
                     continue;
                 }
                 if (!b.end().isAfter(a.start())) {
+                    long restMinutes = Duration.between(b.end(), a.start()).toMinutes();
+                    if (restMinutes > 0 && restMinutes < SHORT_REST_MINUTES) {
+                        String restHours = String.format("%.1f", restMinutes / 60d);
+                        addWarning(issues, "SHORT_REST", local.slot(), other.slot(),
+                                local.slot().date() + " " + local.shift().getShiftName() + "换班休整不足",
+                                (sameGroup ? local.group().getGroupName()
+                                        : "共同值班人员（" + shared.size() + "人）")
+                                        + "在 " + label(b) + " 与 " + label(a)
+                                        + " 之间仅休整 " + restHours + " 小时（不足 8 小时），建议调整。");
+                    }
                     continue;
                 }
                 add(issues, "TIME_OVERLAP", local.slot(), other.slot(),
@@ -232,16 +258,16 @@ final class DutyScheduleChecks {
                                 + (other.adjacent() ? "（相邻月已发布）" : "")
                                 + "。请调整本月值班班组。");
             }
-            active.removeIf(b -> b.end().isBefore(a.start()));
+            active.removeIf(b -> !b.end().isAfter(a.start())
+                    && Duration.between(b.end(), a.start()).toMinutes() >= SHORT_REST_MINUTES);
             active.add(a);
         }
     }
 
     private static Assignment assignment(Slot slot, DutyShift shift, DutyGroup group, TreeSet<Long> people,
                                          boolean adjacent) {
-        LocalDate endDate = Integer.valueOf(1).equals(shift.getCrossDay()) ? slot.date().plusDays(1) : slot.date();
         return new Assignment(slot, shift, group, slot.date().atTime(shift.getStartTime()),
-                endDate.atTime(shift.getEndTime()), people, adjacent);
+                DutyTime.shiftEndDateTime(slot.date(), shift), people, adjacent);
     }
 
     private static boolean validTime(DutyShift shift) {
