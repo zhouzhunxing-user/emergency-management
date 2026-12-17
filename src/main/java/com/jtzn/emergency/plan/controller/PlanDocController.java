@@ -35,7 +35,7 @@ public class PlanDocController {
     @Resource
     private PlanDocService planService;
 
-    public record AuditRequest(boolean approved, String remark) {
+    public record AuditRequest(boolean approved, String remark, Boolean publishNow, LocalDate effectiveDate) {
     }
 
     public record PublishRequest(LocalDate effectiveDate) {
@@ -111,7 +111,8 @@ public class PlanDocController {
     @PostMapping("/{id}/approve")
     @PreAuthorize("hasAuthority('plan:doc:approve')")
     public ApiResult<Void> approve(@PathVariable Long id, @RequestBody AuditRequest request) {
-        planService.approve(id, request.approved(), request.remark());
+        planService.approve(id, request.approved(), request.remark(),
+                Boolean.TRUE.equals(request.publishNow()), request.effectiveDate());
         return ApiResult.ok();
     }
 

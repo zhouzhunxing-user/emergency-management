@@ -217,26 +217,48 @@ public class PlanTemplateService {
         validate(request);
         fillJson(request);
         if (request.getTemplateId() == null) {
+            if (publishNow) {
+                if (!support.hasPermission("plan:template:publish")) {
+                    throw new ServiceException("当前账号没有发布模板权限");
+                }
+                if (request.getNodesJson() == null || support.parseList(request.getNodesJson(), PlanNode.class).isEmpty()) {
+                    throw new ServiceException("模板缺少处置流程节点，不能发布");
+                }
+            }
             request.setOrgId(support.currentOrgId());
             // 统一号段发号：原子递增，无需再锁机构行
             request.setTemplateCode(StringUtils.hasText(request.getTemplateCode()) ? request.getTemplateCode()
                     : support.nextNo("MB"));
             request.setVersion(StringUtils.hasText(request.getVersion()) ? request.getVersion() : "V1.0");
-            request.setStatus("DRAFT");
+            request.setStatus(publishNow ? "PUBLISHED" : "DRAFT");
+            if (publishNow && request.getEffectiveDate() == null) {
+                request.setEffectiveDate(LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")));
+            }
             request.setShareScope(normalizeShareScope(request.getShareScope()));
             request.setUsageCount(0);
             request.setOwnerName(support.userName());
             request.setDataSource(StringUtils.hasText(request.getDataSource()) ? request.getDataSource() : "MANUAL");
             templateMapper.insert(request);
-            writeLog(request, "CREATE", "新增模板");
+            if (publishNow) {
+                writeLog(request, "CREATE", "新增模板并直接发布");
+                writeLog(request, "PUBLISH", "新增模板直接发布生效");
+                notifyTemplatePublished(request);
+            } else {
+                writeLog(request, "CREATE", "新增模板");
+            }
             return request.getTemplateId();
         }
         PlanTemplate entity = require(request.getTemplateId());
         if (!Objects.equals(support.currentOrgId(), entity.getOrgId())) {
             throw new ServiceException("只能修改本机构的模板");
         }
-        if (publishNow && !support.hasPermission("plan:template:publish")) {
-            throw new ServiceException("当前账号没有发布模板权限");
+        if (publishNow) {
+            if (!support.hasPermission("plan:template:publish")) {
+                throw new ServiceException("当前账号没有发布模板权限");
+            }
+            if (request.getNodesJson() == null || support.parseList(request.getNodesJson(), PlanNode.class).isEmpty()) {
+                throw new ServiceException("模板缺少处置流程节点，不能发布");
+            }
         }
         request.setOrgId(entity.getOrgId());
         request.setTemplateCode(entity.getTemplateCode());
@@ -283,9 +305,10 @@ public class PlanTemplateService {
             if (wasPublished) {
                 writeLog(request, "UPDATE", "修订已发布模板并保持生效，版本升至 " + request.getVersion());
             } else {
-                writeLog(request, "UPDATE", "修改模板并直接发布，版本升至 " + request.getVersion());
+                writeLog(request, "UPDATE", "修改模板并直接发布，当前版本 " + request.getVersion());
             }
             writeLog(request, "PUBLISH", "修订版本 " + request.getVersion() + " 直接发布生效");
+            notifyTemplatePublished(request);
         } else if (wasPublished) {
             writeLog(request, "UPDATE", "模板修改，版本升至 " + request.getVersion() + "，需重新发布后生效");
         } else if (wasDisabled) {
@@ -317,6 +340,10 @@ public class PlanTemplateService {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }
         writeLog(template, "PUBLISH", "发布模板");
+        notifyTemplatePublished(template);
+    }
+
+    private void notifyTemplatePublished(PlanTemplate template) {
         // P-10：按收件人权限分流跳转路径，避免仅有编制权的用户被带到无权限的模板页
         List<Long> receivers = support.receiversByPermission(template.getOrgId(), "plan:doc:create");
         List<Long> templateViewers = support.receiversByPermission(template.getOrgId(), "plan:template:list");

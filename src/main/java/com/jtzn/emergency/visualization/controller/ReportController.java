@@ -85,7 +85,8 @@ public class ReportController {
     @PostMapping("/{id}/confirm")
     @PreAuthorize("hasAuthority('visual:report:confirm')")
     public ApiResult<Void> confirm(@PathVariable Long id, @RequestBody(required = false) ConfirmReportRequest request) {
-        reportService.confirm(id, request == null ? null : request.getNote());
+        reportService.confirm(id, request == null ? null : request.getNote(),
+                request != null && Boolean.TRUE.equals(request.getArchiveNow()));
         return ApiResult.ok();
     }
 

@@ -629,11 +629,11 @@ public class ResourceLedgerService {
         if (request.getEmergencyOrgId() == null) {
             entity = request;
             entity.setOrgId(support.currentOrgId());
-            entity.setAuditStatus("PENDING");
+            entity.setAuditStatus(auditStatusOnCreate("org"));
             entity.setAuditRemark(null);
             entity.setDataSource("MANUAL");
             orgMapper.insert(entity);
-            notifyAuditPending("org", entity.getEmergencyOrgId(), entity.getOrgName());
+            afterCreateAudit("org", entity.getEmergencyOrgId(), entity.getAuditStatus(), entity.getOrgName());
             log.info("新增应急机构：orgId={}，id={}", entity.getOrgId(), entity.getEmergencyOrgId());
             return entity.getEmergencyOrgId();
         }
@@ -724,9 +724,10 @@ public class ResourceLedgerService {
         }
         if (request.getTeamId() == null) {
             request.setOrgId(support.currentOrgId());
-            request.setAuditStatus("PENDING");
+            request.setAuditStatus(auditStatusOnCreate("team"));
+            request.setAuditRemark(null);
             teamMapper.insert(request);
-            notifyAuditPending("team", request.getTeamId(), request.getTeamName());
+            afterCreateAudit("team", request.getTeamId(), request.getAuditStatus(), request.getTeamName());
             return request.getTeamId();
         }
         RescueTeam entity = requireTeam(request.getTeamId());
@@ -789,12 +790,12 @@ public class ResourceLedgerService {
         }
         if (request.getStaffId() == null) {
             request.setOrgId(support.currentOrgId());
-            request.setAuditStatus("PENDING");
+            request.setAuditStatus(auditStatusOnCreate("staff"));
             request.setAuditRemark(null);
             request.setDataSource("MANUAL");
             request.setTaskBusy(0);
             staffMapper.insert(request);
-            notifyAuditPending("staff", request.getStaffId(), request.getStaffName());
+            afterCreateAudit("staff", request.getStaffId(), request.getAuditStatus(), request.getStaffName());
             return request.getStaffId();
         }
         RescueStaff entity = requireStaff(request.getStaffId());
@@ -1305,10 +1306,11 @@ public class ResourceLedgerService {
         }
         if (request.getExpertId() == null) {
             request.setOrgId(support.currentOrgId());
-            request.setAuditStatus("PENDING");
+            request.setAuditStatus(auditStatusOnCreate("expert"));
+            request.setAuditRemark(null);
             request.setDataSource("MANUAL");
             expertMapper.insert(request);
-            notifyAuditPending("expert", request.getExpertId(), request.getExpertName());
+            afterCreateAudit("expert", request.getExpertId(), request.getAuditStatus(), request.getExpertName());
             return request.getExpertId();
         }
         EmergencyExpert entity = requireExpert(request.getExpertId());
@@ -1345,9 +1347,10 @@ public class ResourceLedgerService {
         }
         if (request.getCompanyId() == null) {
             request.setOrgId(support.currentOrgId());
-            request.setAuditStatus("PENDING");
+            request.setAuditStatus(auditStatusOnCreate("company"));
+            request.setAuditNote(null);
             companyMapper.insert(request);
-            notifyAuditPending("company", request.getCompanyId(), request.getCompanyName());
+            afterCreateAudit("company", request.getCompanyId(), request.getAuditStatus(), request.getCompanyName());
             return request.getCompanyId();
         }
         TransportCompany entity = requireCompany(request.getCompanyId());
@@ -1405,10 +1408,11 @@ public class ResourceLedgerService {
         }
         if (entity == null) {
             request.setOrgId(support.currentOrgId());
-            request.setAuditStatus("PENDING");
+            request.setPlate(request.getPlate().strip());
+            request.setAuditStatus(auditStatusOnCreate("vehicle"));
             request.setAuditRemark(null);
             vehicleMapper.insert(request);
-            notifyAuditPending("vehicle", request.getVehicleId(), request.getPlate());
+            afterCreateAudit("vehicle", request.getVehicleId(), request.getAuditStatus(), request.getPlate());
             return request.getVehicleId();
         }
         vehicleMapper.update(null, new LambdaUpdateWrapper<TransportVehicle>()
@@ -1452,9 +1456,10 @@ public class ResourceLedgerService {
                 request.setPhone(null);
             }
             request.setOrgId(support.currentOrgId());
-            request.setAuditStatus("PENDING");
+            request.setAuditStatus(auditStatusOnCreate("driver"));
+            request.setAuditRemark(null);
             driverMapper.insert(request);
-            notifyAuditPending("driver", request.getDriverId(), request.getDriverName());
+            afterCreateAudit("driver", request.getDriverId(), request.getAuditStatus(), request.getDriverName());
             return request.getDriverId();
         }
         TransportDriver entity = requireDriver(request.getDriverId());
@@ -1619,6 +1624,33 @@ public class ResourceLedgerService {
                     .build());
         } catch (RuntimeException ex) {
             log.warn("资源台账待审通知失败：type={}，id={}", type, id, ex);
+        }
+    }
+
+    /**
+     * 台账新建时判定审核状态：具备对应审核权人员新建记录直接生效，免除“自己审自己”。
+     *
+     * @param type 台账类型
+     * @return 初始审核状态
+     */
+    private String auditStatusOnCreate(String type) { 
+        return support.hasPermission(AUDIT_PERMISSIONS.get(type)) ? "APPROVED" : "PENDING";
+    }
+
+    /**
+     * 台账新建后处理审核留痕或待审提醒。
+     *
+     * @param type        台账类型
+     * @param id          对象ID
+     * @param auditStatus 初始审核状态
+     * @param itemName    对象名称
+     */
+    private void afterCreateAudit(String type, Long id, String auditStatus, String itemName) {
+        if ("APPROVED".equals(auditStatus)) {
+            writeAuditApproval(type, id, itemName, "NEW", "APPROVED",
+                    "有审核权人员新建记录，系统自动审核通过");
+        } else {
+            notifyAuditPending(type, id, itemName);
         }
     }
 

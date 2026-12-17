@@ -373,7 +373,15 @@ public class PlanDocService {
 
     @Transactional(rollbackFor = Exception.class)
     public void approve(Long id, boolean approved, String remark) {
+        approve(id, approved, remark, false, null);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void approve(Long id, boolean approved, String remark, boolean publishNow, LocalDate effectiveDate) {
         support.assertLocalWrite();
+        if (approved && publishNow && !support.hasPermission("plan:doc:publish")) {
+            throw new org.springframework.security.access.AccessDeniedException("当前账号没有发布预案权限");
+        }
         PlanDoc doc = requireLocal(id);
         if (!"PENDING".equals(doc.getStatus())) {
             throw new ServiceException("该预案不在待审核状态");
@@ -395,6 +403,10 @@ public class PlanDocService {
         doc.setStatus(targetStatus);
         writeVersion(doc, approved ? "APPROVE" : "REJECT", approved ? "审核通过，待发布" : "审核退回：" + safe(remark));
         writeApproval(doc, approved ? "APPROVE" : "REJECT", "PENDING", targetStatus, remark);
+        if (approved && publishNow) {
+            publish(id, effectiveDate);
+            return;
+        }
         support.notifyToUser(doc.getOrgId(), doc.getOwnerId(), "PLAN_APPROVE_RESULT", "PLAN_DOC", doc.getPlanId(),
                 "/plan/library", "PLAN_APPROVE:%d:%s:%d".formatted(doc.getPlanId(), doc.getVersion(), System.currentTimeMillis()),
                 support.vars("orgName", support.orgName(doc.getOrgId()), "planName", doc.getPlanName(),

@@ -1173,6 +1173,35 @@ public class EvalTaskService {
         writeEvalApproval(task, "CANCEL", task.getStatus(), "CANCELLED", reason);
     }
 
+    /**
+     * 逻辑删除已取消的评估任务，清理关联评分草稿。
+     *
+     * @param taskId 任务ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long taskId) {
+        EvalTask task = requireLocalTask(taskId);
+        if (!"CANCELLED".equals(task.getStatus())) {
+            throw new ServiceException("只有已取消的评估任务可以删除");
+        }
+        Report linkedReport = task.getReportId() == null ? null : reportMapper.selectById(task.getReportId());
+        if (linkedReport != null && Set.of("CONFIRMED", "ARCHIVED").contains(linkedReport.getStatus())) {
+            throw new ServiceException("关联报告已确认或归档，不能删除该任务");
+        }
+        Long protectedReportCount = reportMapper.selectCount(new LambdaQueryWrapper<Report>()
+                .eq(Report::getRelatedType, "EVAL_TASK")
+                .eq(Report::getRelatedId, taskId)
+                .in(Report::getStatus, Set.of("CONFIRMED", "ARCHIVED")));
+        if (protectedReportCount != null && protectedReportCount > 0) {
+            throw new ServiceException("关联报告已确认或归档，不能删除该任务");
+        }
+        if (linkedReport != null) {
+            reportService.deleteDraft(linkedReport.getReportId());
+        }
+        scoreMapper.delete(new LambdaQueryWrapper<EvalScore>().eq(EvalScore::getTaskId, taskId));
+        taskMapper.deleteById(taskId);
+    }
+
     public String export(Long taskId) {
         EvalTask task = requireReadable(taskId);
         List<EvalIndicator> dimensions = systemDimensions(task.getIndicatorSystemId());

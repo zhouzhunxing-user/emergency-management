@@ -1,6 +1,7 @@
 package com.jtzn.emergency.resource.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.jtzn.emergency.common.entity.BaseEntity;
@@ -36,4 +37,7 @@ public class KnowledgeDoc extends BaseEntity {
     private String reviewer;
     private String reviewNote;
     private LocalDateTime publishTime;
+    /** 仅请求参数：具备审核权限的人员保存时是否直接发布 */
+    @TableField(exist = false)
+    private Boolean publishNow;
 }

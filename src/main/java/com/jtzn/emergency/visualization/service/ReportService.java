@@ -20,6 +20,7 @@ import com.jtzn.emergency.evaluation.mapper.EvalReplayMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalReplayNodeMapper;
 import com.jtzn.emergency.evaluation.mapper.EvalTaskMapper;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysOrg;
 import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
@@ -34,6 +35,7 @@ import com.jtzn.emergency.visualization.pojo.request.ReportEditRequest;
 import com.jtzn.emergency.visualization.pojo.request.ReportPageQuery;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -483,6 +485,21 @@ public class ReportService {
      */
     @Transactional(rollbackFor = Exception.class)
     public void confirm(Long reportId, String note) {
+        confirm(reportId, note, false);
+    }
+
+    /**
+     * 审核确认报告，支持在具备归档权限时同事务直接归档。
+     *
+     * @param reportId   报告ID
+     * @param note       确认意见
+     * @param archiveNow 是否确认后立即归档
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void confirm(Long reportId, String note, boolean archiveNow) {
+        if (archiveNow && !SecurityUtils.hasAuthority("visual:report:archive")) {
+            throw new AccessDeniedException("缺少报告归档权限，无法在确认时直接归档");
+        }
         Report report = requireEditable(reportId);
         if (!"DRAFT".equals(report.getStatus())) {
             throw new ServiceException("只有草稿报告可以审核确认");
@@ -501,7 +518,11 @@ public class ReportService {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }
         writeReportApproval(report, "APPROVE", "DRAFT", "CONFIRMED", note);
-        notifyReportFlow(report, "已审核确认", "CONFIRMED", reportEditors(report), false);
+        if (archiveNow) {
+            archive(reportId);
+        }
+        notifyReportFlow(report, archiveNow ? "已审核确认并归档" : "已审核确认", archiveNow ? "ARCHIVED" : "CONFIRMED",
+                reportEditors(report), false);
     }
 
     /**

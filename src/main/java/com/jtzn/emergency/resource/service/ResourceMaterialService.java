@@ -696,6 +696,7 @@ public class ResourceMaterialService {
             row.put("eventTitle", eventTitle(events.get(item.getEventId())));
             row.put("supplier", item.getSupplier());
             row.put("operator", item.getOperator());
+            row.put("applicantId", item.getApplicantId());
             row.put("moveTime", item.getMoveTime());
             row.put("status", item.getStatus());
             row.put("dataSource", item.getDataSource());
@@ -830,6 +831,69 @@ public class ResourceMaterialService {
             notifyLowStock(materialMapper.selectById(move.getMaterialId()));
         }
         log.info("出入库审批：moveId={}，approved={}", moveId, approved);
+    }
+
+    /**
+     * 撤回待审批的出入库单（PENDING -> CANCELLED），不动库存。
+     *
+     * @param moveId 出入库单ID
+     * @param reason 撤回原因（可选）
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void cancelMove(Long moveId, String reason) {
+        support.assertLocalWrite();
+        ResourceStockMove move = moveMapper.selectById(moveId);
+        if (move == null || !support.currentOrgId().equals(move.getOrgId())) {
+            throw new ServiceException("出入库单不存在或无权操作");
+        }
+        if (!"PENDING".equals(move.getStatus())) {
+            throw new ServiceException("只有待审批的出入库单可以撤回");
+        }
+        boolean isApplicant = move.getApplicantId() != null && Objects.equals(support.userId(), move.getApplicantId());
+        if (!isApplicant && !support.hasPermission("resource:stock:approve")) {
+            throw new AccessDeniedException("仅发起人或具备审批权限的人员可撤回该单据");
+        }
+        String trimmedReason = StringUtils.hasText(reason) ? reason.strip() : "发起人撤回";
+        String nextNote = appendRemark(move.getNote(), "撤回：" + trimmedReason);
+        int claimed = moveMapper.update(null, new LambdaUpdateWrapper<ResourceStockMove>()
+                .eq(ResourceStockMove::getMoveId, moveId)
+                .eq(ResourceStockMove::getStatus, "PENDING")
+                .set(ResourceStockMove::getStatus, "CANCELLED")
+                .set(ResourceStockMove::getNote, nextNote));
+        if (claimed != 1) {
+            throw new ServiceException("该单据状态已变更，请刷新重试");
+        }
+        String moveTitle = switch (move.getMoveType()) {
+            case "IN" -> "入库单";
+            case "OUT" -> "出库单";
+            default -> move.getMoveType() + " 出入库单";
+        };
+        writeStockApproval("STOCK_MOVE", move.getMoveId(), move.getMoveNo(), moveTitle,
+                "PENDING", "CANCELLED", trimmedReason);
+        log.info("出入库单撤回：moveId={}，operator={}", moveId, support.userName());
+    }
+
+    /**
+     * 逻辑删除已驳回或已撤回的出入库废单；已通过和待审批单据严禁删除。
+     *
+     * @param moveId 出入库单ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteMove(Long moveId) {
+        support.assertLocalWrite();
+        ResourceStockMove move = moveMapper.selectById(moveId);
+        if (move == null || !support.currentOrgId().equals(move.getOrgId())) {
+            throw new ServiceException("出入库单不存在或无权操作");
+        }
+        if (!Set.of("REJECTED", "CANCELLED").contains(move.getStatus())) {
+            throw new ServiceException("仅已驳回或已撤回的出入库单可删除");
+        }
+        boolean isApplicant = move.getApplicantId() != null && Objects.equals(support.userId(), move.getApplicantId());
+        if (!isApplicant && !support.hasPermission("resource:stock:approve")) {
+            throw new AccessDeniedException("仅发起人或具备审批权限的人员可删除该废单");
+        }
+        moveMapper.deleteById(moveId);
+        log.info("出入库废单删除：moveId={}，status={}，operator={}", moveId, move.getStatus(), support.userName());
     }
 
     // ------------------------------------------------------------------ 调拨
@@ -1734,6 +1798,27 @@ public class ResourceMaterialService {
     }
 
     /**
+     * 逻辑删除草稿或已驳回的盘点单；待审批与已调账的正式盘点单禁止删除。
+     *
+     * @param checkId 盘点单ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteCheck(Long checkId) {
+        support.assertLocalWrite();
+        ResourceStockCheck check = checkMapper.selectById(checkId);
+        if (check == null || !support.currentOrgId().equals(check.getOrgId())) {
+            throw new ServiceException("盘点单不存在或无权操作");
+        }
+        if (!Set.of("DRAFT", "REJECTED").contains(check.getStatus())) {
+            throw new ServiceException("仅草稿或已驳回的盘点单可删除");
+        }
+        checkItemMapper.delete(new LambdaQueryWrapper<ResourceStockCheckItem>()
+                .eq(ResourceStockCheckItem::getCheckId, checkId));
+        checkMapper.deleteById(checkId);
+        log.info("盘点废单删除：checkId={}，status={}，operator={}", checkId, check.getStatus(), support.userName());
+    }
+
+    /**
      * 物资低库存预警：出库、调拨出库、盘点调账生效后，库存跌破预警线立即推送站内信。
      * <p>
      * 接收人取「物资入库」或「物资编辑」权限的并集；去重键按物资+当天，
@@ -1840,6 +1925,8 @@ public class ResourceMaterialService {
                 .build();
         if ("ACCEPTED".equals(toStatus) || "ADJUSTED".equals(toStatus)) {
             approvalPort.approve(cmd);
+        } else if ("CANCELLED".equals(toStatus)) {
+            approvalPort.cancel(cmd);
         } else {
             approvalPort.reject(cmd);
         }

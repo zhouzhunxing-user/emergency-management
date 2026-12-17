@@ -10,6 +10,7 @@ import com.jtzn.emergency.evaluation.service.EvalLossService;
 import jakarta.annotation.Resource;
 import com.jtzn.emergency.evaluation.support.EvalPermissions;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -143,6 +144,13 @@ public class EvalLossController {
     public ApiResult<Void> updateReward(@PathVariable Long id,
                                         @RequestBody EvalLossService.RewardRequest request) {
         lossService.updateReward(id, request);
+        return ApiResult.ok();
+    }
+
+    @DeleteMapping("/rewards/{id}")
+    @PreAuthorize("hasAuthority('eval:reward:edit')")
+    public ApiResult<Void> deleteReward(@PathVariable Long id) {
+        lossService.deleteReward(id);
         return ApiResult.ok();
     }
 

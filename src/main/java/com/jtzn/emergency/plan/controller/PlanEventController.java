@@ -11,6 +11,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -149,6 +150,13 @@ public class PlanEventController {
     @PreAuthorize("hasAnyAuthority('plan:event:close', 'plan:event:confirm', 'plan:event:create')")
     public ApiResult<Void> cancel(@PathVariable Long id, @RequestBody CancelRequest request) {
         eventService.cancel(id, request == null ? null : request.reason());
+        return ApiResult.ok();
+    }
+
+    @DeleteMapping("/{id}")
+    @PreAuthorize("hasAnyAuthority('plan:event:close', 'plan:event:confirm', 'plan:event:create')")
+    public ApiResult<Void> delete(@PathVariable Long id) {
+        eventService.delete(id);
         return ApiResult.ok();
     }
 

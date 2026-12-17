@@ -109,24 +109,73 @@ public class ResourceKnowledgeService {
         if (!StringUtils.hasText(request.getCategory())) {
             throw new ServiceException("请选择文献分类");
         }
+        boolean hasReviewPerm = support.hasPermission("resource:knowledge:review");
         if (request.getDocId() == null) {
+            boolean directPublish = hasReviewPerm && Boolean.TRUE.equals(request.getPublishNow());
             request.setOrgId(support.currentOrgId());
             request.setOwnerName(support.userName());
             request.setVersion(StringUtils.hasText(request.getVersion()) ? request.getVersion() : "V1.0");
-            request.setDocStatus("DRAFT");
             request.setDownloads(0);
             request.setDataSource("MANUAL");
-            docMapper.insert(request);
-            appendVersion(request, "首次建档", "DRAFT");
+            if (directPublish) {
+                request.setDocStatus("PUBLISHED");
+                request.setShared(Integer.valueOf(1).equals(request.getShared()) ? 1 : 0);
+                request.setReviewer(support.userName());
+                request.setReviewNote("有审核权人员新建并直接发布");
+                request.setPublishTime(LocalDateTime.now(BUSINESS_ZONE));
+                docMapper.insert(request);
+                appendVersion(request, "首次建档并发布", "PUBLISHED");
+                writeDocApproval(request, "APPROVE", "NEW", "PUBLISHED", "有审核权人员新建并直接发布");
+            } else {
+                request.setDocStatus("DRAFT");
+                request.setShared(0);
+                request.setReviewer(null);
+                request.setReviewNote(null);
+                request.setPublishTime(null);
+                docMapper.insert(request);
+                appendVersion(request, "首次建档", "DRAFT");
+            }
             return request.getDocId();
         }
         KnowledgeDoc entity = requireDoc(request.getDocId());
         if ("PENDING".equals(entity.getDocStatus())) {
             throw new ServiceException("待审核文献不能直接编辑，请等待审核完成");
         }
-        // 白名单更新：只允许改内容字段，客户端不能覆盖 downloads/publishTime/dataSource 等系统字段
-        String version = "PUBLISHED".equals(entity.getDocStatus())
-                ? nextVersion(entity.getVersion()) : entity.getVersion();
+        String oldStatus = entity.getDocStatus();
+        boolean wasPublished = "PUBLISHED".equals(oldStatus);
+        boolean directPublish = hasReviewPerm && (wasPublished || Boolean.TRUE.equals(request.getPublishNow()));
+        // 白名单更新：只允许改内容字段，客户端不能覆盖 downloads/dataSource 等系统字段
+        String version = wasPublished ? nextVersion(entity.getVersion()) : entity.getVersion();
+        if (directPublish) {
+            int nextShared = request.getShared() != null
+                    ? (Integer.valueOf(1).equals(request.getShared()) ? 1 : 0)
+                    : (Integer.valueOf(1).equals(entity.getShared()) ? 1 : 0);
+            LocalDateTime publishTime = entity.getPublishTime() != null
+                    ? entity.getPublishTime()
+                    : LocalDateTime.now(BUSINESS_ZONE);
+            String reviewNote = wasPublished
+                    ? "有审核权人员修订已发布文献，自动复核保持发布"
+                    : "有审核权人员保存并直接发布";
+            docMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KnowledgeDoc>()
+                    .eq(KnowledgeDoc::getDocId, entity.getDocId())
+                    .set(KnowledgeDoc::getTitle, request.getTitle())
+                    .set(KnowledgeDoc::getCategory, request.getCategory())
+                    .set(KnowledgeDoc::getTags, request.getTags())
+                    .set(KnowledgeDoc::getSummary, request.getSummary())
+                    .set(KnowledgeDoc::getContent, request.getContent())
+                    .set(KnowledgeDoc::getDocStatus, "PUBLISHED")
+                    .set(KnowledgeDoc::getVersion, version)
+                    .set(KnowledgeDoc::getReviewer, support.userName())
+                    .set(KnowledgeDoc::getReviewNote, reviewNote)
+                    .set(KnowledgeDoc::getPublishTime, publishTime)
+                    .set(KnowledgeDoc::getShared, nextShared));
+            entity.setTitle(request.getTitle());
+            entity.setVersion(version);
+            entity.setDocStatus("PUBLISHED");
+            appendVersion(entity, wasPublished ? "修订并保持发布" : "保存并发布", "PUBLISHED");
+            writeDocApproval(entity, "APPROVE", oldStatus, "PUBLISHED", reviewNote);
+            return entity.getDocId();
+        }
         docMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KnowledgeDoc>()
                 .eq(KnowledgeDoc::getDocId, entity.getDocId())
                 .set(KnowledgeDoc::getTitle, request.getTitle())

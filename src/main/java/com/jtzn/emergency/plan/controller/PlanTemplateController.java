@@ -65,9 +65,10 @@ public class PlanTemplateController {
 
     @PostMapping
     @PreAuthorize("hasAuthority('plan:template:create')")
-    public ApiResult<Long> add(@RequestBody PlanTemplate request) {
+    public ApiResult<Long> add(@RequestBody PlanTemplate request,
+                               @RequestParam(defaultValue = "false") boolean publishNow) {
         request.setTemplateId(null);
-        return ApiResult.ok(planTemplateService.save(request));
+        return ApiResult.ok(planTemplateService.save(request, publishNow));
     }
 
     @PutMapping

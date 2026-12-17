@@ -212,6 +212,21 @@ public class ResourceMaterialController {
         return ApiResult.ok();
     }
 
+    @PostMapping("/moves/{id}/cancel")
+    @PreAuthorize("hasAnyAuthority('resource:stock:in', 'resource:stock:out', 'resource:stock:approve')")
+    public ApiResult<Void> cancelMove(@PathVariable Long id,
+                                      @RequestBody(required = false) Map<String, String> body) {
+        materialService.cancelMove(id, body == null ? null : body.get("reason"));
+        return ApiResult.ok();
+    }
+
+    @DeleteMapping("/moves/{id}")
+    @PreAuthorize("hasAnyAuthority('resource:stock:in', 'resource:stock:out', 'resource:stock:approve')")
+    public ApiResult<Void> deleteMove(@PathVariable Long id) {
+        materialService.deleteMove(id);
+        return ApiResult.ok();
+    }
+
     // ------------------------------------------------------------------ 调拨
 
     @GetMapping("/transfers/supplyOptions")
@@ -344,6 +359,13 @@ public class ResourceMaterialController {
     @PreAuthorize("hasAuthority('resource:check:approve')")
     public ApiResult<Void> auditCheck(@PathVariable Long id, @RequestBody AuditRequest request) {
         materialService.approveCheck(id, request.approved(), request.remark());
+        return ApiResult.ok();
+    }
+
+    @DeleteMapping("/checks/{id}")
+    @PreAuthorize("hasAnyAuthority('resource:check:create', 'resource:check:approve')")
+    public ApiResult<Void> deleteCheck(@PathVariable Long id) {
+        materialService.deleteCheck(id);
         return ApiResult.ok();
     }
 

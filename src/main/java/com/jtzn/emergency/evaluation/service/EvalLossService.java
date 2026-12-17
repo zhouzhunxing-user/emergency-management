@@ -826,6 +826,22 @@ public class EvalLossService {
         writeLog(reward, "EDIT", "PENDING", "PENDING", null);
     }
 
+    /**
+     * 逻辑删除待确认的奖励或责任建议。
+     *
+     * @param rewardId 建议ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteReward(Long rewardId) {
+        EvalReward reward = requireReward(rewardId);
+        requireRewardWritable(reward.getTaskId());
+        if (!"PENDING".equals(reward.getStatus())) {
+            throw new ServiceException("只有待确认的建议可以删除");
+        }
+        rewardMapper.deleteById(rewardId);
+        writeLog(reward, "DELETE", "PENDING", "DELETED", null);
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public void confirmReward(Long rewardId, String note) {
         EvalReward reward = requireReward(rewardId);

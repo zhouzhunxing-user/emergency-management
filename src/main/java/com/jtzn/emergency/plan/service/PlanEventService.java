@@ -958,6 +958,45 @@ public class PlanEventService {
     }
 
     /**
+     * 逻辑删除已作废（误报）事件；未作废或已产生实际物资流转/案例模板沉淀的事件禁止删除。
+     *
+     * @param eventId 事件ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long eventId) {
+        support.assertLocalWrite();
+        PlanEvent event = requireLocal(eventId);
+        if (!"CANCELED".equals(event.getStatus())) {
+            throw new ServiceException("仅已作废的事件可删除");
+        }
+        long acceptedMoves = moveMapper.selectCount(new LambdaQueryWrapper<
+                        com.jtzn.emergency.resource.entity.ResourceStockMove>()
+                .eq(com.jtzn.emergency.resource.entity.ResourceStockMove::getEventId, eventId)
+                .eq(com.jtzn.emergency.resource.entity.ResourceStockMove::getStatus, "ACCEPTED"));
+        if (acceptedMoves > 0) {
+            throw new ServiceException("该事件已关联生效的物资出入库单，不能删除");
+        }
+        long activeTransfers = resourceTransferMapper.selectCount(new LambdaQueryWrapper<
+                        com.jtzn.emergency.resource.entity.ResourceTransfer>()
+                .eq(com.jtzn.emergency.resource.entity.ResourceTransfer::getEventId, eventId)
+                .in(com.jtzn.emergency.resource.entity.ResourceTransfer::getStatus,
+                        List.of("OUTBOUND", "SIGNED", "RETURNED")));
+        if (activeTransfers > 0) {
+            throw new ServiceException("该事件已关联出库或签收的物资调拨单，不能删除");
+        }
+        long cases = caseMapper.selectCount(new LambdaQueryWrapper<PlanCase>()
+                .eq(PlanCase::getSourceEventId, eventId));
+        long templates = templateMapper.selectCount(new LambdaQueryWrapper<PlanTemplate>()
+                .eq(PlanTemplate::getSourceEventId, eventId));
+        if (cases + templates > 0) {
+            throw new ServiceException("该事件已沉淀为案例或模板，不能删除");
+        }
+        disposalMapper.delete(new LambdaQueryWrapper<PlanDisposal>()
+                .eq(PlanDisposal::getEventId, eventId));
+        eventMapper.deleteById(eventId);
+    }
+
+    /**
      * R-10：事件误报作废时联动止血在途资源单据，避免作废事件继续占用/消耗物资。
      * <p>① 待审批出入库单直接驳回；② 待审批/已审批未出库的调拨单取消并补一条流转日志。</p>
      *
