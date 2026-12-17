@@ -51,6 +51,7 @@ import com.jtzn.emergency.system.pojo.response.UserOption;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import com.jtzn.emergency.utils.PageUtils;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
@@ -126,6 +127,9 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     private final com.jtzn.emergency.duty.mapper.DutyAssuranceTaskMapper assuranceTaskMapper;
     private final com.jtzn.emergency.duty.mapper.DutyTransferTaskMapper transferTaskMapper;
     private final DutyDocumentService documentService;
+
+    @Autowired(required = false)
+    private com.jtzn.emergency.duty.mapper.DutyComplaintMapper complaintMapper;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -1004,6 +1008,29 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
                             .isNotNull(DutyHandoverItem::getRecordId))
                     .stream().map(DutyHandoverItem::getRecordId).collect(Collectors.toSet()));
         }
+        // 外置模块（投诉工单/转接咨诉/保障任务）由各自专用采集方法汇总，信息记录镜像在此过滤以实现交接班零重复
+        Set<String> mirroredSources = Set.of("CUSTOMER", "TRANSFER", "ASSURANCE");
+        Set<Long> externalLinkedRecordIds = new HashSet<>();
+        if (complaintMapper != null) {
+            List<com.jtzn.emergency.duty.entity.DutyComplaint> openTickets = complaintMapper.selectList(
+                    new LambdaQueryWrapper<com.jtzn.emergency.duty.entity.DutyComplaint>()
+                            .eq(com.jtzn.emergency.duty.entity.DutyComplaint::getOrgId, handover.getOrgId())
+                            .notIn(com.jtzn.emergency.duty.entity.DutyComplaint::getStatus, List.of("CLOSED", "CANCELLED"))
+                            .isNotNull(com.jtzn.emergency.duty.entity.DutyComplaint::getRecordId));
+            if (openTickets != null) {
+                openTickets.forEach(ticket -> externalLinkedRecordIds.add(ticket.getRecordId()));
+            }
+        }
+        if (transferTaskMapper != null) {
+            List<com.jtzn.emergency.duty.entity.DutyTransferTask> openTransfers = transferTaskMapper.selectList(
+                    new LambdaQueryWrapper<com.jtzn.emergency.duty.entity.DutyTransferTask>()
+                            .eq(com.jtzn.emergency.duty.entity.DutyTransferTask::getOrgId, handover.getOrgId())
+                            .notIn(com.jtzn.emergency.duty.entity.DutyTransferTask::getStatus, List.of("CLOSED", "CANCELLED"))
+                            .isNotNull(com.jtzn.emergency.duty.entity.DutyTransferTask::getRecordId));
+            if (openTransfers != null) {
+                openTransfers.forEach(task -> externalLinkedRecordIds.add(task.getRecordId()));
+            }
+        }
         List<DutyRecord> records = recordMapper.selectList(new LambdaQueryWrapper<DutyRecord>()
                 .eq(DutyRecord::getOrgId, handover.getOrgId())
                 .in(DutyRecord::getRecordStatus, List.of("PENDING", "PROCESSING", "PENDING_REVIEW"))
@@ -1013,7 +1040,9 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         int focus = 0;
         int total = 0;
         for (DutyRecord record : records) {
-            if (claimedRecordIds.contains(record.getRecordId())) {
+            if (claimedRecordIds.contains(record.getRecordId())
+                    || mirroredSources.contains(record.getSource())
+                    || externalLinkedRecordIds.contains(record.getRecordId())) {
                 continue;
             }
             DutyHandoverItem item = new DutyHandoverItem();
@@ -1048,6 +1077,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         total += collectOpenAssuranceTasks(handover, activeIds, sortAfterPatrol);
         sortAfterPatrol = sort + total;
         total += collectOpenTransfers(handover, activeIds, sortAfterPatrol);
+        sortAfterPatrol = sort + total;
+        total += collectOpenComplaints(handover, activeIds, sortAfterPatrol);
         sortAfterPatrol = sort + total;
         total += collectPendingDocuments(handover, activeIds, sortAfterPatrol);
         handover.setItemTotal(total);
@@ -1204,6 +1235,51 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             item.setCheckedFlag(false);
             item.setRemark(task.getDueAt() == null ? "转接咨诉未闭环"
                     : "时限 " + task.getDueAt().format(DateTimeFormatter.ofPattern("MM-dd HH:mm")) + "，尚未闭环");
+            item.setSortOrder(sortOrder++);
+            item.setCreateTime(now);
+            itemMapper.insert(item);
+            count++;
+        }
+        return count;
+    }
+
+    /**
+     * 未关闭/未作废的投诉工单一并交班。
+     */
+    private int collectOpenComplaints(DutyHandover handover, Set<Long> activeHandoverIds, int sortOrder) {
+        if (complaintMapper == null) {
+            return 0;
+        }
+        Set<Long> claimed = activeHandoverIds.isEmpty() ? Set.of()
+                : itemMapper.selectList(new LambdaQueryWrapper<DutyHandoverItem>()
+                        .in(DutyHandoverItem::getHandoverId, activeHandoverIds)
+                        .eq(DutyHandoverItem::getSource, "COMPLAINT")
+                        .isNotNull(DutyHandoverItem::getSourceRefId))
+                .stream().map(DutyHandoverItem::getSourceRefId).filter(Objects::nonNull).collect(Collectors.toSet());
+        List<com.jtzn.emergency.duty.entity.DutyComplaint> tickets = complaintMapper.selectList(
+                new LambdaQueryWrapper<com.jtzn.emergency.duty.entity.DutyComplaint>()
+                        .eq(com.jtzn.emergency.duty.entity.DutyComplaint::getOrgId, handover.getOrgId())
+                        .notIn(com.jtzn.emergency.duty.entity.DutyComplaint::getStatus, List.of("CLOSED", "CANCELLED"))
+                        .orderByAsc(com.jtzn.emergency.duty.entity.DutyComplaint::getComplaintTime));
+        int count = 0;
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        for (com.jtzn.emergency.duty.entity.DutyComplaint ticket : tickets) {
+            if (claimed.contains(ticket.getComplaintId())) {
+                continue;
+            }
+            DutyHandoverItem item = new DutyHandoverItem();
+            item.setHandoverId(handover.getHandoverId());
+            item.setSourceRefId(ticket.getComplaintId());
+            item.setItemGroup("UNCLOSED");
+            item.setManualFlag(false);
+            item.setRecordNo(ticket.getComplaintNo());
+            item.setRecordTitle(ticket.getTitle());
+            item.setRecordStatus(ticket.getStatus());
+            item.setSource("COMPLAINT");
+            item.setAssigneeName(ticket.getAssigneeName());
+            item.setFocusFlag(false);
+            item.setCheckedFlag(false);
+            item.setRemark("投诉工单尚未办结");
             item.setSortOrder(sortOrder++);
             item.setCreateTime(now);
             itemMapper.insert(item);
@@ -1685,7 +1761,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             if (item.getRecordId() != null || item.getSourceRefId() == null || source == null) {
                 continue;
             }
-            if (Set.of("CALL", "ASSURANCE", "TRANSFER", "DOCUMENT").contains(source)) {
+            if (Set.of("CALL", "ASSURANCE", "TRANSFER", "COMPLAINT", "DOCUMENT").contains(source)) {
                 idsBySource.computeIfAbsent(source, key -> new HashSet<>()).add(item.getSourceRefId());
             }
         }
@@ -1719,6 +1795,15 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
                 tasks.forEach(task -> map.put(task.getTaskId(), task.getStatus()));
             }
             result.put("TRANSFER", map);
+        }
+        Set<Long> complaintIds = idsBySource.get("COMPLAINT");
+        if (complaintMapper != null && complaintIds != null && !complaintIds.isEmpty()) {
+            Map<Long, String> map = new java.util.HashMap<>();
+            List<com.jtzn.emergency.duty.entity.DutyComplaint> tickets = complaintMapper.selectBatchIds(complaintIds);
+            if (tickets != null) {
+                tickets.forEach(ticket -> map.put(ticket.getComplaintId(), ticket.getStatus()));
+            }
+            result.put("COMPLAINT", map);
         }
         Set<Long> documentIds = idsBySource.get("DOCUMENT");
         if (documentIds != null && !documentIds.isEmpty()) {

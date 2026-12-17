@@ -16,8 +16,10 @@ import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceActionReq
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceAssignRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceCreateRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyAssurance.DutyAssuranceUpdateRequest;
+import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordSourceCommand;
 import com.jtzn.emergency.duty.pojo.response.dutyAssurance.DutyAssuranceVO;
 import com.jtzn.emergency.duty.service.DutyAssuranceService;
+import com.jtzn.emergency.duty.service.DutyRecordService;
 import com.jtzn.emergency.common.approval.ApprovalCommand;
 import com.jtzn.emergency.common.approval.ApprovalPort;
 import com.jtzn.emergency.common.notice.NoticeMessage;
@@ -33,6 +35,7 @@ import com.jtzn.emergency.system.pojo.response.UserOption;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
@@ -93,6 +96,9 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     private final CommonTemplateService templateService;
     private final ApprovalPort approvalPort;
     private final FileStorageService fileStorageService;
+
+    @Autowired(required = false)
+    private DutyRecordService recordService;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -216,6 +222,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         task.setProgress(0);
         taskMapper.insert(task);
         append(task, "CREATE", "创建并分配给 " + owner.getNickName(), null, "ASSIGNED");
+        createAssuranceRecord(task);
         notifyAssurance(task, "已指派给你", owner.getUserId());
         return detail(task.getTaskId());
     }
@@ -249,6 +256,12 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         task.setDueAt(request.getDueAt());
         taskMapper.updateById(task);
         append(task, "EDIT", "编辑任务信息", task.getStatus(), task.getStatus());
+        if (recordService != null) {
+            recordService.syncContentFromExternalSource(task.getOrgId(), null,
+                    "ASSURANCE", task.getTaskId(), task.getTitle(),
+                    StringUtils.hasText(task.getDescription()) ? task.getDescription() : task.getTitle(),
+                    userId(), "保障任务编辑同步", "关联保障任务 " + task.getTaskNo() + " 更新任务信息");
+        }
         return detail(taskId);
     }
 
@@ -266,8 +279,10 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         task.setOwnerId(owner.getUserId());
         task.setOwnerName(owner.getNickName());
         taskMapper.updateById(task);
-        append(task, "ASSIGN", StringUtils.hasText(request.getRemark())
-                ? request.getRemark().strip() : "重新分配给 " + owner.getNickName(), from, from);
+        String assignRemark = StringUtils.hasText(request.getRemark())
+                ? request.getRemark().strip() : "重新分配给 " + owner.getNickName();
+        append(task, "ASSIGN", assignRemark, from, from);
+        syncAssuranceRecord(task, "ASSIGN", task.getStatus(), assignRemark);
         notifyAssurance(task, "已重新分配给你", owner.getUserId());
         return detail(taskId);
     }
@@ -358,6 +373,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         taskMapper.updateById(task);
         append(task, action, remark, from, to);
         writeAssuranceApproval(task, action, from, to, remark);
+        syncAssuranceRecord(task, action, to, remark);
         if ("PENDING_ACCEPT".equals(to)) {
             // 提交验收：通知拥有验收权限的人员
             notifyAssuranceByPermission(task, "待验收");
@@ -443,6 +459,52 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         } catch (IOException e) {
             throw new ServiceException("附件读取失败");
         }
+    }
+
+    /** 保障任务建单时同步生成信息记录总账本镜像（source = ASSURANCE，sourceRefId = taskId）。 */
+    private void createAssuranceRecord(DutyAssuranceTask task) {
+        if (recordService == null) {
+            return;
+        }
+        DutyRecordSourceCommand command = new DutyRecordSourceCommand();
+        command.setRecordType("SHIFT_LOG");
+        command.setRecordTitle(task.getTitle());
+        command.setRecordContent(StringUtils.hasText(task.getDescription()) ? task.getDescription() : task.getTitle());
+        command.setSource("ASSURANCE");
+        command.setSourceNo(task.getTaskNo());
+        command.setSourceSummary("保障任务 · " + task.getCategory());
+        command.setSourceRefId(task.getTaskId());
+        command.setHappenTime(LocalDateTime.now(BUSINESS_ZONE));
+        command.setAssigneeId(task.getOwnerId());
+        recordService.createFromSource(command);
+    }
+
+    /** 保障任务状态与负责人变更实时同步回信息记录总账本。 */
+    private void syncAssuranceRecord(DutyAssuranceTask task, String action, String status, String remark) {
+        if (recordService == null) {
+            return;
+        }
+        String targetRecordStatus = switch (status) {
+            case "ASSIGNED" -> "PENDING";
+            case "IN_PROGRESS", "RETURNED" -> "PROCESSING";
+            case "PENDING_ACCEPT" -> "PENDING_REVIEW";
+            case "COMPLETED", "CANCELLED" -> "COMPLETED";
+            default -> null;
+        };
+        String processResult = switch (action) {
+            case "RESOLVE" -> task.getProgressNote();
+            case "ACCEPT" -> "保障任务验收通过：" + (task.getAcceptRemark() == null ? "" : task.getAcceptRemark());
+            case "CANCEL" -> "保障任务已取消：" + (remark == null ? "" : remark);
+            default -> null;
+        };
+        LocalDateTime completedAt = Set.of("COMPLETED", "CANCELLED").contains(status)
+                ? LocalDateTime.now(BUSINESS_ZONE) : null;
+        String logRemark = "关联保障任务 " + task.getTaskNo()
+                + (StringUtils.hasText(remark) ? "：" + remark : "");
+        recordService.syncFromExternalSource(task.getOrgId(), null,
+                "ASSURANCE", task.getTaskId(), targetRecordStatus,
+                task.getOwnerId(), task.getOwnerName(),
+                processResult, completedAt, userId(), "保障任务联动", logRemark);
     }
 
     private DutyAssuranceTask requireTask(Long taskId) {

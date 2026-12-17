@@ -23,6 +23,7 @@ import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyComplaintDirectReques
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyComplaintVO;
 import com.jtzn.emergency.duty.service.DutyCommIntakeService;
 import com.jtzn.emergency.duty.service.DutyComplaintService;
+import com.jtzn.emergency.duty.service.DutyRecordService;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.integration.ExternalCapability;
 import com.jtzn.emergency.integration.IntegrationProperties;
@@ -37,6 +38,7 @@ import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -94,34 +96,10 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
     private final NoticeService noticeService;
     private final CommonTemplateService templateService;
 
-    @Override
-    @Transactional(rollbackFor = Exception.class)
-    public void createFromCall(DutyCall call, Long actorId) {
-        DutyComplaint ticket = new DutyComplaint();
-        ticket.setOrgId(call.getOrgId());
-        ticket.setCallId(call.getCallId());
-        ticket.setRecordId(call.getRecordId());
-        String id = UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase(Locale.ROOT);
-        ticket.setComplaintNo("TS-" + id);
-        ticket.setSourceOrderNo(call.getWorkOrderNo());
-        // 来源渠道按来电渠道归一，供前端区分客服推送 / 语音来电 / 手工登记
-        ticket.setSourceChannel(StringUtils.hasText(call.getWorkOrderNo())
-                ? DutyCommIntakeService.SOURCE_CUSTOMER_PUSH
-                : "VOICE".equals(call.getChannel())
-                    ? DutyCommIntakeService.SOURCE_VOICE_CALL
-                    : DutyCommIntakeService.SOURCE_MANUAL);
-        ticket.setComplaintTime(call.getCallTime());
-        String summary = call.getCallSummary().replaceAll("\\s+", " ");
-        ticket.setTitle(summary.length() > 76 ? summary.substring(0, 76) + "…" : summary);
-        ticket.setStatus(ACCEPTED);
-        ticket.setVersion(0);
-        try {
-            mapper.insert(ticket);
-        } catch (DuplicateKeyException ex) {
-            throw new ServiceException("该客服工单已受理，请在投诉工单中按原工单号查询");
-        }
-        append(ticket, "ACCEPT", actorId, "通信受理登记，同步信息台账");
-    }
+    @Autowired(required = false)
+    private DutyRecordService recordService;
+
+
 
     @Override
     public PageResult<DutyComplaint> list(String status, String keyword, boolean mine, String slaFilter, int page, int size) {
@@ -260,6 +238,7 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
             default -> request.note() == null ? null : request.note().strip();
         };
         append(ticket, request.action().name(), actorId, remark);
+        syncLinkedRecord(ticket, request.action(), actorId, remark);
         notifyComplaintFlow(ticket, request.action().name(), remark);
         return new DutyComplaintVO.ActionResult(lookupCode);
     }
@@ -357,7 +336,6 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
                 requireState(RESOLVED.equals(status));
                 ticket.setPublicFeedback(requiredText(request.publicFeedback(), "对投诉人的反馈"));
                 ticket.setStatus(CLOSED);
-                closeLinkedRecord(ticket, actorId);
                 // 办结同时回写外部客服系统，回写结果如实记录，不回滚本地闭环
                 pushCallback(ticket);
             }
@@ -368,10 +346,8 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
             }
             case CANCEL -> {
                 requireState(Set.of(ACCEPTED, ASSIGNED, INVESTIGATING, RESOLVED).contains(status));
-                String reason = requiredText(request.note(), "作废原因");
+                requiredText(request.note(), "作废原因");
                 ticket.setStatus(CANCELLED);
-                // 作废投诉同步关掉关联信息记录，否则该记录每天都会滚进交接单未闭环事项
-                cancelLinkedRecord(ticket, actorId, reason);
             }
             case RESYNC_CALLBACK -> {
                 requireState(CLOSED.equals(status));
@@ -507,9 +483,52 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         }
     }
 
-    /** 投诉工单对外反馈办结后，自动联动办结关联的信息记录，避免同一事项两头重复闭环。 */
-    private void closeLinkedRecord(DutyComplaint ticket, Long actorId) {
-        if (ticket.getRecordId() == null) return;
+    /** 投诉工单全生命周期流转实时同步回信息记录总账本。 */
+    private void syncLinkedRecord(DutyComplaint ticket, DutyComplaintActionRequest.Action action,
+                                  Long actorId, String remark) {
+        if (action == DutyComplaintActionRequest.Action.ISSUE_LOOKUP
+                || action == DutyComplaintActionRequest.Action.RESYNC_CALLBACK
+                || action == DutyComplaintActionRequest.Action.REVISIT) {
+            return;
+        }
+        String targetStatus = switch (ticket.getStatus()) {
+            case ACCEPTED, ASSIGNED -> "PENDING";
+            case INVESTIGATING -> "PROCESSING";
+            case RESOLVED -> "PENDING_REVIEW";
+            case CLOSED, CANCELLED -> "COMPLETED";
+            default -> null;
+        };
+        String actionLabel = switch (action) {
+            case ASSIGN -> "投诉工单分派";
+            case START -> "投诉工单开始核查";
+            case PROGRESS -> "投诉工单进展更新";
+            case RESOLVE -> "投诉工单提交办结";
+            case RETURN -> "投诉工单退回重查";
+            case FEEDBACK -> "投诉工单办结反馈";
+            case CANCEL -> "投诉工单作废";
+            default -> "投诉工单联动";
+        };
+        String processResult = switch (action) {
+            case RESOLVE -> ticket.getResolution();
+            case FEEDBACK -> "投诉工单已办结对外反馈：" + ticket.getPublicFeedback();
+            case CANCEL -> "关联投诉工单已作废：" + (remark == null ? "" : remark);
+            default -> null;
+        };
+        LocalDateTime completedAt = Set.of(CLOSED, CANCELLED).contains(ticket.getStatus())
+                ? LocalDateTime.now(BUSINESS_ZONE) : null;
+        String logRemark = "关联投诉工单 " + ticket.getComplaintNo() + " " + actionLabel
+                + (StringUtils.hasText(remark) ? "：" + remark : "");
+        if (recordService != null) {
+            recordService.syncFromExternalSource(ticket.getOrgId(), ticket.getRecordId(),
+                    "CUSTOMER", ticket.getComplaintId(), targetStatus,
+                    ticket.getAssigneeId(), ticket.getAssigneeName(),
+                    processResult, completedAt, actorId, actionLabel, logRemark);
+            return;
+        }
+        // 兜底：无 Spring 字段注入场景（如直接构造单测）下通过原有 recordMapper 同步关单/作废状态
+        if (ticket.getRecordId() == null || recordMapper == null || targetStatus == null) {
+            return;
+        }
         DutyRecord record = recordMapper.selectOne(new LambdaQueryWrapper<DutyRecord>()
                 .eq(DutyRecord::getOrgId, ticket.getOrgId())
                 .eq(DutyRecord::getRecordId, ticket.getRecordId())
@@ -517,57 +536,39 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         if (record == null || Set.of("COMPLETED", "ARCHIVED").contains(record.getRecordStatus())) {
             return;
         }
-        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
-        String feedback = ticket.getPublicFeedback();
-        record.setRecordStatus("COMPLETED");
-        record.setProcessResult(StringUtils.hasText(record.getProcessResult())
-                ? record.getProcessResult() + "\n投诉办结反馈：" + feedback
-                : "投诉工单已办结对外反馈：" + feedback);
-        record.setCompletedAt(now);
-        record.setReviewStatus("APPROVED");
-        record.setReviewerId(actorId);
-        record.setReviewedAt(now);
-        record.setReviewComment("投诉工单对外反馈办结自动联动");
-        recordMapper.updateById(record);
-        logLinkedRecord(ticket, actorId, "投诉办结联动", "关联投诉工单 " + ticket.getComplaintNo() + " 已办结，自动同步办结信息记录");
-    }
-
-    /** 投诉作废时同步办结关联信息记录，避免作废工单长期挂在未闭环清单里反复滚入交接单。 */
-    private void cancelLinkedRecord(DutyComplaint ticket, Long actorId, String reason) {
-        if (ticket.getRecordId() == null) return;
-        DutyRecord record = recordMapper.selectOne(new LambdaQueryWrapper<DutyRecord>()
-                .eq(DutyRecord::getOrgId, ticket.getOrgId())
-                .eq(DutyRecord::getRecordId, ticket.getRecordId())
-                .last("FOR UPDATE"));
-        if (record == null || Set.of("COMPLETED", "ARCHIVED").contains(record.getRecordStatus())) {
-            return;
+        record.setRecordStatus(targetStatus);
+        if (ticket.getAssigneeId() != null) {
+            record.setAssigneeId(ticket.getAssigneeId());
+            record.setAssigneeName(ticket.getAssigneeName());
         }
-        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
-        record.setRecordStatus("COMPLETED");
-        record.setProcessResult(StringUtils.hasText(record.getProcessResult())
-                ? record.getProcessResult() + "\n投诉工单已作废：" + reason
-                : "关联投诉工单已作废：" + reason);
-        record.setCompletedAt(now);
-        record.setReviewStatus("APPROVED");
-        record.setCorrectionDeadline(null);
-        record.setReviewerId(actorId);
-        record.setReviewedAt(now);
-        record.setReviewComment("投诉工单作废自动联动");
+        if (StringUtils.hasText(processResult)) {
+            record.setProcessResult(StringUtils.hasText(record.getProcessResult())
+                    ? record.getProcessResult() + "\n" + processResult
+                    : processResult);
+        }
+        if ("COMPLETED".equals(targetStatus)) {
+            LocalDateTime now = completedAt != null ? completedAt : LocalDateTime.now(BUSINESS_ZONE);
+            record.setCompletedAt(now);
+            record.setReviewStatus("APPROVED");
+            record.setCorrectionDeadline(null);
+            record.setReviewerId(actorId);
+            record.setReviewedAt(now);
+            record.setReviewComment(actionLabel + "自动联动");
+        } else if ("PENDING_REVIEW".equals(targetStatus)) {
+            record.setReviewStatus("NOT_REQUIRED");
+            record.setCompletedAt(null);
+        }
         recordMapper.updateById(record);
-        logLinkedRecord(ticket, actorId, "投诉工单作废",
-                "关联投诉工单 " + ticket.getComplaintNo() + " 已作废，自动同步办结信息记录：" + reason);
-    }
-
-    private void logLinkedRecord(DutyComplaint ticket, Long actorId, String action, String remark) {
-        if (ticket.getRecordId() == null) return;
-        SysUser actor = userMapper.selectById(actorId);
-        DutyRecordLog entry = new DutyRecordLog();
-        entry.setRecordId(ticket.getRecordId());
-        entry.setAction(action);
-        entry.setOperatorId(actorId);
-        entry.setOperatorName(actor == null ? "未知用户" : actor.getNickName());
-        entry.setRemark(remark);
-        recordLogMapper.insert(entry);
+        if (recordLogMapper != null) {
+            SysUser actor = userMapper.selectById(actorId);
+            DutyRecordLog entry = new DutyRecordLog();
+            entry.setRecordId(record.getRecordId());
+            entry.setAction(actionLabel);
+            entry.setOperatorId(actorId);
+            entry.setOperatorName(actor == null ? "未知用户" : actor.getNickName());
+            entry.setRemark(logRemark);
+            recordLogMapper.insert(entry);
+        }
     }
 
     private void append(DutyComplaint ticket, String action, Long actorId, String remark) {

@@ -1,7 +1,6 @@
 package com.jtzn.emergency.duty.service;
 
 import com.jtzn.emergency.common.page.PageResult;
-import com.jtzn.emergency.duty.entity.DutyCall;
 import com.jtzn.emergency.duty.entity.DutyComplaint;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyComplaintActionRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyComplaintDirectRequest;
@@ -11,7 +10,6 @@ import java.util.List;
 import java.util.Map;
 
 public interface DutyComplaintService {
-    void createFromCall(DutyCall call, Long actorId);
 
     /**
      * 工单分页列表，支持服务端 SLA 筛选。

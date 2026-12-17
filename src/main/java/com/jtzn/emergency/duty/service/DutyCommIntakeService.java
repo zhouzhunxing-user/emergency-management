@@ -5,9 +5,11 @@ import com.jtzn.emergency.duty.entity.DutyCall;
 import com.jtzn.emergency.duty.entity.DutyComplaint;
 import com.jtzn.emergency.duty.entity.DutyComplaintLog;
 import com.jtzn.emergency.duty.entity.DutyRecord;
+import com.jtzn.emergency.duty.entity.DutyTransferTask;
 import com.jtzn.emergency.duty.mapper.DutyCallMapper;
 import com.jtzn.emergency.duty.mapper.DutyComplaintLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyComplaintMapper;
+import com.jtzn.emergency.duty.mapper.DutyTransferTaskMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordSourceCommand;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
 import com.jtzn.emergency.duty.support.DutyShiftResolver;
@@ -15,6 +17,7 @@ import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -59,6 +62,9 @@ public class DutyCommIntakeService {
     private final SysUserMapper userMapper;
     private final DutyShiftResolver shiftResolver;
 
+    @Autowired(required = false)
+    private DutyTransferTaskMapper transferTaskMapper;
+
     /**
      * 直接登记投诉工单：同一事务创建来电、信息记录与投诉工单。
      *
@@ -93,13 +99,27 @@ public class DutyCommIntakeService {
             call = callMapper.selectOne(new LambdaQueryWrapper<DutyCall>()
                     .eq(DutyCall::getOrgId, orgId)
                     .eq(DutyCall::getCallId, callId)
-                    .last("LIMIT 1"));
+                    .last("FOR UPDATE"));
             if (call == null) {
                 throw new ServiceException("关联来电不存在或不在当前机构");
             }
+            if ("IGNORED".equals(call.getCallStatus())) {
+                throw new ServiceException("已忽略的来电不能转投诉工单");
+            }
             if (complaintMapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
-                    .eq(DutyComplaint::getCallId, callId)) > 0) {
+                    .eq(DutyComplaint::getOrgId, orgId)
+                    .eq(DutyComplaint::getCallId, callId)
+                    .ne(DutyComplaint::getStatus, "CANCELLED")) > 0) {
                 throw new ServiceException("该来电已转投诉工单，请在投诉工单中查询");
+            }
+            if (transferTaskMapper != null && transferTaskMapper.selectCount(new LambdaQueryWrapper<DutyTransferTask>()
+                    .eq(DutyTransferTask::getOrgId, orgId)
+                    .eq(DutyTransferTask::getCallId, callId)
+                    .ne(DutyTransferTask::getStatus, "CANCELLED")) > 0) {
+                throw new ServiceException("该来电已转接咨诉，不能重复分流");
+            }
+            if (call.getRecordId() != null) {
+                throw new ServiceException("该来电已登记值守记录，不能重复分流");
             }
             call.setCallSummary(abbreviate(summary, 500));
             call.setEventCategory("COMPLAINT");
@@ -125,9 +145,10 @@ public class DutyCommIntakeService {
             record.setRecordId(call.getRecordId());
         } else {
             record = createRecord(call, orgId, actorId, title, content,
-                    "VOICE".equals(call.getChannel()) ? "VOICE" : "CUSTOMER",
+                    "CUSTOMER",
                     orderNo == null ? blankToNull(call.getContactNumber()) : orderNo,
-                    "投诉工单手工登记", assigneeId, focusFlag);
+                    callId != null && "VOICE".equals(call.getChannel()) ? "语音来电转投诉工单" : "投诉工单手工登记",
+                    assigneeId, focusFlag);
             call.setRecordId(record.getRecordId());
             callMapper.updateById(call);
         }
@@ -135,6 +156,10 @@ public class DutyCommIntakeService {
                 callId == null ? SOURCE_MANUAL
                         : ("VOICE".equals(call.getChannel()) ? SOURCE_VOICE_CALL : SOURCE_CUSTOMER_PUSH),
                 title, blankToNull(content), actorId);
+        if (record != null && record.getRecordId() != null) {
+            recordService.bindExternalSourceRef(record.getRecordId(), "CUSTOMER",
+                    ticket.getComplaintNo(), ticket.getComplaintId());
+        }
         if (assigneeId != null) {
             var candidate = complaintMapper.selectCandidates(orgId, assigneeId).stream().findFirst()
                     .orElseThrow(() -> new ServiceException("请选择本级具有办理权限的启用人员"));
@@ -184,7 +209,11 @@ public class DutyCommIntakeService {
                 "IMPORT".equals(intakeMode) ? "客服工单手工导入" : "外部客服系统推送工单", null, false);
         call.setRecordId(record.getRecordId());
         callMapper.updateById(call);
-        createTicket(orgId, call, record.getRecordId(), workOrderNo, sourceChannel, title, summary, actorId);
+        DutyComplaint ticket = createTicket(orgId, call, record.getRecordId(), workOrderNo, sourceChannel, title, summary, actorId);
+        if (record != null && record.getRecordId() != null) {
+            recordService.bindExternalSourceRef(record.getRecordId(), "CUSTOMER",
+                    ticket.getComplaintNo(), ticket.getComplaintId());
+        }
         return call;
     }
 

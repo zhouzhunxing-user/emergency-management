@@ -119,9 +119,11 @@ public class DutyRecord extends BaseEntity {
     private String processFollowUp;
 
     /** 办结时间 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime completedAt;
 
     /** 复核状态 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String reviewStatus;
 
     /** 最近一次复核意见 */

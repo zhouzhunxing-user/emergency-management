@@ -22,6 +22,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -159,6 +160,55 @@ public interface DutyRecordService extends IService<DutyRecord> {
      * @param remark   联动说明
      */
     void closeFromTransfer(Long recordId, String remark);
+
+    /**
+     * 绑定外置业务模块（投诉工单/转接咨诉/保障任务）的来源编号与业务主键，用于信息记录精准深链回跳。
+     *
+     * @param recordId    信息记录ID
+     * @param source      来源编码（CUSTOMER/TRANSFER/ASSURANCE）
+     * @param sourceNo    来源业务单号
+     * @param sourceRefId 来源业务主键ID
+     */
+    void bindExternalSourceRef(Long recordId, String source, String sourceNo, Long sourceRefId);
+
+    /**
+     * 外置业务模块状态与责任人变更时，单向实时同步回「信息记录」总账本。
+     *
+     * @param orgId              机构ID
+     * @param recordId           信息记录ID（可为空，为空时按 source + sourceRefId 匹配）
+     * @param source             来源编码（CUSTOMER/TRANSFER/ASSURANCE）
+     * @param sourceRefId        来源业务主键ID
+     * @param targetRecordStatus 目标台账状态（PENDING/PROCESSING/PENDING_REVIEW/COMPLETED）
+     * @param assigneeId         最新责任人ID（可为空表示不改）
+     * @param assigneeName       最新责任人姓名
+     * @param processResult      最新办理结果或结案/作废说明（可为空）
+     * @param completedAt        办结时间（COMPLETED 时生效，可为空取当前北京时间）
+     * @param actorId            操作人ID（系统接入时为 null）
+     * @param actionLabel        时间线动作名称
+     * @param logRemark          时间线说明
+     */
+    void syncFromExternalSource(Long orgId, Long recordId, String source, Long sourceRefId,
+                                String targetRecordStatus, Long assigneeId, String assigneeName,
+                                String processResult, LocalDateTime completedAt,
+                                Long actorId, String actionLabel, String logRemark);
+
+    /**
+     * 外置业务模块编辑标题或正文时，单向同步回「信息记录」总账本。
+     *
+     * @param orgId       机构ID
+     * @param recordId    信息记录ID（可为空，为空时按 source + sourceRefId 匹配）
+     * @param source      来源编码（CUSTOMER/TRANSFER/ASSURANCE）
+     * @param sourceRefId 来源业务主键ID
+     * @param title       最新标题（可为空表示不改）
+     * @param content     最新正文（可为空表示不改）
+     * @param actorId     操作人ID
+     * @param actionLabel 时间线动作名称
+     * @param logRemark   时间线说明
+     */
+    default void syncContentFromExternalSource(Long orgId, Long recordId, String source, Long sourceRefId,
+                                               String title, String content,
+                                               Long actorId, String actionLabel, String logRemark) {
+    }
 
     /**
      * 关联事件：关联已有事件或登记为新事件。

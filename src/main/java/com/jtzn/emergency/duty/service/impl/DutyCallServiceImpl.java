@@ -11,9 +11,13 @@ import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallManualRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.VoiceParticipant;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import com.jtzn.emergency.duty.entity.DutyCall;
+import com.jtzn.emergency.duty.entity.DutyComplaint;
 import com.jtzn.emergency.duty.entity.DutyRecord;
+import com.jtzn.emergency.duty.entity.DutyTransferTask;
 import com.jtzn.emergency.duty.mapper.DutyCallMapper;
+import com.jtzn.emergency.duty.mapper.DutyComplaintMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
+import com.jtzn.emergency.duty.mapper.DutyTransferTaskMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallQueryRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyCallRegisterRequest;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyRecordSourceCommand;
@@ -30,6 +34,7 @@ import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.mapper.SysUserRoleMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -64,6 +69,12 @@ public class DutyCallServiceImpl implements DutyCallService {
     private final OrgScopeService orgScopeService;
     private final ObjectMapper objectMapper;
     private final DutyShiftResolver shiftResolver;
+
+    @Autowired(required = false)
+    private DutyComplaintMapper complaintMapper;
+
+    @Autowired(required = false)
+    private DutyTransferTaskMapper transferTaskMapper;
 
     @Override
     public PageResult<DutyCallVO> list(DutyCallQueryRequest param, int page, int size) {
@@ -130,8 +141,23 @@ public class DutyCallServiceImpl implements DutyCallService {
         if ("IGNORED".equals(call.getCallStatus())) {
             throw new ServiceException("已忽略的来电不能登记");
         }
+        if ("CUSTOMER".equals(call.getChannel())) {
+            throw new ServiceException("客服渠道来电请通过「转投诉工单」办理");
+        }
         if (call.getRecordId() != null) {
             throw new ServiceException("该来电已登记，请到信息记录中处理");
+        }
+        if (complaintMapper != null && complaintMapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
+                .eq(DutyComplaint::getOrgId, call.getOrgId())
+                .eq(DutyComplaint::getCallId, callId)
+                .ne(DutyComplaint::getStatus, "CANCELLED")) > 0) {
+            throw new ServiceException("该来电已转投诉工单，不能重复分流");
+        }
+        if (transferTaskMapper != null && transferTaskMapper.selectCount(new LambdaQueryWrapper<DutyTransferTask>()
+                .eq(DutyTransferTask::getOrgId, call.getOrgId())
+                .eq(DutyTransferTask::getCallId, callId)
+                .ne(DutyTransferTask::getStatus, "CANCELLED")) > 0) {
+            throw new ServiceException("该来电已转接咨诉，不能重复分流");
         }
         // 外呼 / 多人会议 / 群呼由调度台直接落为 REGISTERED 但尚未生成值守记录，允许结束通话后补登
         boolean dispatcherCall = call.getRecordId() == null
@@ -147,6 +173,9 @@ public class DutyCallServiceImpl implements DutyCallService {
     @Transactional(rollbackFor = Exception.class)
     public DutyRecordVO recordManually(DutyCallManualRequest request) {
         Long userId = requireRegistrar();
+        if ("CUSTOMER".equals(request.channel())) {
+            throw new ServiceException("客服转办/投诉工单请在「投诉工单」页签直接登记");
+        }
         if (request.callTime().isAfter(LocalDateTime.now(BUSINESS_ZONE))) {
             throw new ServiceException("来电时间不能晚于当前北京时间");
         }
@@ -246,7 +275,6 @@ public class DutyCallServiceImpl implements DutyCallService {
         call.setCallStatus("REGISTERED");
         call.setRecordId(record.getRecordId());
         callMapper.updateById(call);
-        if ("COMPLAINT".equals(category)) complaintService.createFromCall(call, userId);
         return record;
     }
 
@@ -343,9 +371,7 @@ public class DutyCallServiceImpl implements DutyCallService {
         vo.setRecordId(call.getRecordId());
         // 多人会议/群呼的参会人数与 /active 保持一致，列表页不再返回 participantCount = null
         vo.setParticipantCount(participantCount(call.getParticipantsJson()));
-        if (record != null && Objects.equals(record.getOrgId(), call.getOrgId())
-                && Objects.equals(record.getSourceRefId(), call.getCallId())
-                && Objects.equals(record.getSource(), call.getChannel())) {
+        if (record != null && Objects.equals(record.getOrgId(), call.getOrgId())) {
             vo.setRecordNo(record.getRecordNo());
             vo.setRecordStatus(record.getRecordStatus());
         }

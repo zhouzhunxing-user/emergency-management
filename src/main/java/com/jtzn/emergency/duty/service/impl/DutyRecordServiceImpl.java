@@ -15,14 +15,18 @@ import com.jtzn.emergency.common.sequence.BizNoGenerator;
 import com.jtzn.emergency.duty.entity.DutyGroup;
 import com.jtzn.emergency.duty.entity.DutyGroupMember;
 import com.jtzn.emergency.duty.entity.DutyHandoverItem;
+import com.jtzn.emergency.duty.entity.DutyComplaint;
 import com.jtzn.emergency.duty.entity.DutyPatrolTask;
 import com.jtzn.emergency.duty.entity.DutyRecord;
+import com.jtzn.emergency.duty.entity.DutyTransferTask;
 import com.jtzn.emergency.duty.entity.DutyRecordAttachment;
 import com.jtzn.emergency.duty.entity.DutyRecordLog;
 import com.jtzn.emergency.duty.mapper.DutyGroupMapper;
 import com.jtzn.emergency.duty.mapper.DutyGroupMemberMapper;
+import com.jtzn.emergency.duty.mapper.DutyComplaintMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverItemMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordAttachmentMapper;
+import com.jtzn.emergency.duty.mapper.DutyTransferTaskMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolTaskMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
@@ -55,6 +59,7 @@ import com.jtzn.emergency.system.service.OrgScopeService;
 import com.jtzn.emergency.system.service.UserDataScope;
 import com.jtzn.emergency.utils.PageUtils;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
@@ -121,6 +126,8 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Shanghai");
     /** 外部系统接入、无登录态时的操作人留痕名称 */
     private static final String INBOUND_OPERATOR_NAME = "系统接入";
+    /** 由独立业务菜单闭环办理的外置来源：信息记录仅作全量镜像展示，禁止在本页直接处置/修改/删除 */
+    private static final Set<String> EXTERNAL_MANAGED_SOURCES = Set.of("CUSTOMER", "TRANSFER", "ASSURANCE");
 
     private final SysUserRoleMapper userRoleMapper;
     private final SysUserMapper userMapper;
@@ -138,6 +145,12 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private final EventQueryService eventQueryService;
     private final BizNoGenerator bizNoGenerator;
     private final FileStorageService fileStorageService;
+
+    @Autowired(required = false)
+    private DutyComplaintMapper complaintMapper;
+
+    @Autowired(required = false)
+    private DutyTransferTaskMapper transferTaskMapper;
 
     @Value("${emergency.file.upload-dir:./uploads}")
     private String uploadDir;
@@ -191,6 +204,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     @Transactional(rollbackFor = Exception.class)
     public void edit(DutyRecordEditRequest param) {
         DutyRecord entity = lockCurrentRecord(param.getRecordId());
+        assertNotExternalManaged(entity);
         assertWritableRecord(entity, PERM_EDIT);
         assertOpen(entity, "编辑");
         entity.setRecordTitle(param.getRecordTitle().trim());
@@ -217,6 +231,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     @Transactional(rollbackFor = Exception.class)
     public void deleteById(Long id) {
         DutyRecord entity = lockCurrentRecord(id);
+        assertNotExternalManaged(entity);
         assertWritableRecord(entity, PERM_DELETE);
         assertOpen(entity, "删除");
         if (entity.getSourceRefId() != null || REVIEW_RETURNED.equals(entity.getReviewStatus())) {
@@ -237,7 +252,8 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     public DutyRecordVO findById(Long id) {
         DutyRecord entity = getRequired(id);
         assertReadableRecord(entity);
-        return toVO(entity, true);
+        Map<Long, LegacyExternalRef> legacyRefs = resolveLegacyExternalRefs(List.of(entity));
+        return toVO(entity, true, legacyRefs.get(entity.getRecordId()));
     }
 
     @Override
@@ -252,8 +268,11 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
 
     @Override
     public List<DutyRecordVO> list(DutyRecordQueryRequest param) {
-        return this.list(buildQueryWrapper(param == null ? new DutyRecordQueryRequest() : param)).stream()
-                .map(entity -> toVO(entity, false)).collect(Collectors.toList());
+        List<DutyRecord> rows = this.list(buildQueryWrapper(param == null ? new DutyRecordQueryRequest() : param));
+        Map<Long, LegacyExternalRef> legacyRefs = resolveLegacyExternalRefs(rows);
+        return rows.stream()
+                .map(entity -> toVO(entity, false, legacyRefs.get(entity.getRecordId())))
+                .collect(Collectors.toList());
     }
 
     @Override
@@ -277,7 +296,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     public DutyRecordTypeCountVO typeCounts() {
         Long userId = requireUserId();
         List<DutyRecord> rows = this.list(visibleWrapper(userId)
-                .select(DutyRecord::getRecordType, DutyRecord::getRecordStatus,
+                .select(DutyRecord::getRecordType, DutyRecord::getSource, DutyRecord::getRecordStatus,
                         DutyRecord::getReviewStatus, DutyRecord::getLastSubmitterId,
                         DutyRecord::getFocusFlag));
         DutyRecordTypeCountVO vo = new DutyRecordTypeCountVO();
@@ -294,8 +313,9 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
                 vo.setFocus(vo.getFocus() + 1);
             }
             if (STATUS_PENDING_REVIEW.equals(row.getRecordStatus())
-                    && REVIEW_PENDING.equals(row.getReviewStatus())) {
-                // 允许自审：本人提交的待复核同样计入角标，与工作台待办口径一致
+                    && REVIEW_PENDING.equals(row.getReviewStatus())
+                    && (row.getSource() == null || !EXTERNAL_MANAGED_SOURCES.contains(row.getSource()))) {
+                // 允许自审：本人提交的待复核同样计入角标，排除外置模块镜像记录
                 vo.setReviewPending(vo.getReviewPending() + 1);
             }
         }
@@ -306,6 +326,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     @Transactional(rollbackFor = Exception.class)
     public void process(DutyRecordProcessRequest param) {
         DutyRecord entity = lockCurrentRecord(param.getRecordId());
+        assertNotExternalManaged(entity);
         assertProcessable(entity, PERM_PROCESS);
         assertOpen(entity, "处理");
         boolean complete = Boolean.TRUE.equals(param.getComplete());
@@ -331,6 +352,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     public void review(DutyRecordReviewRequest param) {
         assertAuthority(PERM_REVIEW);
         DutyRecord entity = lockCurrentRecord(param.getRecordId());
+        assertNotExternalManaged(entity);
         if (!STATUS_PENDING_REVIEW.equals(entity.getRecordStatus()) || !REVIEW_PENDING.equals(entity.getReviewStatus())) {
             throw new ServiceException("仅待复核事项可以复核");
         }
@@ -376,6 +398,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     @Transactional(rollbackFor = Exception.class)
     public void assign(DutyRecordAssignRequest param) {
         DutyRecord entity = lockCurrentRecord(param.getRecordId());
+        assertNotExternalManaged(entity);
         assertProcessable(entity, PERM_ASSIGN);
         assertOpen(entity, "转派");
         SysUser assignee = userMapper.selectById(param.getAssigneeId());
@@ -646,6 +669,10 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         wrapper.eq(StringUtils.hasText(param.getSource()), DutyRecord::getSource, param.getSource());
         wrapper.eq(StringUtils.hasText(param.getRecordStatus()), DutyRecord::getRecordStatus, param.getRecordStatus());
         wrapper.eq(StringUtils.hasText(param.getReviewStatus()), DutyRecord::getReviewStatus, param.getReviewStatus());
+        if (REVIEW_PENDING.equals(param.getReviewStatus())) {
+            // 与「待我复核」角标口径一致：排除外置模块镜像记录
+            wrapper.notIn(DutyRecord::getSource, EXTERNAL_MANAGED_SOURCES);
+        }
         if (Boolean.TRUE.equals(param.getOpenOnly())) {
             wrapper.in(DutyRecord::getRecordStatus,
                     List.of(STATUS_PENDING, STATUS_PROCESSING, STATUS_PENDING_REVIEW));
@@ -1090,6 +1117,12 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         if ("PATROL".equals(source)) {
             return "巡查发现";
         }
+        if ("TRANSFER".equals(source)) {
+            return "转接咨诉";
+        }
+        if ("ASSURANCE".equals(source)) {
+            return "保障任务";
+        }
         if ("SYSTEM".equals(source)) {
             return "系统推送";
         }
@@ -1120,26 +1153,273 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void closeFromTransfer(Long recordId, String remark) {
+        syncFromExternalSource(null, recordId, "TRANSFER", null, STATUS_COMPLETED,
+                null, null, remark, LocalDateTime.now(BUSINESS_ZONE),
+                SecurityUtils.getCurrentUserId().orElse(null),
+                "转接咨诉联动", StringUtils.hasText(remark) ? remark : "转接咨诉办结联动");
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void bindExternalSourceRef(Long recordId, String source, String sourceNo, Long sourceRefId) {
         if (recordId == null) {
             return;
         }
         DutyRecord record = this.getById(recordId);
-        if (record == null || Set.of(STATUS_COMPLETED, STATUS_ARCHIVED).contains(record.getRecordStatus())) {
+        if (record == null) {
             return;
         }
-        record.setRecordStatus(STATUS_COMPLETED);
-        record.setReviewStatus(REVIEW_APPROVED);
-        record.setCorrectionDeadline(null);
-        record.setCompletedAt(LocalDateTime.now(BUSINESS_ZONE));
+        if (StringUtils.hasText(source)) {
+            record.setSource(source);
+        }
+        if (StringUtils.hasText(sourceNo)) {
+            record.setSourceNo(sourceNo);
+        }
+        if (sourceRefId != null) {
+            record.setSourceRefId(sourceRefId);
+        }
         this.updateById(record);
-        addLog(recordId, "转接咨诉联动", StringUtils.hasText(remark) ? remark : "转接咨诉办结联动");
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void syncFromExternalSource(Long orgId, Long recordId, String source, Long sourceRefId,
+                                       String targetRecordStatus, Long assigneeId, String assigneeName,
+                                       String processResult, LocalDateTime completedAt,
+                                       Long actorId, String actionLabel, String logRemark) {
+        DutyRecord record = null;
+        if (recordId != null) {
+            LambdaQueryWrapper<DutyRecord> query = new LambdaQueryWrapper<DutyRecord>()
+                    .eq(DutyRecord::getRecordId, recordId);
+            if (orgId != null) {
+                query.eq(DutyRecord::getOrgId, orgId);
+            }
+            record = this.getBaseMapper().selectOne(query.last("FOR UPDATE"));
+        } else if (StringUtils.hasText(source) && sourceRefId != null) {
+            LambdaQueryWrapper<DutyRecord> query = new LambdaQueryWrapper<DutyRecord>()
+                    .eq(DutyRecord::getSource, source)
+                    .eq(DutyRecord::getSourceRefId, sourceRefId);
+            if (orgId != null) {
+                query.eq(DutyRecord::getOrgId, orgId);
+            }
+            record = this.getBaseMapper().selectOne(query.orderByDesc(DutyRecord::getRecordId).last("LIMIT 1 FOR UPDATE"));
+        }
+        if (record == null || STATUS_ARCHIVED.equals(record.getRecordStatus())) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        if (StringUtils.hasText(targetRecordStatus)) {
+            record.setRecordStatus(targetRecordStatus);
+            if (STATUS_COMPLETED.equals(targetRecordStatus)) {
+                record.setReviewStatus(REVIEW_APPROVED);
+                record.setCorrectionDeadline(null);
+                record.setCompletedAt(completedAt != null ? completedAt : now);
+                record.setReviewerId(actorId);
+                record.setReviewedAt(now);
+                record.setReviewComment(StringUtils.hasText(actionLabel)
+                        ? actionLabel + "自动联动" : "业务模块办结自动联动");
+            } else if (STATUS_PENDING_REVIEW.equals(targetRecordStatus)) {
+                // 外置模块由原菜单验收/反馈，不进入信息记录的「待我复核」队列
+                record.setReviewStatus("NOT_REQUIRED");
+                record.setCompletedAt(null);
+            } else {
+                record.setCompletedAt(null);
+                if (REVIEW_PENDING.equals(record.getReviewStatus())) {
+                    record.setReviewStatus(null);
+                }
+            }
+        }
+        if (assigneeId != null) {
+            record.setAssigneeId(assigneeId);
+            record.setAssigneeName(StringUtils.hasText(assigneeName) ? assigneeName : currentUserName(assigneeId));
+        }
+        if (StringUtils.hasText(processResult)) {
+            record.setProcessResult(abbreviate(processResult.strip(), 2000));
+        }
+        record.setUpdateTime(now);
+        if (actorId != null) {
+            record.setUpdateBy(actorId);
+        }
+        this.updateById(record);
+        if (StringUtils.hasText(actionLabel) || StringUtils.hasText(logRemark)) {
+            DutyRecordLog entry = new DutyRecordLog();
+            entry.setRecordId(record.getRecordId());
+            entry.setAction(StringUtils.hasText(actionLabel) ? actionLabel : "业务联动更新");
+            entry.setOperatorId(actorId);
+            entry.setOperatorName(actorId == null ? INBOUND_OPERATOR_NAME : currentUserName(actorId));
+            entry.setRemark(abbreviate(logRemark, 500));
+            entry.setCreateTime(now);
+            recordLogMapper.insert(entry);
+        }
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void syncContentFromExternalSource(Long orgId, Long recordId, String source, Long sourceRefId,
+                                              String title, String content,
+                                              Long actorId, String actionLabel, String logRemark) {
+        DutyRecord record = null;
+        if (recordId != null) {
+            LambdaQueryWrapper<DutyRecord> query = new LambdaQueryWrapper<DutyRecord>()
+                    .eq(DutyRecord::getRecordId, recordId);
+            if (orgId != null) {
+                query.eq(DutyRecord::getOrgId, orgId);
+            }
+            record = this.getBaseMapper().selectOne(query.last("FOR UPDATE"));
+        } else if (StringUtils.hasText(source) && sourceRefId != null) {
+            LambdaQueryWrapper<DutyRecord> query = new LambdaQueryWrapper<DutyRecord>()
+                    .eq(DutyRecord::getSource, source)
+                    .eq(DutyRecord::getSourceRefId, sourceRefId);
+            if (orgId != null) {
+                query.eq(DutyRecord::getOrgId, orgId);
+            }
+            record = this.getBaseMapper().selectOne(query.orderByDesc(DutyRecord::getRecordId).last("LIMIT 1 FOR UPDATE"));
+        }
+        if (record == null || STATUS_ARCHIVED.equals(record.getRecordStatus())) {
+            return;
+        }
+        boolean changed = false;
+        if (StringUtils.hasText(title)) {
+            String trimmedTitle = abbreviate(title.strip(), 200);
+            if (!Objects.equals(record.getRecordTitle(), trimmedTitle)) {
+                record.setRecordTitle(trimmedTitle);
+                changed = true;
+            }
+        }
+        if (StringUtils.hasText(content)) {
+            String trimmedContent = abbreviate(content.strip(), 2000);
+            if (!Objects.equals(record.getRecordContent(), trimmedContent)) {
+                record.setRecordContent(trimmedContent);
+                changed = true;
+            }
+        }
+        if (!changed) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        record.setUpdateTime(now);
+        if (actorId != null) {
+            record.setUpdateBy(actorId);
+        }
+        this.updateById(record);
+        if (StringUtils.hasText(actionLabel) || StringUtils.hasText(logRemark)) {
+            DutyRecordLog entry = new DutyRecordLog();
+            entry.setRecordId(record.getRecordId());
+            entry.setAction(StringUtils.hasText(actionLabel) ? actionLabel : "业务联动更新");
+            entry.setOperatorId(actorId);
+            entry.setOperatorName(actorId == null ? INBOUND_OPERATOR_NAME : currentUserName(actorId));
+            entry.setRemark(abbreviate(logRemark, 500));
+            entry.setCreateTime(now);
+            recordLogMapper.insert(entry);
+        }
+    }
+
+    private boolean isExternalManaged(DutyRecord entity) {
+        if (entity == null) {
+            return false;
+        }
+        if (entity.getSource() != null && EXTERNAL_MANAGED_SOURCES.contains(entity.getSource())) {
+            return true;
+        }
+        if (entity.getRecordId() == null || "MANUAL".equals(entity.getSource())) {
+            return false;
+        }
+        // 兼容历史数据：曾以 VOICE 等来源建账但实际关联到投诉工单或转接咨诉的记录
+        if (complaintMapper != null) {
+            Long complaintCount = complaintMapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
+                    .eq(DutyComplaint::getRecordId, entity.getRecordId())
+                    .notIn(DutyComplaint::getStatus, List.of("CLOSED", "CANCELLED")));
+            if (complaintCount != null && complaintCount > 0) {
+                return true;
+            }
+        }
+        if (transferTaskMapper != null) {
+            Long transferCount = transferTaskMapper.selectCount(new LambdaQueryWrapper<DutyTransferTask>()
+                    .eq(DutyTransferTask::getRecordId, entity.getRecordId())
+                    .notIn(DutyTransferTask::getStatus, List.of("CLOSED", "CANCELLED")));
+            if (transferCount != null && transferCount > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void assertNotExternalManaged(DutyRecord entity) {
+        if (isExternalManaged(entity)) {
+            throw new ServiceException("该事项由对应业务模块办理，请前往原模块操作");
+        }
+    }
+
+    private record LegacyExternalRef(String source, String sourceNo, Long sourceRefId) {
+    }
+
+    /**
+     * 批量识别历史以 VOICE 等来源入库、但实际已关联投诉工单或转接咨诉的记录，
+     * 避免 N+1 查询，并让前端列表/详情统一按外置只读镜像展示「前往办理」。
+     */
+    private Map<Long, LegacyExternalRef> resolveLegacyExternalRefs(List<DutyRecord> records) {
+        if (records == null || records.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<Long> candidateIds = records.stream()
+                .filter(Objects::nonNull)
+                .filter(r -> r.getRecordId() != null
+                        && !"MANUAL".equals(r.getSource())
+                        && (r.getSource() == null || !EXTERNAL_MANAGED_SOURCES.contains(r.getSource())))
+                .map(DutyRecord::getRecordId)
+                .distinct()
+                .collect(Collectors.toList());
+        if (candidateIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, LegacyExternalRef> result = new HashMap<>();
+        if (complaintMapper != null) {
+            List<DutyComplaint> tickets = complaintMapper.selectList(new LambdaQueryWrapper<DutyComplaint>()
+                    .in(DutyComplaint::getRecordId, candidateIds)
+                    .notIn(DutyComplaint::getStatus, List.of("CLOSED", "CANCELLED")));
+            if (tickets != null) {
+                for (DutyComplaint ticket : tickets) {
+                    if (ticket.getRecordId() != null) {
+                        result.putIfAbsent(ticket.getRecordId(),
+                                new LegacyExternalRef("CUSTOMER", ticket.getComplaintNo(), ticket.getComplaintId()));
+                    }
+                }
+            }
+        }
+        if (transferTaskMapper != null) {
+            List<DutyTransferTask> tasks = transferTaskMapper.selectList(new LambdaQueryWrapper<DutyTransferTask>()
+                    .in(DutyTransferTask::getRecordId, candidateIds)
+                    .notIn(DutyTransferTask::getStatus, List.of("CLOSED", "CANCELLED")));
+            if (tasks != null) {
+                for (DutyTransferTask task : tasks) {
+                    if (task.getRecordId() != null) {
+                        result.putIfAbsent(task.getRecordId(),
+                                new LegacyExternalRef("TRANSFER", task.getTaskNo(), task.getTaskId()));
+                    }
+                }
+            }
+        }
+        return result;
     }
 
     private DutyRecordVO toVO(DutyRecord entity, boolean detail) {
+        return toVO(entity, detail, null);
+    }
+
+    private DutyRecordVO toVO(DutyRecord entity, boolean detail, LegacyExternalRef legacyRef) {
         DutyRecordVO vo = new DutyRecordVO();
         BeanUtil.copyProperties(entity, vo, CopyOptions.create().setIgnoreProperties("extraFields"));
         vo.setExtraFields(readExtraFields(entity.getExtraFields()));
-        vo.setOperable(isWritableRecord(entity));
+        if (legacyRef != null) {
+            vo.setSource(legacyRef.source());
+            if (StringUtils.hasText(legacyRef.sourceNo())) {
+                vo.setSourceNo(legacyRef.sourceNo());
+            }
+            vo.setSourceRefId(legacyRef.sourceRefId());
+            vo.setOperable(false);
+        } else {
+            vo.setOperable(isWritableRecord(entity));
+        }
         if (entity.getEventId() != null) {
             vo.setEventNo(eventQueryService.eventNo(entity.getEventId()));
         }
@@ -1165,6 +1445,9 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
      */
     private boolean isWritableRecord(DutyRecord entity) {
         if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
+            return false;
+        }
+        if (entity.getSource() != null && EXTERNAL_MANAGED_SOURCES.contains(entity.getSource())) {
             return false;
         }
         Long orgId = SecurityUtils.getCurrentOrgId().orElse(null);
@@ -1198,8 +1481,10 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     }
 
     private IPage<DutyRecordVO> convertPage(IPage<DutyRecord> page) {
+        Map<Long, LegacyExternalRef> legacyRefs = resolveLegacyExternalRefs(page.getRecords());
         List<DutyRecordVO> voList = page.getRecords().stream()
-                .map(entity -> toVO(entity, false)).collect(Collectors.toList());
+                .map(entity -> toVO(entity, false, legacyRefs.get(entity.getRecordId())))
+                .collect(Collectors.toList());
         IPage<DutyRecordVO> voPage = new Page<>(page.getCurrent(), page.getSize(), page.getTotal());
         voPage.setRecords(voList);
         return voPage;

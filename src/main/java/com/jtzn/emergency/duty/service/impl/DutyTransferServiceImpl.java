@@ -11,9 +11,11 @@ import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.duty.entity.DutyCall;
+import com.jtzn.emergency.duty.entity.DutyComplaint;
 import com.jtzn.emergency.duty.entity.DutyTransferLog;
 import com.jtzn.emergency.duty.entity.DutyTransferTask;
 import com.jtzn.emergency.duty.mapper.DutyCallMapper;
+import com.jtzn.emergency.duty.mapper.DutyComplaintMapper;
 import com.jtzn.emergency.duty.mapper.DutyTransferLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyTransferTaskMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyRecord.DutyTransferActionRequest;
@@ -30,6 +32,7 @@ import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -61,6 +64,9 @@ public class DutyTransferServiceImpl implements DutyTransferService {
     private final ApprovalPort approvalPort;
     private final NoticeService noticeService;
     private final CommonTemplateService templateService;
+
+    @Autowired(required = false)
+    private DutyComplaintMapper complaintMapper;
 
     @Override
     public PageResult<DutyTransferTask> list(String status, String keyword, boolean mine, int page, int size) {
@@ -120,7 +126,19 @@ public class DutyTransferServiceImpl implements DutyTransferService {
             if (existingCount != null && existingCount > 0) {
                 throw new ServiceException("该来电已发起转接咨诉，请勿重复创建");
             }
-            task.setRecordId(linkedCall.getRecordId()); task.setChannel(linkedCall.getChannel());
+            if (complaintMapper != null) {
+                Long complaintCount = complaintMapper.selectCount(new LambdaQueryWrapper<DutyComplaint>()
+                        .eq(DutyComplaint::getOrgId, currentOrg())
+                        .eq(DutyComplaint::getCallId, request.callId())
+                        .ne(DutyComplaint::getStatus, "CANCELLED"));
+                if (complaintCount != null && complaintCount > 0) {
+                    throw new ServiceException("该来电已转投诉工单，不能重复分流");
+                }
+            }
+            if (linkedCall.getRecordId() != null) {
+                throw new ServiceException("该来电已登记值守记录，不能重复分流");
+            }
+            task.setChannel(linkedCall.getChannel());
         }
         task.setTaskNo("ZB-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase());
         task.setTaskType(request.taskType()); task.setTitle(request.title().strip());
@@ -132,54 +150,46 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         writeTransferApproval(task, "CREATE", null, task.getStatus(), null);
         notifyTransferFlow(task, "已提交审批，等待审批", "PENDING_APPROVAL",
                 noticeService.receiversByPermission(task.getOrgId(), APPROVE), true);
+        // 无论来电转入还是直接新建，全部自动同步到「信息记录」总账本
+        DutyRecordVO record = createTransferRecord(task, linkedCall, candidate.userId());
+        if (record != null && record.getRecordId() != null) {
+            task.setRecordId(record.getRecordId());
+            taskMapper.updateById(task);
+        }
         if (linkedCall != null) {
-            // 一键转接咨诉：同一通电话关联已生成的受理记录；外呼/会议/群呼建单即 REGISTERED 但无记录，只补建记录
             boolean waiting = "WAITING".equals(linkedCall.getCallStatus());
-            boolean missingRecord = linkedCall.getRecordId() == null;
-            if (missingRecord) {
-                DutyRecordVO record = createCallRecord(linkedCall, candidate.userId());
-                task.setRecordId(record.getRecordId());
-                // 转接单先于记录创建入库，此处必须回写，确保 task.record_id 与通话表同步落库
-                taskMapper.updateById(task);
+            if (record != null && record.getRecordId() != null) {
                 linkedCall.setRecordId(record.getRecordId());
-            } else {
-                task.setRecordId(linkedCall.getRecordId());
             }
-            // 仅待登记来电标记为已受理并写入当前受理人；已登记的外呼/会议/群呼保留原受理人与状态，绝不覆盖
             if (waiting) {
                 SysUser receiver = userMapper.selectById(userId());
                 linkedCall.setCallStatus("REGISTERED");
                 linkedCall.setReceiverId(userId());
                 linkedCall.setReceiverName(receiver == null ? null : receiver.getNickName());
             }
-            if (waiting || missingRecord) {
-                callMapper.updateById(linkedCall);
-            }
+            callMapper.updateById(linkedCall);
         }
         return detail(task.getTaskId());
     }
 
     /**
-     * 未登记来电转接咨诉时同步生成值守记录，保证沟通与台账不脱节。
-     *
-     * @param call       关联来电
-     * @param assigneeId 承办人ID
-     * @return 新建的值班记录
+     * 转接咨诉建单时同步生成信息记录总账本镜像（source = TRANSFER，sourceRefId = taskId）。
      */
-    private DutyRecordVO createCallRecord(DutyCall call, Long assigneeId) {
+    private DutyRecordVO createTransferRecord(DutyTransferTask task, DutyCall call, Long assigneeId) {
         DutyRecordSourceCommand command = new DutyRecordSourceCommand();
-        String summary = StringUtils.hasText(call.getCallSummary()) ? call.getCallSummary() : "来电转接咨诉";
-        command.setRecordType("PHONE");
-        command.setRecordTitle(abbreviate(
-                (StringUtils.hasText(call.getCallerName()) ? call.getCallerName() : "值班来电") + " · " + summary, 100));
-        command.setRecordContent(summary);
-        command.setSource(call.getChannel());
-        command.setSourceNo(StringUtils.hasText(call.getWorkOrderNo()) ? call.getWorkOrderNo() : call.getContactNumber());
-        command.setSourceSummary("CUSTOMER".equals(call.getChannel()) ? "客服转接咨诉" : "语音来电转接咨诉");
-        command.setSourceRefId(call.getCallId());
-        command.setHappenTime(call.getCallTime());
-        command.setContactName(abbreviate(call.getCallerName(), 50));
-        command.setContactPhone(call.getContactNumber());
+        command.setRecordType(call != null ? "PHONE" : "SHIFT_LOG");
+        command.setRecordTitle(abbreviate(task.getTitle(), 100));
+        command.setRecordContent(StringUtils.hasText(task.getDescription()) ? task.getDescription() : task.getTitle());
+        command.setSource("TRANSFER");
+        command.setSourceNo(task.getTaskNo());
+        command.setSourceSummary(call != null ? "来电转接咨诉" : "直接新建转接咨诉");
+        command.setSourceRefId(task.getTaskId());
+        command.setHappenTime(call != null && call.getCallTime() != null
+                ? call.getCallTime() : LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")));
+        if (call != null) {
+            command.setContactName(abbreviate(call.getCallerName(), 50));
+            command.setContactPhone(call.getContactNumber());
+        }
         command.setAssigneeId(assigneeId);
         return recordService.createFromSource(command);
     }
@@ -270,12 +280,38 @@ public class DutyTransferServiceImpl implements DutyTransferService {
                 ? request.remark().strip() : defaultActionRemark(logAction, next, task);
         append(task, logAction, actionRemark, status, next);
         writeTransferApproval(task, logAction, status, next, actionRemark);
-        if (("CLOSE".equals(logAction) || "CANCEL".equals(logAction)) && task.getRecordId() != null) {
-            recordService.closeFromTransfer(task.getRecordId(),
-                    "转接咨诉" + ("CLOSE".equals(logAction) ? "办结" : "取消") + "联动：" + actionRemark);
+        syncTransferRecord(task, logAction, next, actionRemark);
+        if ("RESUBMIT".equals(logAction)) {
+            recordService.syncContentFromExternalSource(task.getOrgId(), task.getRecordId(),
+                    "TRANSFER", task.getTaskId(), task.getTitle(), task.getDescription(),
+                    userId(), "转接咨诉修正重提", "关联转接咨诉 " + task.getTaskNo() + " 更新事项内容");
         }
         notifyTransferByAction(task, logAction, next, actionRemark);
         return detail(taskId);
+    }
+
+    /** 转接咨诉全生命周期状态与承办人实时同步回信息记录总账本。 */
+    private void syncTransferRecord(DutyTransferTask task, String action, String nextStatus, String actionRemark) {
+        String targetRecordStatus = switch (nextStatus) {
+            case "PENDING_APPROVAL", "ASSIGNED" -> "PENDING";
+            case "IN_PROGRESS", "RETURNED" -> "PROCESSING";
+            case "RESOLVED" -> "PENDING_REVIEW";
+            case "CLOSED", "CANCELLED" -> "COMPLETED";
+            default -> null;
+        };
+        String processResult = switch (action) {
+            case "RESOLVE" -> task.getResolution();
+            case "CLOSE" -> "转接咨诉已办结：" + task.getCustomerFeedback();
+            case "CANCEL" -> "转接咨诉已取消：" + actionRemark;
+            default -> null;
+        };
+        LocalDateTime completedAt = Set.of("CLOSED", "CANCELLED").contains(nextStatus)
+                ? LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")) : null;
+        recordService.syncFromExternalSource(task.getOrgId(), task.getRecordId(),
+                "TRANSFER", task.getTaskId(), targetRecordStatus,
+                task.getAssigneeId(), task.getAssigneeName(),
+                processResult, completedAt, userId(),
+                "转接咨诉联动", "关联转接咨诉 " + task.getTaskNo() + "：" + actionRemark);
     }
 
     /** 流转默认备注：按动作生成可读中文，禁止把状态枚举直接落库。 */
