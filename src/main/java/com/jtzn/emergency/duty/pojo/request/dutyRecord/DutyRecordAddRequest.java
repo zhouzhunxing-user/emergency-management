@@ -58,4 +58,7 @@ public class DutyRecordAddRequest {
 
     /** 备注 */
     private String remark;
+
+    /** 是否当场直接办结（免复核，仅非重点关注普通记录可用） */
+    private Boolean directClose;
 }

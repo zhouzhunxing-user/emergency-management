@@ -50,9 +50,11 @@ public class DutyPatrolTask extends BaseEntity {
     private LocalDateTime planTime;
 
     /** 责任人ID */
+    @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private Long ownerId;
 
     /** 责任人姓名快照 */
+    @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private String ownerName;
 
     /** TODO/RECTIFYING/ACCEPTED */

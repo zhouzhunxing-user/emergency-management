@@ -31,8 +31,7 @@ public class DutyPatrolCreateRequest {
     /** 视频任务可选择本级摄像机；空值为普通巡查。 */
     private Long cameraId;
 
-    /** 责任人ID */
-    @NotNull(message = "请选择责任人")
+    /** 责任人ID（可选，留空时由当班值班员认领执行） */
     private Long ownerId;
 
     /** 优先级 LOW/NORMAL/HIGH/URGENT，默认 NORMAL */

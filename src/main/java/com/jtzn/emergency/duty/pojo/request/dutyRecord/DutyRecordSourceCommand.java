@@ -58,4 +58,7 @@ public class DutyRecordSourceCommand {
 
     /** 类型扩展字段 */
     private Map<String, String> extraFields;
+
+    /** 是否同步直接办结（免复核，仅非重点关注、非巡查整改的普通记录可用） */
+    private Boolean directClose;
 }

@@ -183,8 +183,9 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         task.setShiftName(shift.shiftName());
     }
 
-    private void applyPlan(DutyPatrolTask task, DutyPatrolCreateRequest request) {        Long orgId = task.getOrgId();
-        SysUser owner = requireOwner(request.getOwnerId(), orgId);
+    private void applyPlan(DutyPatrolTask task, DutyPatrolCreateRequest request) {
+        Long orgId = task.getOrgId();
+        SysUser owner = request.getOwnerId() == null ? null : requireOwner(request.getOwnerId(), orgId);
         DutyPatrolCamera camera = request.getCameraId() == null ? null : cameraMapper.selectOne(
                 new LambdaQueryWrapper<DutyPatrolCamera>().eq(DutyPatrolCamera::getCameraId, request.getCameraId())
                         .eq(DutyPatrolCamera::getOrgId, orgId));
@@ -197,8 +198,8 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         task.setPatrolItem(request.getPatrolItem());
         task.setPlanTime(request.getPlanTime());
         fillShift(task);
-        task.setOwnerId(owner.getUserId());
-        task.setOwnerName(owner.getNickName());
+        task.setOwnerId(owner == null ? null : owner.getUserId());
+        task.setOwnerName(owner == null ? null : owner.getNickName());
         String priority = StringUtils.hasText(request.getPriority()) ? request.getPriority() : "NORMAL";
         if (!Set.of("LOW", "NORMAL", "HIGH", "URGENT").contains(priority)) {
             throw new ServiceException("优先级无效");
@@ -548,9 +549,16 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     }
 
     private boolean canExecute(DutyPatrolTask task, Long userId) {
-        // 能不能执行看权限码，能执行哪些看是否本人被指派
-        return SecurityUtils.hasAuthority(PERM_REPORT)
-                && (SecurityUtils.hasAuthority(PERM_MANAGE) || userId.equals(task.getOwnerId()));
+        if (!SecurityUtils.hasAuthority(PERM_REPORT)) {
+            return false;
+        }
+        // 管理权、本人被指派、未指定执行人（待认领），或已到计划时间/跨班遗留任务均允许当班具备上报权的值班员执行
+        if (SecurityUtils.hasAuthority(PERM_MANAGE)
+                || task.getOwnerId() == null
+                || userId.equals(task.getOwnerId())) {
+            return true;
+        }
+        return task.getPlanTime() != null && !task.getPlanTime().isAfter(LocalDateTime.now(BUSINESS_ZONE));
     }
 
     private void stampExecution(DutyPatrolTask task, Long userId, LocalDateTime when) {

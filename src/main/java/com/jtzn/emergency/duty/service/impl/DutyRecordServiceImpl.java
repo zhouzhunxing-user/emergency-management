@@ -106,6 +106,7 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
     private static final String REVIEW_PENDING = "PENDING";
     private static final String REVIEW_APPROVED = "APPROVED";
     private static final String REVIEW_RETURNED = "RETURNED";
+    private static final String REVIEW_NOT_REQUIRED = "NOT_REQUIRED";
     /** 登记信息记录所需权限码 */
     private static final String PERM_CREATE = "emg:duty:record:create";
     /** 编辑记录所需权限码 */
@@ -183,7 +184,16 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         fillAssignee(entity, param.getAssigneeId());
         entity.setOrgId(requireCurrentOrgId());
         fillShift(entity, param.getShiftId(), happenTime);
-        entity.setRecordStatus(STATUS_PENDING);
+        boolean directClose = Boolean.TRUE.equals(param.getDirectClose());
+        if (directClose && Boolean.TRUE.equals(param.getFocusFlag())) {
+            throw new ServiceException("重点关注事项不能直接办结，请走复核流程");
+        }
+        entity.setRecordStatus(directClose ? STATUS_COMPLETED : STATUS_PENDING);
+        if (directClose) {
+            entity.setReviewStatus(REVIEW_NOT_REQUIRED);
+            entity.setCompletedAt(LocalDateTime.now(BUSINESS_ZONE));
+            entity.setProcessResult(StringUtils.hasText(param.getRemark()) ? param.getRemark().trim() : "登记即办结");
+        }
         entity.setFocusFlag(Boolean.TRUE.equals(param.getFocusFlag()));
         entity.setHappenTime(happenTime);
         entity.setLocation(param.getLocation());
@@ -195,8 +205,9 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         entity.setRecordNo(nextRecordNo(entity.getOrgId(), happenTime));
         this.save(entity);
         syncAttachments(entity.getRecordId(), param.getAttachmentIds());
-        addLog(entity.getRecordId(), "登记事项",
-                "来源：手工登记 · 所属班次：" + entity.getShiftName());
+        addLog(entity.getRecordId(), directClose ? "登记并直接办结" : "登记事项",
+                "来源：手工登记 · 所属班次：" + entity.getShiftName()
+                        + (directClose ? " · 免复核直接闭环" : ""));
         return findById(entity.getRecordId());
     }
 
@@ -329,6 +340,27 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         assertNotExternalManaged(entity);
         assertProcessable(entity, PERM_PROCESS);
         assertOpen(entity, "处理");
+        boolean directClose = Boolean.TRUE.equals(param.getDirectClose());
+        if (directClose) {
+            if (!canDirectClose(entity.getSource(), entity.getFocusFlag(), entity.getReviewStatus())) {
+                throw new ServiceException("重点关注、巡查整改或退回整改事项不能直接办结，请提交复核");
+            }
+            LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+            LambdaUpdateWrapper<DutyRecord> update = recordUpdate(entity)
+                    .set(DutyRecord::getProcessResult, param.getProcessResult())
+                    .set(DutyRecord::getProcessFollowUp, param.getProcessFollowUp())
+                    .set(DutyRecord::getRecordStatus, STATUS_COMPLETED)
+                    .set(DutyRecord::getReviewStatus, REVIEW_NOT_REQUIRED)
+                    .set(DutyRecord::getCompletedAt, now)
+                    .set(DutyRecord::getLastSubmitterId, requireUserId())
+                    .set(DutyRecord::getReviewComment, null)
+                    .set(DutyRecord::getReviewerId, null)
+                    .set(DutyRecord::getReviewedAt, null)
+                    .set(DutyRecord::getCorrectionDeadline, null);
+            getBaseMapper().update(null, update);
+            addLog(entity.getRecordId(), "直接办结", abbreviate(param.getProcessResult(), 200));
+            return;
+        }
         boolean complete = Boolean.TRUE.equals(param.getComplete());
         LambdaUpdateWrapper<DutyRecord> update = recordUpdate(entity)
                 .set(DutyRecord::getProcessResult, param.getProcessResult())
@@ -345,6 +377,16 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         getBaseMapper().update(null, update);
         addLog(entity.getRecordId(), complete ? "提交复核" : "更新处理进展",
                 abbreviate(param.getProcessResult(), 200));
+    }
+
+    private boolean canDirectClose(String source, Boolean focusFlag, String reviewStatus) {
+        if (Boolean.TRUE.equals(focusFlag)) {
+            return false;
+        }
+        if ("PATROL".equals(source) || REVIEW_RETURNED.equals(reviewStatus)) {
+            return false;
+        }
+        return source == null || !EXTERNAL_MANAGED_SOURCES.contains(source);
     }
 
     @Override
@@ -535,7 +577,16 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         entity.setOrgId(requireCurrentOrgId());
         fillAssignee(entity, command.getAssigneeId());
         fillShift(entity, null, happenTime);
-        entity.setRecordStatus(STATUS_PENDING);
+        boolean directClose = Boolean.TRUE.equals(command.getDirectClose());
+        if (directClose && !canDirectClose(command.getSource(), command.getFocusFlag(), null)) {
+            throw new ServiceException("重点关注或巡查整改事项不能直接办结，请走复核流程");
+        }
+        entity.setRecordStatus(directClose ? STATUS_COMPLETED : STATUS_PENDING);
+        if (directClose) {
+            entity.setReviewStatus(REVIEW_NOT_REQUIRED);
+            entity.setCompletedAt(LocalDateTime.now(BUSINESS_ZONE));
+            entity.setProcessResult("当场已处理完毕（免复核直接办结）");
+        }
         entity.setFocusFlag(Boolean.TRUE.equals(command.getFocusFlag()));
         entity.setHappenTime(happenTime);
         entity.setLocation(command.getLocation());
@@ -546,9 +597,9 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         entity.setCorrectionDeadline(command.getCorrectionDeadline());
         entity.setRecordNo(nextRecordNo(entity.getOrgId(), happenTime));
         this.save(entity);
-        addLog(entity.getRecordId(), "登记事项",
+        addLog(entity.getRecordId(), directClose ? "登记并直接办结" : "登记事项",
                 "来源：" + sourceName(command.getSource()) + " · 所属班次："
-                        + entity.getShiftName() + " · 已同步至信息记录");
+                        + entity.getShiftName() + (directClose ? " · 免复核直接闭环" : " · 已同步至信息记录"));
         return findById(entity.getRecordId());
     }
 

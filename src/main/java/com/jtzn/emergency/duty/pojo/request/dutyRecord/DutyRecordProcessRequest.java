@@ -21,6 +21,9 @@ public class DutyRecordProcessRequest {
     /** 后续要求 */
     private String processFollowUp;
 
-    /** 是否直接办结 */
+    /** 是否提交复核 */
     private Boolean complete = false;
+
+    /** 是否直接办结（免复核，仅非重点关注、非巡查整改且未退回的普通记录可用） */
+    private Boolean directClose = false;
 }

@@ -285,9 +285,12 @@ public class DutyCallServiceImpl implements DutyCallService {
     private DutyRecordVO registerCall(DutyCall call, Long userId, DutyCallRegisterRequest request) {
         String category = request.getEventCategory() == null ? "OTHER" : request.getEventCategory();
         String summary = request.getCallSummary().trim();
+        if (StringUtils.hasText(request.getCallerName())) {
+            call.setCallerName(request.getCallerName().trim());
+        }
         DutyRecordSourceCommand command = new DutyRecordSourceCommand();
         command.setRecordType("PHONE");
-        command.setRecordTitle(titleOf(call, summary));
+        command.setRecordTitle(abbreviate(titleOf(call, summary), 100));
         command.setRecordContent(summary);
         command.setSource(call.getChannel());
         command.setSourceNo(StringUtils.hasText(call.getWorkOrderNo())
@@ -295,10 +298,11 @@ public class DutyCallServiceImpl implements DutyCallService {
         command.setSourceSummary(sourceSummaryOf(call));
         command.setSourceRefId(call.getCallId());
         command.setHappenTime(call.getCallTime());
-        command.setContactName(call.getCallerName());
+        command.setContactName(abbreviate(call.getCallerName(), 50));
         command.setContactPhone(call.getContactNumber());
         command.setAssigneeId(request.getAssigneeId());
         command.setFocusFlag(request.getFocusFlag());
+        command.setDirectClose(!"COMPLAINT".equals(category) && Boolean.TRUE.equals(request.getDirectClose()));
         command.setExtraFields(Map.of(
                 "callerName", nullToEmpty(call.getCallerName()),
                 "callerPhone", nullToEmpty(call.getContactNumber()),
@@ -323,6 +327,15 @@ public class DutyCallServiceImpl implements DutyCallService {
         }
         // 无来电人姓名时直接叫「值班来电」，避免拼成「来电来电」
         String caller = StringUtils.hasText(call.getCallerName()) ? call.getCallerName() : null;
+        if ("OUTBOUND".equals(call.getCallDirection())) {
+            return caller == null ? "值班外呼" : "外呼" + caller;
+        }
+        if ("CONFERENCE".equals(call.getCallDirection())) {
+            return caller == null ? "多人语音会议" : caller;
+        }
+        if ("GROUP_CALL".equals(call.getCallDirection())) {
+            return caller == null ? "电话群呼" : caller;
+        }
         return caller == null ? "值班来电" : caller + "来电";
     }
 
@@ -331,6 +344,9 @@ public class DutyCallServiceImpl implements DutyCallService {
         boolean manual = "MANUAL".equals(call.getIntakeMode());
         if ("CUSTOMER".equals(call.getChannel())) {
             return manual ? "客服转办手工补录，未同步外部工单" : "客服来电已登记";
+        }
+        if (call.getCallDirection() != null && DISPATCHER_DIRECTIONS.contains(call.getCallDirection())) {
+            return "OUTBOUND".equals(call.getCallDirection()) ? "外呼通话已补登" : "调度通话已补登";
         }
         return manual ? "监控员手工补录，未关联录音" : "来电摘要已登记";
     }
@@ -430,7 +446,8 @@ public class DutyCallServiceImpl implements DutyCallService {
     }
 
     private String abbreviate(String value, int maxLength) {
-        return value.length() <= maxLength ? value : value.substring(0, maxLength) + "…";
+        if (value == null) return null;
+        return value.length() <= maxLength ? value : value.substring(0, Math.max(0, maxLength - 1)) + "…";
     }
 
     private String nullToEmpty(String value) {
