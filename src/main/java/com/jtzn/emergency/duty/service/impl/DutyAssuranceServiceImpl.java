@@ -749,7 +749,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
         }
         if (jdbc != null) {
             Integer evalCount = jdbc.queryForObject(
-                    "SELECT COUNT(1) FROM eval_improvement WHERE deleted = 0 AND assurance_task_id = :taskId",
+                    "SELECT COUNT(1) FROM emg_eval_improvement WHERE deleted = 0 AND assurance_task_id = :taskId",
                     Map.of("taskId", taskId),
                     Integer.class);
             if (evalCount != null && evalCount > 0) {
