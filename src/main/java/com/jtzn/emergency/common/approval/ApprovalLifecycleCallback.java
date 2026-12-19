@@ -58,4 +58,22 @@ public interface ApprovalLifecycleCallback {
      */
     default void onCancelled(Long orgId, Long bizId, Long operatorId, String operatorName, String remark) {
     }
+
+    /**
+     * 返回审批中心详情抽屉展示的原单据核心摘要字段（建议 4～6 项，空值将被自动过滤）。
+     *
+     * @param orgId 机构ID
+     * @param bizId 业务主键ID
+     * @return 核心摘要字段列表
+     */
+    default java.util.List<SummaryField> summaryFields(Long orgId, Long bizId) {
+        return java.util.List.of();
+    }
+
+    /** 审批中心原单据核心摘要键值对 */
+    record SummaryField(String label, String value) {
+        public static SummaryField of(String label, String value) {
+            return new SummaryField(label, value);
+        }
+    }
 }

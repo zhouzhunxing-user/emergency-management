@@ -26,6 +26,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -865,6 +866,27 @@ public class ApprovalEngineService {
     }
 
     /**
+     * 查询当前用户在本级机构的待审批数量（供侧边栏角标轻量轮询/刷新）。
+     * 上级监管含下级只读视角下不显示可办红点，返回 0。
+     */
+    public Map<String, Object> todoCount() {
+        boolean readOnly = bizScope.includeChildren();
+        if (readOnly) {
+            return Map.of("count", 0L, "readOnly", true);
+        }
+        Long currentOrgId = bizScope.currentOrgId();
+        Long currentUserId = bizScope.userId();
+        Set<String> userRoleCodes = loadCurrentUserRoleCodes();
+        List<ApprovalInstance> localPending = instanceMapper.selectList(new LambdaQueryWrapper<ApprovalInstance>()
+                .eq(ApprovalInstance::getOrgId, currentOrgId)
+                .eq(ApprovalInstance::getStatus, STATUS_PENDING));
+        long count = localPending.stream()
+                .filter(inst -> canApproveWithRoles(inst, currentUserId, userRoleCodes))
+                .count();
+        return Map.of("count", count, "readOnly", false);
+    }
+
+    /**
      * 查询审批实例完整详情（含流程节点进度、审批记录、当前用户可执行动作标记）。
      *
      * @param instanceId 实例ID
@@ -910,6 +932,8 @@ public class ApprovalEngineService {
             empty.put("canWithdraw", false);
             empty.put("passOpinionRequired", false);
             empty.put("rejectOpinionRequired", true);
+            empty.put("isFinalStep", true);
+            empty.put("summaryFields", List.of());
             empty.put("readOnly", bizScope.includeChildren());
             return empty;
         }
@@ -999,13 +1023,49 @@ public class ApprovalEngineService {
         ));
         res.put("nodes", nodeViews);
         res.put("records", records);
+        int effectiveTotalSteps = !flowNodes.isEmpty()
+                ? flowNodes.size()
+                : (instance.getTotalSteps() == null ? 0 : instance.getTotalSteps());
+        boolean isFinalStep = isPending
+                && (effectiveTotalSteps <= 1
+                || (instance.getCurrentStep() != null && instance.getCurrentStep() >= effectiveTotalSteps));
         res.put("canApprove", canApprove);
         res.put("canReject", canApprove);
         res.put("canWithdraw", canWithdraw);
         res.put("passOpinionRequired", passReq);
         res.put("rejectOpinionRequired", rejectReq);
+        res.put("isFinalStep", isFinalStep);
+        res.put("summaryFields", loadSummaryFields(instance.getBizType(), instance.getOrgId(), instance.getBizId()));
         res.put("readOnly", readOnly);
         return res;
+    }
+
+    private List<ApprovalLifecycleCallback.SummaryField> loadSummaryFields(String bizType, Long orgId, Long bizId) {
+        if (!StringUtils.hasText(bizType) || bizId == null || callbacksProvider == null) {
+            return List.of();
+        }
+        Iterator<ApprovalLifecycleCallback> it = callbacksProvider.iterator();
+        if (it == null) {
+            return List.of();
+        }
+        while (it.hasNext()) {
+            ApprovalLifecycleCallback cb = it.next();
+            if (cb != null && bizType.equalsIgnoreCase(cb.bizType())) {
+                try {
+                    List<ApprovalLifecycleCallback.SummaryField> raw = cb.summaryFields(orgId, bizId);
+                    if (raw == null || raw.isEmpty()) {
+                        return List.of();
+                    }
+                    return raw.stream()
+                            .filter(f -> f != null && StringUtils.hasText(f.label()) && StringUtils.hasText(f.value()))
+                            .toList();
+                } catch (Exception ex) {
+                    log.warn("读取业务 {}#{} 审批摘要失败: {}", bizType, bizId, ex.getMessage());
+                    return List.of();
+                }
+            }
+        }
+        return List.of();
     }
 
     private Map<String, Object> toInstanceListRow(ApprovalInstance inst, Long currentUserId, Set<String> roleCodes,

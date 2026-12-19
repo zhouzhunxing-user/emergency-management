@@ -184,6 +184,13 @@ public class ApprovalController {
 
     // ==================== 全局审批中心与实例办理 ====================
 
+    /** 审批中心轻量待办计数（供侧边栏角标使用） */
+    @GetMapping("/todo-count")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<Map<String, Object>> todoCount() {
+        return ApiResult.ok(engineService.todoCount());
+    }
+
     /** 审批中心分页查询（TODO/MINE/DONE/ALL） */
     @GetMapping("/instances")
     @PreAuthorize("isAuthenticated()")
