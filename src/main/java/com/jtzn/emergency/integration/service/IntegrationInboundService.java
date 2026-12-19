@@ -118,19 +118,18 @@ public class IntegrationInboundService {
     }
 
     /**
-     * 确定数据归属机构：应用固定机构优先，其次报文 orgId。
+     * 确定数据归属机构：必须使用接入应用配置的固定机构，报文 orgId 仅用于一致性校验。
      */
     private Long resolveOrg(IntegrationProperties.App app, JsonNode payload) {
         Long payloadOrg = payload != null && payload.hasNonNull("orgId") ? payload.get("orgId").asLong() : null;
         Long appOrg = app == null ? null : app.getOrgId();
-        if (appOrg != null && payloadOrg != null && !appOrg.equals(payloadOrg)) {
+        if (appOrg == null) {
+            throw new ServiceException("接入应用未绑定数据归属机构，请在接入配置中填写 org-id");
+        }
+        if (payloadOrg != null && !appOrg.equals(payloadOrg)) {
             throw new ServiceException("推送机构与接入配置不一致");
         }
-        Long orgId = appOrg != null ? appOrg : payloadOrg;
-        if (orgId == null) {
-            throw new ServiceException("未指定数据归属机构，请在接入应用中配置 org-id 或在报文中传 orgId");
-        }
-        return orgId;
+        return appOrg;
     }
 
     /**

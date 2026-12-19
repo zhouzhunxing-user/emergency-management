@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -93,8 +94,10 @@ public class AuthServiceImpl implements AuthService {
 
         Set<Long> currentOrgIds = orgScopeService.getOrgAndDescendantIds(principal.orgId());
         boolean hasChildren = currentOrgIds.size() > 1;
+        boolean viewingHomeOrg = Objects.equals(principal.orgId(), user.getOrgId());
         vo.setIncludeChildren(principal.includeChildren() && hasChildren);
-        vo.setReadOnly(principal.includeChildren() && hasChildren);
+        // 含下级监管视图与切换到下级单位视图均为只读，前端统一据此隐藏写入口
+        vo.setReadOnly((principal.includeChildren() && hasChildren) || !viewingHomeOrg);
         vo.setRoles(userRoleMapper.selectRoleCodesByUserId(user.getUserId()));
         vo.setRoleNames(userRoleMapper.selectRoleNamesByUserId(user.getUserId()));
 

@@ -22,25 +22,25 @@ import java.util.Map;
 public class PlanOverviewController {
 
     @Resource
-    private PlanDocService planService;
+    private PlanDocService planDocService;
 
     @Resource
-    private PlanEventService eventService;
+    private PlanEventService planEventService;
 
     @Resource
-    private PlanTemplateService templateService;
+    private PlanTemplateService planTemplateService;
 
     @Resource
-    private PlanDrillService drillService;
+    private PlanDrillService planDrillService;
 
     @GetMapping("/summary")
     @PreAuthorize("hasAuthority('plan:doc:list')")
     public ApiResult<Map<String, Object>> summary() {
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("plan", planService.stats());
-        result.put("event", eventService.stats());
-        result.put("templatePublished", templateService.publishedCount());
-        result.put("drillPlanned", drillService.plannedCount());
+        result.put("plan", planDocService.stats());
+        result.put("event", planEventService.stats());
+        result.put("templatePublished", planTemplateService.publishedCount());
+        result.put("drillPlanned", planDrillService.plannedCount());
         return ApiResult.ok(result);
     }
 }

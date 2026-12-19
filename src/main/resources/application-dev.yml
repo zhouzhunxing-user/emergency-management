@@ -26,6 +26,7 @@ emergency:
     apps:
       demo-platform:
         secret: ${EMERGENCY_INTEGRATION_SECRET:dev-integration-secret}
+        org-id: ${EMERGENCY_INTEGRATION_ORG_ID:4}
         capabilities:
           - ATTENDANCE
           - EVENT_PUSH

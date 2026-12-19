@@ -110,10 +110,10 @@ public class SysUserServiceImpl implements SysUserService {
             throw new ServiceException("用户ID不能为空");
         }
         SysUser before = getRequired(request.getUserId());
-        checkWritableOrg(before.getOrgId());
-        checkWritableOrg(request.getOrgId());
         // 目标账号为系统管理员时，仅平台超管可编辑（不再局限于停用场景）
         assertCanManageTarget(before);
+        checkWritableOrg(before.getOrgId());
+        checkWritableOrg(request.getOrgId());
         if (Integer.valueOf(0).equals(request.getStatus())) {
             checkProtectedTarget(before);
         }
@@ -153,8 +153,8 @@ public class SysUserServiceImpl implements SysUserService {
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long userId) {
         SysUser user = getRequired(userId);
-        checkWritableOrg(user.getOrgId());
         assertCanManageTarget(user);
+        checkWritableOrg(user.getOrgId());
         checkProtectedTarget(user);
         if (dutyRecordMapper.selectCount(new LambdaQueryWrapper<DutyRecord>()
                 .eq(DutyRecord::getOwnerId, userId).or().eq(DutyRecord::getAssigneeId, userId)
@@ -174,8 +174,8 @@ public class SysUserServiceImpl implements SysUserService {
     @Transactional(rollbackFor = Exception.class)
     public void assignRoles(Long userId, List<Long> roleIds) {
         SysUser user = getRequired(userId);
-        checkWritableOrg(user.getOrgId());
         assertCanManageTarget(user);
+        checkWritableOrg(user.getOrgId());
         List<Long> checked = checkRoles(user.getOrgId(), roleIds);
         List<Long> before = userRoleMapper.selectRoleIdsByUserId(userId);
         log.info("分配角色前：userId={}，username={}，roleIds={}；分配后：{}",
@@ -187,8 +187,8 @@ public class SysUserServiceImpl implements SysUserService {
     @Transactional(rollbackFor = Exception.class)
     public void resetPassword(Long userId, ResetPasswordRequest request) {
         SysUser user = getRequired(userId);
-        checkWritableOrg(user.getOrgId());
         assertCanManageTarget(user);
+        checkWritableOrg(user.getOrgId());
         checkPassword(request.getPassword());
         log.info("重置密码：userId={}，username={}，operator={}", userId, user.getUsername(),
                 SecurityUtils.getCurrentUserId().orElse(null));
@@ -202,8 +202,8 @@ public class SysUserServiceImpl implements SysUserService {
     @Transactional(rollbackFor = Exception.class)
     public void changeStatus(Long userId, UserStatusRequest request) {
         SysUser user = getRequired(userId);
-        checkWritableOrg(user.getOrgId());
         assertCanManageTarget(user);
+        checkWritableOrg(user.getOrgId());
         checkStatus(request.getStatus());
         if (Integer.valueOf(0).equals(request.getStatus())) {
             checkProtectedTarget(user);
@@ -226,7 +226,7 @@ public class SysUserServiceImpl implements SysUserService {
     }
 
     /**
-     * 用户维护只允许操作当前机构，上级查看下级但不可写入。
+     * 用户维护只允许操作归属机构的本级视图，上级查看下级但不可写入。
      */
     private void checkWritableOrg(Long orgId) {
         if (orgDataScope.isPlatformAdmin()) {
@@ -238,6 +238,11 @@ public class SysUserServiceImpl implements SysUserService {
         Long currentOrgId = SecurityUtils.getCurrentOrgId()
                 .orElseThrow(() -> new AccessDeniedException("当前机构信息缺失"));
         if (!Objects.equals(currentOrgId, orgId)) {
+            throw new AccessDeniedException("上级机构只能查看下级用户，不能编辑");
+        }
+        Long loginUserId = SecurityUtils.getCurrentUserId().orElse(null);
+        SysUser loginUser = loginUserId == null ? null : userMapper.selectById(loginUserId);
+        if (loginUser == null || !Objects.equals(loginUser.getOrgId(), currentOrgId)) {
             throw new AccessDeniedException("上级机构只能查看下级用户，不能编辑");
         }
     }

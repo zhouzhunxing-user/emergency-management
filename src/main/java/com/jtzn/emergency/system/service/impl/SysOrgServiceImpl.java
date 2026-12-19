@@ -163,25 +163,39 @@ public class SysOrgServiceImpl implements SysOrgService {
                 .eq(DutyRecord::getOrgId, orgId)) > 0) {
             throw new ServiceException("该机构下存在信息记录，不能删除");
         }
-        assertNoBusinessData(orgId, "emg_plan_doc", "应急预案");
-        assertNoBusinessData(orgId, "emg_plan_event", "应急事件");
-        assertNoBusinessData(orgId, "emg_resource_warehouse", "物资仓库");
-        assertNoBusinessData(orgId, "emg_resource_rescue_team", "应急队伍");
-        assertNoBusinessData(orgId, "emg_eval_task", "评估任务");
-        assertNoBusinessData(orgId, "emg_report", "专题报告");
+        assertNoBusinessData(orgId);
         orgDefaultRoleService.removeOrgRoles(orgId);
         orgMapper.deleteById(orgId);
     }
 
-    private void assertNoBusinessData(Long orgId, String tableName, String bizLabel) {
-        Long count = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM " + tableName + " WHERE org_id = :orgId AND deleted = 0",
-                new MapSqlParameterSource("orgId", orgId),
-                Long.class);
-        if (count != null && count > 0) {
-            throw new ServiceException("该机构下存在" + bizLabel + "，不能删除");
+    /**
+     * 删除机构前校验全部应急业务表（含 org_id 与 deleted 列的逻辑删除表），避免留下孤儿业务数据。
+     *
+     * @param orgId 机构ID
+     */
+    private void assertNoBusinessData(Long orgId) {
+        List<String> tables = jdbc.queryForList(ORG_BIZ_TABLES_SQL, Map.of(), String.class);
+        if (tables == null) {
+            return;
+        }
+        for (String table : tables) {
+            Long count = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM `" + table + "` WHERE org_id = :orgId AND deleted = 0",
+                    new MapSqlParameterSource("orgId", orgId),
+                    Long.class);
+            if (count != null && count > 0) {
+                throw new ServiceException("该机构下存在业务数据（" + table + "），不能删除");
+            }
         }
     }
+
+    /** 查询所有带机构归属与逻辑删除字段的应急业务表 */
+    private static final String ORG_BIZ_TABLES_SQL =
+            "SELECT c.table_name FROM information_schema.columns c "
+                    + "JOIN information_schema.columns d ON d.table_schema = c.table_schema "
+                    + "AND d.table_name = c.table_name AND d.column_name = 'deleted' "
+                    + "WHERE c.table_schema = DATABASE() AND c.column_name = 'org_id' "
+                    + "AND c.table_name LIKE 'emg\\_%' ORDER BY c.table_name";
 
     /**
      * 获取机构或抛出业务异常。

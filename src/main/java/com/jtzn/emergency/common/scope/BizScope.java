@@ -96,11 +96,17 @@ public class BizScope {
     }
 
     /**
-     * 校验当前为可写视图：含下级时只读。
+     * 校验当前为可写视图：含下级或切换到下级单位只读。
+     * <p>
+     * 写操作只允许在用户归属机构的「本级」视角执行；上级切换到下级单位时仅可查看，
+     * 防止通过切换单位绕过「上级只读监管」约束写入下级业务数据。
      */
     public void assertLocalWrite() {
         if (includeChildren()) {
             throw new AccessDeniedException("含下级监管视图只读，请切换为本级后再操作");
+        }
+        if (!isViewingHomeOrg()) {
+            throw new AccessDeniedException("上级机构只读查看下级数据，请切换回本级后再操作");
         }
     }
 
