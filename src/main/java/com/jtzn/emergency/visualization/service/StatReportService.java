@@ -305,19 +305,29 @@ public class StatReportService {
     }
 
     private int parseYear(String period) {
-        try {
-            return Integer.parseInt(period == null ? "" : period.strip());
-        } catch (RuntimeException ex) {
-            return LocalDate.now(BUSINESS_ZONE).getYear();
+        String text = period == null ? "" : period.strip();
+        if (!text.matches("\\d{4}")) {
+            throw new ServiceException("统计年度格式不正确，应为4位年份");
         }
+        int year = Integer.parseInt(text);
+        if (year < 1900 || year > 2100) {
+            throw new ServiceException("统计年度超出有效范围（1900-2100）");
+        }
+        return year;
     }
 
     private YearMonth parseMonth(String period) {
+        String text = period == null ? "" : period.strip();
+        YearMonth month;
         try {
-            return YearMonth.parse(period == null ? "" : period.strip());
+            month = YearMonth.parse(text);
         } catch (RuntimeException ex) {
-            return YearMonth.now(BUSINESS_ZONE);
+            throw new ServiceException("统计月份格式不正确，应为yyyy-MM");
         }
+        if (month.getYear() < 1900 || month.getYear() > 2100) {
+            throw new ServiceException("统计月份超出有效范围（1900-2100）");
+        }
+        return month;
     }
 
     private LocalDateTime[] range(StatReportRequest request) {

@@ -799,8 +799,9 @@ public class ResourceLedgerService {
             return request.getStaffId();
         }
         RescueStaff entity = requireStaff(request.getStaffId());
-        // 脱敏身份证号原样回填，避免把展示用的 **** 写进库
-        String idCard = maskedIdCard ? entity.getIdCard() : request.getIdCard();
+        // 未传、空白或脱敏占位均保留原身份证，避免编辑其他字段时把身份证清空或把展示用的 **** 写进库
+        String idCard = maskedIdCard || !StringUtils.hasText(request.getIdCard())
+                ? entity.getIdCard() : request.getIdCard().strip();
         // 显式 set 可置空字段；taskBusy 保留原值，不允许通过编辑接口手工改占用状态
         staffMapper.update(null, new LambdaUpdateWrapper<RescueStaff>()
                 .eq(RescueStaff::getStaffId, entity.getStaffId())
