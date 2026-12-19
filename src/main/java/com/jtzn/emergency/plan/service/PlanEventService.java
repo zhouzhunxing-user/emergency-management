@@ -47,6 +47,8 @@ import com.jtzn.emergency.resource.service.ResourceLedgerService;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -105,6 +107,8 @@ public class PlanEventService {
     private final DispatchPushPort dispatchPushPort;
     private final IntegrationStatusService integrationStatusService;
     private final OrgScopeService orgScopeService;
+    private final PlanAttachmentService attachmentService;
+    private final NamedParameterJdbcTemplate jdbc;
 
     public List<PlanEvent> list(String status, String category, String keyword) {
         String key = keyword == null ? "" : keyword.strip();
@@ -991,8 +995,29 @@ public class PlanEventService {
         if (cases + templates > 0) {
             throw new ServiceException("该事件已沉淀为案例或模板，不能删除");
         }
+        Long activeEvals = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM emg_eval_task WHERE event_id = :eventId AND deleted = 0 AND status <> 'CANCELLED'",
+                new MapSqlParameterSource("eventId", eventId),
+                Long.class);
+        if (activeEvals != null && activeEvals > 0) {
+            throw new ServiceException("该事件已关联有效评估任务，不能删除");
+        }
+        List<PlanDisposal> disposals = disposalMapper.selectList(new LambdaQueryWrapper<PlanDisposal>()
+                .eq(PlanDisposal::getEventId, eventId));
+        for (PlanDisposal disposal : disposals) {
+            attachmentService.deleteByBiz("DISPOSAL", disposal.getDisposalId());
+        }
+        attachmentService.deleteByBiz("EVENT", eventId);
         disposalMapper.delete(new LambdaQueryWrapper<PlanDisposal>()
                 .eq(PlanDisposal::getEventId, eventId));
+        outcomeMapper.delete(new LambdaQueryWrapper<EventOutcome>()
+                .eq(EventOutcome::getEventId, eventId));
+        reviewMapper.delete(new LambdaQueryWrapper<PlanReview>()
+                .eq(PlanReview::getEventId, eventId));
+        logMapper.delete(new LambdaQueryWrapper<PlanEventLog>()
+                .eq(PlanEventLog::getEventId, eventId));
+        pushMapper.delete(new LambdaQueryWrapper<PlanPush>()
+                .eq(PlanPush::getEventId, eventId));
         eventMapper.deleteById(eventId);
     }
 

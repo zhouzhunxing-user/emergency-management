@@ -65,8 +65,9 @@ public class PlanCaseController {
 
     @GetMapping("/export")
     @PreAuthorize("hasAuthority('plan:case:export')")
-    public ResponseEntity<byte[]> export() {
-        String content = caseService.exportCsv();
+    public ResponseEntity<byte[]> export(@RequestParam(required = false) String keyword,
+                                         @RequestParam(required = false) String eventType) {
+        String content = caseService.exportCsv(keyword, eventType);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"plan-cases.csv\"")
                 .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))

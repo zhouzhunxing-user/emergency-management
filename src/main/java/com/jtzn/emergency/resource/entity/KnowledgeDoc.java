@@ -1,5 +1,6 @@
 package com.jtzn.emergency.resource.entity;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -36,6 +37,7 @@ public class KnowledgeDoc extends BaseEntity {
     private Integer downloads;
     private String reviewer;
     private String reviewNote;
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime publishTime;
     /** 仅请求参数：具备审核权限的人员保存时是否直接发布 */
     @TableField(exist = false)

@@ -143,7 +143,8 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
     public DutyCallVO dial(VoiceDialRequest request) {
         requireLocalWrite();
         requirePermission(CALL_PERMISSION);
-        DutyCall call = createDispatcherCall("OUTBOUND", "ACTIVE", request.targetName(),
+        String initialState = properties.isLive(ExternalCapability.FUSION_COMM) ? "RINGING" : "ACTIVE";
+        DutyCall call = createDispatcherCall("OUTBOUND", initialState, request.targetName(),
                 request.contactNumber(), request.note());
         PortResult result = fusionCommPort.dial(call.getCallId(), request.contactNumber(), request.targetName());
         logAction(call, "DIAL", request.contactNumber() + "/" + request.targetName(),
@@ -332,13 +333,16 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
         call.setCallSummary(abbreviate(StringUtils.hasText(note) ? note : summary, 500));
         call.setReceiverId(operatorId);
         call.setReceiverName(operator == null ? null : operator.getNickName());
-        call.setAnsweredAt(LocalDateTime.now(BUSINESS_ZONE));
+        boolean activeNow = "ACTIVE".equals(voiceState);
+        call.setAnsweredAt(activeNow ? LocalDateTime.now(BUSINESS_ZONE) : null);
         call.setDurationSeconds(0);
         call.setSourceRecordId(simulatedSourceRecordId(direction));
         callMapper.insert(call);
-        // 录音地址由端口统一生成，避免各处硬编码 sim:// 造成死代码与模式不一致
-        call.setRecordingRef(resolveRecordingRef(call.getCallId()));
-        callMapper.updateById(call);
+        if (activeNow) {
+            // 录音地址由端口统一生成，避免各处硬编码 sim:// 造成死代码与模式不一致
+            call.setRecordingRef(resolveRecordingRef(call.getCallId()));
+            callMapper.updateById(call);
+        }
         return call;
     }
 

@@ -97,6 +97,7 @@ public class OperationLogRouteResolver {
         ROUTES.put("/sys/menu", new String[]{"系统管理", "菜单"});
         ROUTES.put("/sys/dict", new String[]{"系统管理", "字典"});
         ROUTES.put("/sys/audit", new String[]{"系统管理", "审计日志"});
+        ROUTES.put("/sysScheduledJob", new String[]{"业务配置", "定时任务"});
 
         ACTIONS.put("/reset-password", "重置密码");
         ACTIONS.put("/export", "导出");
@@ -169,7 +170,11 @@ public class OperationLogRouteResolver {
         String cleanUri = uri.endsWith("/") && uri.length() > 1 ? uri.substring(0, uri.length() - 1) : uri;
         if ("/open/complaints/progress".equals(cleanUri)) return false;
         if ("GET".equalsIgnoreCase(httpMethod)) {
-            return cleanUri.endsWith("/export") || isAccess(httpMethod, cleanUri);
+            return cleanUri.endsWith("/export")
+                    || cleanUri.endsWith("/export/word")
+                    || cleanUri.endsWith("/export/pdf")
+                    || cleanUri.endsWith("/print")
+                    || isAccess(httpMethod, cleanUri);
         }
         if (isAccess(httpMethod, cleanUri)) return true;
         if ("POST".equalsIgnoreCase(httpMethod) && READ_SUFFIXES.contains(lastSegment(cleanUri))) {
@@ -223,6 +228,12 @@ public class OperationLogRouteResolver {
     public String actionOf(String httpMethod, String uri) {
         String cleanUri = uri.endsWith("/") && uri.length() > 1 ? uri.substring(0, uri.length() - 1) : uri;
         if (isAccess(httpMethod, cleanUri)) return cleanUri.endsWith("/download") ? "下载附件" : "访问";
+        if (cleanUri.endsWith("/export/word")) return "导出Word";
+        if (cleanUri.endsWith("/export/pdf")) return "导出PDF";
+        if (cleanUri.endsWith("/print")) return "打印";
+        if (cleanUri.startsWith("/sysScheduledJob/run/")) return "手动执行";
+        if (cleanUri.startsWith("/sysScheduledJob/reset/")) return "恢复默认";
+        if ("/sysScheduledJob/save".equals(cleanUri)) return "保存配置";
         if (cleanUri.contains("/items/") && cleanUri.endsWith("/assign")) {
             return "指派";
         }

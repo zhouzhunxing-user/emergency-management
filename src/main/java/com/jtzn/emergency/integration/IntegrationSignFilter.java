@@ -64,7 +64,14 @@ public class IntegrationSignFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String uri = request.getRequestURI();
-        return uri == null || !uri.startsWith("/open/integration/");
+        if (uri == null) {
+            return true;
+        }
+        String contextPath = request.getContextPath();
+        if (StringUtils.hasText(contextPath) && uri.startsWith(contextPath)) {
+            uri = uri.substring(contextPath.length());
+        }
+        return !uri.startsWith("/open/integration/");
     }
 
     @Override

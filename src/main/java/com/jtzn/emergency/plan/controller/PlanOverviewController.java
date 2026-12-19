@@ -1,14 +1,10 @@
 package com.jtzn.emergency.plan.controller;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.common.ApiResult;
-import com.jtzn.emergency.plan.entity.PlanDrill;
-import com.jtzn.emergency.plan.entity.PlanTemplate;
-import com.jtzn.emergency.plan.mapper.PlanDrillMapper;
-import com.jtzn.emergency.plan.mapper.PlanTemplateMapper;
 import com.jtzn.emergency.plan.service.PlanDocService;
+import com.jtzn.emergency.plan.service.PlanDrillService;
 import com.jtzn.emergency.plan.service.PlanEventService;
-import com.jtzn.emergency.plan.service.PlanSupport;
+import com.jtzn.emergency.plan.service.PlanTemplateService;
 import jakarta.annotation.Resource;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -32,13 +28,10 @@ public class PlanOverviewController {
     private PlanEventService eventService;
 
     @Resource
-    private PlanTemplateMapper templateMapper;
+    private PlanTemplateService templateService;
 
     @Resource
-    private PlanDrillMapper drillMapper;
-
-    @Resource
-    private PlanSupport support;
+    private PlanDrillService drillService;
 
     @GetMapping("/summary")
     @PreAuthorize("hasAuthority('plan:doc:list')")
@@ -46,12 +39,8 @@ public class PlanOverviewController {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("plan", planService.stats());
         result.put("event", eventService.stats());
-        result.put("templatePublished", templateMapper.selectCount(new LambdaQueryWrapper<PlanTemplate>()
-                .in(PlanTemplate::getOrgId, support.readableOrgIds())
-                .eq(PlanTemplate::getStatus, "PUBLISHED")));
-        result.put("drillPlanned", drillMapper.selectCount(new LambdaQueryWrapper<PlanDrill>()
-                .in(PlanDrill::getOrgId, support.readableOrgIds())
-                .eq(PlanDrill::getStatus, "PLANNED")));
+        result.put("templatePublished", templateService.publishedCount());
+        result.put("drillPlanned", drillService.plannedCount());
         return ApiResult.ok(result);
     }
 }

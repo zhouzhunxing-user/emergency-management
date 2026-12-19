@@ -115,7 +115,11 @@ public class PlanCaseService {
     }
 
     public String exportCsv() {
-        List<PlanCase> list = list(null, null);
+        return exportCsv(null, null);
+    }
+
+    public String exportCsv(String keyword, String eventType) {
+        List<PlanCase> list = list(keyword, eventType);
         StringWriter output = new StringWriter();
         try (var csv = CsvUtil.getWriter(output)) {
             csv.writeLine("所属单位", "案例标题", "事件类别", "级别", "发生日期", "地点", "处置时长",
@@ -127,7 +131,7 @@ public class PlanCaseService {
                         safe(item.getEvaluation()));
             }
         }
-        return output.toString();
+        return "\uFEFF" + output.toString();
     }
 
     private boolean contains(String source, String key) {

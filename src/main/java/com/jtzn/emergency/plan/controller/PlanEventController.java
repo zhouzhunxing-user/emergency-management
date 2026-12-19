@@ -174,7 +174,7 @@ public class PlanEventController {
      * @return 协同关系列表
      */
     @GetMapping("/{id}/synergy-links")
-    @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:event:view', 'plan:doc:list')")
+    @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:trace:view', 'plan:doc:list')")
     public ApiResult<List<Map<String, Object>>> synergyLinks(@PathVariable Long id) {
         return ApiResult.ok(eventService.synergyLinks(id));
     }

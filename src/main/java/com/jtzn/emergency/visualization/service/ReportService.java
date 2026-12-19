@@ -133,8 +133,8 @@ public class ReportService {
                 return existing.getReportId();
             }
         }
-        // 生成前锁机构行，防并发双生与报告号撞号
-        if (orgMapper.lockDutyConfiguration(task.getOrgId()) == null) {
+        // 依赖下游 CAS 更新与发号器保证并发幂等，不再借用值班配置行锁
+        if (orgMapper.selectById(task.getOrgId()) == null) {
             throw new ServiceException("评估任务归属机构不存在");
         }
         ReportDraftBuilder.Draft draft = draftBuilder.forTask(task);

@@ -192,10 +192,10 @@ public class ResourceKnowledgeService {
                 .set(KnowledgeDoc::getContent, request.getContent())
                 .set(KnowledgeDoc::getDocStatus, "DRAFT")
                 .set(KnowledgeDoc::getVersion, version)
-                // 退回编辑必须显式清空审核痕迹与共享标记，否则重新提交后仍带旧审核人/旧共享状态
+                // 退回编辑清空审核痕迹，共享意向按请求保留（未发布前仍不对外可见）
                 .set(KnowledgeDoc::getReviewer, null)
                 .set(KnowledgeDoc::getReviewNote, null)
-                .set(KnowledgeDoc::getShared, 0));
+                .set(KnowledgeDoc::getShared, Integer.valueOf(1).equals(request.getShared()) ? 1 : 0));
         // F-13：版本记录必须取库内实体（含真实 orgId），不能用客户端请求体。
         // 否则请求体未传 orgId 时 emg_resource_knowledge_version.org_id（NOT NULL）写入直接 500，
         // 传伪造 orgId 则把版本记录挂到别的机构名下。
@@ -449,9 +449,10 @@ public class ResourceKnowledgeService {
     @Transactional(rollbackFor = Exception.class)
     public void incrementDownload(Long docId) {
         // 与 docDetail 保持同一可读口径：本级/下级机构文献或已发布且对外共享的文献
-        KnowledgeDoc doc = requireReadableDoc(docId);
-        doc.setDownloads((doc.getDownloads() == null ? 0 : doc.getDownloads()) + 1);
-        docMapper.updateById(doc);
+        requireReadableDoc(docId);
+        docMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KnowledgeDoc>()
+                .eq(KnowledgeDoc::getDocId, docId)
+                .setSql("downloads = COALESCE(downloads, 0) + 1"));
     }
 
     // ------------------------------------------------------------------ 共享

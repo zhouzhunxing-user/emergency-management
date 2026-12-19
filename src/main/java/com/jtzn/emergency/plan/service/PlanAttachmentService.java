@@ -31,12 +31,14 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
+import java.time.format.DateTimeFormatter;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
-import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * 预案附件：参考文件、事件过程视频/轨迹/指令。
@@ -47,6 +49,7 @@ import java.util.UUID;
 public class PlanAttachmentService {
 
     private static final Set<String> TYPES = Set.of("BASIS_DOC", "EVENT", "DISPOSAL");
+    private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private final PlanAttachmentMapper attachmentMapper;
     private final PlanBasisDocMapper basisDocMapper;
@@ -56,20 +59,26 @@ public class PlanAttachmentService {
     private final SysUserMapper userMapper;
     private final FileStorageService fileStorageService;
 
-    @Value("${emergency.file.upload-dir:./uploads}")
-    private String uploadDir;
-
     /** 单附件上限，默认 20MB：事件过程视频、轨迹附件比普通文档大 */
     @Value("${emergency.file.plan-max-bytes:20971520}")
     private long maxBytes;
 
     public List<Map<String, Object>> list(String bizType, Long bizId) {
         assertReadableBiz(bizType, bizId);
-        return attachmentMapper.selectList(new LambdaQueryWrapper<PlanAttachment>()
-                        .eq(PlanAttachment::getBizType, bizType)
-                        .eq(PlanAttachment::getBizId, bizId)
-                        .orderByDesc(PlanAttachment::getAttachmentId)).stream()
-                .map(this::toVO).toList();
+        List<PlanAttachment> rows = attachmentMapper.selectList(new LambdaQueryWrapper<PlanAttachment>()
+                .eq(PlanAttachment::getBizType, bizType)
+                .eq(PlanAttachment::getBizId, bizId)
+                .orderByDesc(PlanAttachment::getAttachmentId));
+        Set<Long> uploaderIds = rows.stream()
+                .map(PlanAttachment::getUploadedBy)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<Long, String> uploaderNames = uploaderIds.isEmpty()
+                ? Collections.emptyMap()
+                : userMapper.selectBatchIds(uploaderIds).stream()
+                        .collect(Collectors.toMap(SysUser::getUserId,
+                                u -> u.getNickName() == null ? "" : u.getNickName(), (a, b) -> a));
+        return rows.stream().map(item -> toVO(item, uploaderNames)).toList();
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -90,11 +99,6 @@ public class PlanAttachmentService {
         }
         // 白名单与高危 MIME 校验必须在落盘之前，避免危险文件先写入磁盘再被拒绝
         AttachmentSecurityPolicy.validateUpload(originalName, file.getContentType());
-        String suffix = "";
-        int dot = originalName.lastIndexOf('.');
-        if (dot >= 0) {
-            suffix = originalName.substring(dot);
-        }
         FileStorageService.StoredFile stored = fileStorageService.store(file, "plan-attachments");
         String storedName = stored.storedName();
         PlanAttachment attachment = new PlanAttachment();
@@ -271,7 +275,7 @@ public class PlanAttachmentService {
         return hasBizWritePermission(attachment.getBizType());
     }
 
-    private Map<String, Object> toVO(PlanAttachment attachment) {
+    private Map<String, Object> toVO(PlanAttachment attachment, Map<Long, String> uploaderNames) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("attachmentId", attachment.getAttachmentId());
         row.put("bizType", attachment.getBizType());
@@ -280,16 +284,12 @@ public class PlanAttachmentService {
         row.put("fileName", attachment.getFileName());
         row.put("fileSize", attachment.getFileSize());
         row.put("contentType", attachment.getContentType());
-        row.put("createTime", attachment.getCreateTime());
+        row.put("createTime", attachment.getCreateTime() == null ? null : DT_FMT.format(attachment.getCreateTime()));
         row.put("canDelete", canDelete(attachment));
         if (attachment.getUploadedBy() != null) {
-            SysUser user = userMapper.selectById(attachment.getUploadedBy());
-            row.put("uploaderName", user == null ? null : user.getNickName());
+            String name = uploaderNames.get(attachment.getUploadedBy());
+            row.put("uploaderName", StringUtils.hasText(name) ? name : null);
         }
         return row;
-    }
-
-    private Path root() {
-        return Paths.get(uploadDir, "plan-attachments").toAbsolutePath().normalize();
     }
 }

@@ -46,6 +46,8 @@ public class ReportExportService {
             String title = report.getTitle();
             if ("DRAFT".equals(report.getStatus())) {
                 title = "【草稿·未确认】" + title;
+            } else if (!"CONFIRMED".equals(report.getStatus()) && !"ARCHIVED".equals(report.getStatus())) {
+                title = "【审批中·未确认】" + title;
             }
             writer.start(title);
             List<List<String>> info = new ArrayList<>();
@@ -116,6 +118,8 @@ public class ReportExportService {
             String title = report.getTitle();
             if ("DRAFT".equals(report.getStatus())) {
                 title = "【草稿·未确认】" + title;
+            } else if (!"CONFIRMED".equals(report.getStatus()) && !"ARCHIVED".equals(report.getStatus())) {
+                title = "【审批中·未确认】" + title;
             }
             writer.start(title);
             List<List<String>> info = new ArrayList<>();

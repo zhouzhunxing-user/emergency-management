@@ -1,5 +1,6 @@
 package com.jtzn.emergency.duty.pojo.response.dutySchedule;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.jtzn.emergency.duty.entity.DutyShift;
 import com.jtzn.emergency.duty.entity.DutySpecialDate;
 import lombok.Data;
@@ -35,6 +36,7 @@ public class DutyScheduleVO {
     private String publishByName;
 
     /** 最近发布时间 */
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime publishTime;
 
     /** 发布后临时调班次数 */

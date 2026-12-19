@@ -1494,7 +1494,8 @@ public class ResourceMaterialService {
                 throw new ServiceException("调入方库存不足，无法归还");
             }
             materialMapper.addQuantity(source.getMaterialId(), transfer.getQuantity());
-            notifyLowStock(inbound);
+            ResourceMaterial latestInbound = materialMapper.selectById(inbound.getMaterialId());
+            notifyLowStock(latestInbound != null ? latestInbound : inbound);
             autoShareService.triggerOnMaterialChanged(toOrg, inbound.getMaterialId());
         }
         transfer.setReturnTime(LocalDateTime.now(BUSINESS_ZONE));

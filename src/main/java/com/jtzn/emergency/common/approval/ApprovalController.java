@@ -161,7 +161,7 @@ public class ApprovalController {
 
     /** 审批节点设计器下拉候选项（角色/本机构人员/审批权限码） */
     @GetMapping("/options")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAnyAuthority('emg:config:approval:edit', 'emg:config:view')")
     public ApiResult<Map<String, Object>> approverOptions() {
         return ApiResult.ok(engineService.approverOptions());
     }

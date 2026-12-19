@@ -164,6 +164,15 @@ public class ApprovalEngineService {
         int enabled = req.getEnabled() != null && req.getEnabled() == 1 ? 1 : 0;
         int allowWithdraw = req.getAllowWithdraw() != null && req.getAllowWithdraw() == 1 ? 1 : 0;
         Long orgId = bizScope.currentOrgId();
+        if (enabled == 0) {
+            long pendingCount = instanceMapper.selectCount(new LambdaQueryWrapper<ApprovalInstance>()
+                    .eq(ApprovalInstance::getOrgId, orgId)
+                    .eq(ApprovalInstance::getBizType, normalizedType)
+                    .eq(ApprovalInstance::getStatus, STATUS_PENDING));
+            if (pendingCount > 0) {
+                throw new ServiceException("当前业务仍有 " + pendingCount + " 条在途待审单据，请先办结后再切换为免审直通");
+            }
+        }
         List<FlowNodeRequest> reqNodes = enabled == 1 && req.getNodes() != null ? req.getNodes() : List.of();
         if (enabled == 1) {
             if (reqNodes.isEmpty()) {
@@ -784,14 +793,17 @@ public class ApprovalEngineService {
         Long currentUserId = bizScope.userId();
         Set<String> userRoleCodes = loadCurrentUserRoleCodes();
 
-        // 计算全局待办红点数：严守「本级审本级」，只统计当前本级机构中我可审批的 PENDING 实例
-        List<ApprovalInstance> localPending = instanceMapper.selectList(new LambdaQueryWrapper<ApprovalInstance>()
-                .eq(ApprovalInstance::getOrgId, currentOrgId)
-                .eq(ApprovalInstance::getStatus, STATUS_PENDING)
-                .orderByDesc(ApprovalInstance::getCreateTime));
-        long todoCount = localPending.stream()
-                .filter(inst -> canApproveWithRoles(inst, currentUserId, userRoleCodes))
-                .count();
+        // 计算全局待办红点数：含下级只读视图直接清零，本级视图只统计我可审批的 PENDING 实例
+        long todoCount = 0;
+        if (!bizScope.includeChildren()) {
+            List<ApprovalInstance> localPending = instanceMapper.selectList(new LambdaQueryWrapper<ApprovalInstance>()
+                    .eq(ApprovalInstance::getOrgId, currentOrgId)
+                    .eq(ApprovalInstance::getStatus, STATUS_PENDING)
+                    .orderByDesc(ApprovalInstance::getCreateTime));
+            todoCount = localPending.stream()
+                    .filter(inst -> canApproveWithRoles(inst, currentUserId, userRoleCodes))
+                    .count();
+        }
 
         LambdaQueryWrapper<ApprovalInstance> wrapper = new LambdaQueryWrapper<ApprovalInstance>()
                 .orderByDesc(ApprovalInstance::getUpdateTime)
@@ -1014,13 +1026,17 @@ public class ApprovalEngineService {
         Map<String, Object> instView = toInstanceListRow(instance, currentUserId, userRoleCodes, orgNameMap);
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("instance", instView);
-        res.put("flow", flow == null ? null : Map.of(
-                "flowId", flow.getFlowId(),
-                "flowName", flow.getFlowName(),
-                "moduleName", flow.getModuleName(),
-                "enabled", flow.getEnabled(),
-                "allowWithdraw", flow.getAllowWithdraw()
-        ));
+        if (flow == null) {
+            res.put("flow", null);
+        } else {
+            Map<String, Object> flowView = new LinkedHashMap<>();
+            flowView.put("flowId", flow.getFlowId());
+            flowView.put("flowName", flow.getFlowName() == null ? "" : flow.getFlowName());
+            flowView.put("moduleName", flow.getModuleName() == null ? "" : flow.getModuleName());
+            flowView.put("enabled", flow.getEnabled() == null ? 0 : flow.getEnabled());
+            flowView.put("allowWithdraw", flow.getAllowWithdraw() == null ? 1 : flow.getAllowWithdraw());
+            res.put("flow", flowView);
+        }
         res.put("nodes", nodeViews);
         res.put("records", records);
         int effectiveTotalSteps = !flowNodes.isEmpty()
@@ -1163,14 +1179,24 @@ public class ApprovalEngineService {
         if (instance == null) {
             throw new ServiceException("审批实例不存在");
         }
-        if (bizScope.readableOrgIds().contains(instance.getOrgId())) {
-            return;
-        }
-        if (Objects.equals(instance.getApplicantId(), bizScope.userId())) {
+        Long currentUserId = bizScope.userId();
+        if (Objects.equals(instance.getApplicantId(), currentUserId)) {
             return;
         }
         if (canViewByPolicy(instance.getBizType(), instance.getBizId())) {
             return;
+        }
+        if (bizScope.readableOrgIds().contains(instance.getOrgId())) {
+            Set<String> roleCodes = loadCurrentUserRoleCodes();
+            if (canViewInAllScope(instance, currentUserId, roleCodes)) {
+                return;
+            }
+            boolean operated = recordMapper.selectCount(new LambdaQueryWrapper<ApprovalRecord>()
+                    .eq(ApprovalRecord::getInstanceId, instance.getInstanceId())
+                    .eq(ApprovalRecord::getOperatorId, currentUserId)) > 0;
+            if (operated) {
+                return;
+            }
         }
         throw new AccessDeniedException("无权访问该审批记录");
     }

@@ -18,6 +18,8 @@ import com.jtzn.emergency.system.service.OrgDefaultRoleService;
 import com.jtzn.emergency.system.service.SysOrgService;
 import com.jtzn.emergency.utils.EntityUtils;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,6 +47,7 @@ public class SysOrgServiceImpl implements SysOrgService {
     private final DutyRecordMapper dutyRecordMapper;
     private final OrgDataScope orgDataScope;
     private final OrgDefaultRoleService orgDefaultRoleService;
+    private final NamedParameterJdbcTemplate jdbc;
 
     @Override
     public List<SysOrg> tree() {
@@ -160,8 +163,24 @@ public class SysOrgServiceImpl implements SysOrgService {
                 .eq(DutyRecord::getOrgId, orgId)) > 0) {
             throw new ServiceException("该机构下存在信息记录，不能删除");
         }
+        assertNoBusinessData(orgId, "emg_plan_doc", "应急预案");
+        assertNoBusinessData(orgId, "emg_plan_event", "应急事件");
+        assertNoBusinessData(orgId, "emg_resource_warehouse", "物资仓库");
+        assertNoBusinessData(orgId, "emg_resource_rescue_team", "应急队伍");
+        assertNoBusinessData(orgId, "emg_eval_task", "评估任务");
+        assertNoBusinessData(orgId, "emg_report", "专题报告");
         orgDefaultRoleService.removeOrgRoles(orgId);
         orgMapper.deleteById(orgId);
+    }
+
+    private void assertNoBusinessData(Long orgId, String tableName, String bizLabel) {
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM " + tableName + " WHERE org_id = :orgId AND deleted = 0",
+                new MapSqlParameterSource("orgId", orgId),
+                Long.class);
+        if (count != null && count > 0) {
+            throw new ServiceException("该机构下存在" + bizLabel + "，不能删除");
+        }
     }
 
     /**

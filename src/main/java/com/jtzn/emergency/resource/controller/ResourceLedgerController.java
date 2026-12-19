@@ -260,7 +260,7 @@ public class ResourceLedgerController {
     // ------------------------------------------------------------------ 专家
 
     @GetMapping("/experts")
-    @PreAuthorize("hasAuthority('resource:ledger:view')")
+    @PreAuthorize("hasAnyAuthority('resource:ledger:view', 'plan:event:review')")
     public ApiResult<PageResult<EmergencyExpert>> experts(@RequestParam(required = false) String keyword,
                                                           @RequestParam(required = false) String field,
                                                           @RequestParam(required = false) String auditStatus,

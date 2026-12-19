@@ -8,6 +8,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Objects;
 
@@ -29,7 +30,7 @@ public class DutyShiftSnapshotProvider implements ShiftSnapshotProvider {
                 .eq(DutyShift::getOrgId, orgId)
                 .eq(DutyShift::getStatus, 1)
                 .orderByAsc(DutyShift::getSortOrder));
-        LocalTime now = LocalTime.now();
+        LocalTime now = LocalTime.now(ZoneId.of("Asia/Shanghai"));
         return shifts.stream()
                 .filter(shift -> covers(shift, now))
                 .map(DutyShift::getShiftName)

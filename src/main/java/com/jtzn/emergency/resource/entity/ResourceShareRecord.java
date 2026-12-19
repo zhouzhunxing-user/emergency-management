@@ -1,5 +1,6 @@
 package com.jtzn.emergency.resource.entity;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
@@ -27,8 +28,10 @@ public class ResourceShareRecord extends BaseEntity {
     private String shareMode;
     private String scope;
     private String format;
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime shareTime;
     private String recordStatus;
     private String operator;
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime ackTime;
 }

@@ -167,7 +167,7 @@ public class PlanDocService {
         if (Objects.equals(doc.getOrgId(), support.currentOrgId())) {
             throw new ServiceException("本级预案请使用审核流程，指导意见仅用于下级预案");
         }
-        if (!support.hasPermission("plan:doc:list") && !support.hasPermission("plan:doc:approve")) {
+        if (!support.hasPermission("plan:doc:approve")) {
             throw new org.springframework.security.access.AccessDeniedException("当前账号没有下发指导意见的权限");
         }
         PlanReview review = new PlanReview();
@@ -876,7 +876,11 @@ public class PlanDocService {
     }
 
     public String exportCsv() {
-        List<PlanDoc> list = list(null, null, null, null, null);
+        return exportCsv(null, null, null, null, null);
+    }
+
+    public String exportCsv(String keyword, String category, String eventType, String level, String status) {
+        List<PlanDoc> list = list(keyword, category, eventType, level, status);
         StringWriter output = new StringWriter();
         try (var csv = CsvUtil.getWriter(output)) {
             csv.writeLine("所属单位", "预案编号", "预案名称", "类型", "事件类别", "适用级别", "影响程度", "影响范围",
@@ -899,7 +903,7 @@ public class PlanDocService {
                         item.getUpdateTime() == null ? "" : item.getUpdateTime().toString());
             }
         }
-        return output.toString();
+        return "\uFEFF" + output.toString();
     }
 
     /**

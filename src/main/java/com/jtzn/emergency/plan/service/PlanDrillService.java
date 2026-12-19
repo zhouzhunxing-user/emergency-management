@@ -45,6 +45,12 @@ public class PlanDrillService {
         }).toList();
     }
 
+    public long plannedCount() {
+        return drillMapper.selectCount(new LambdaQueryWrapper<PlanDrill>()
+                .in(PlanDrill::getOrgId, support.readableOrgIds())
+                .eq(PlanDrill::getStatus, "PLANNED"));
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public Long save(PlanDrill request) {
         support.assertLocalWrite();

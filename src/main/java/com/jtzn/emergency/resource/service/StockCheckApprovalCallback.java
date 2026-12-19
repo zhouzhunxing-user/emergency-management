@@ -54,7 +54,10 @@ public class StockCheckApprovalCallback implements ApprovalLifecycleCallback {
         List<SummaryField> fields = new ArrayList<>();
         fields.add(SummaryField.of("盘点仓库", str(r.get("warehouse_name"))));
         fields.add(SummaryField.of("盘点日期", str(r.get("check_date"))));
-        fields.add(SummaryField.of("盘点方式", str(r.get("check_method"))));
+        String method = str(r.get("check_method"));
+        String methodLabel = "FULL".equalsIgnoreCase(method) ? "全盘"
+                : "SAMPLE".equalsIgnoreCase(method) ? "抽盘" : method;
+        fields.add(SummaryField.of("盘点方式", methodLabel));
         String person = str(r.get("checker"));
         if (person.isEmpty()) {
             person = str(r.get("assignee"));

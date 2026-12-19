@@ -266,7 +266,8 @@ public class ResourceAttachmentService {
         row.put("fileName", attachment.getFileName());
         row.put("fileSize", attachment.getFileSize());
         row.put("contentType", attachment.getContentType());
-        row.put("createTime", attachment.getCreateTime());
+        row.put("createTime", attachment.getCreateTime() == null ? null
+                : attachment.getCreateTime().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
         if (attachment.getUploadedBy() != null) {
             SysUser user = userMapper.selectById(attachment.getUploadedBy());
             row.put("uploaderName", user == null ? null : user.getNickName());

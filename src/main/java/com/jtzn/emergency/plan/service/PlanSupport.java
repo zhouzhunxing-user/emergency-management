@@ -4,8 +4,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.common.notice.NoticeService;
 import com.jtzn.emergency.common.notice.NoticeMessage;
+import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.plan.entity.PlanTemplate;
-import com.jtzn.emergency.resource.service.ResourceSupport;
 import com.jtzn.emergency.common.sequence.BizNoGenerator;
 import com.jtzn.emergency.common.template.CommonTemplateService;
 import com.jtzn.emergency.system.entity.SysOrg;
@@ -29,7 +29,7 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class PlanSupport {
 
-    private final ResourceSupport support;
+    private final BizScope bizScope;
     private final ObjectMapper objectMapper;
     private final NoticeService noticeService;
     private final CommonTemplateService templateService;
@@ -37,35 +37,35 @@ public class PlanSupport {
     private final BizNoGenerator bizNoGenerator;
 
     public Long currentOrgId() {
-        return support.currentOrgId();
+        return bizScope.currentOrgId();
     }
 
     public Set<Long> readableOrgIds() {
-        return support.readableOrgIds();
+        return new java.util.LinkedHashSet<>(bizScope.readableOrgIds());
     }
 
     public boolean includeChildren() {
-        return support.includeChildren();
+        return bizScope.includeChildren();
     }
 
     public void assertLocalWrite() {
-        support.assertLocalWrite();
+        bizScope.assertLocalWrite();
     }
 
     public Long userId() {
-        return support.userId();
+        return bizScope.userId();
     }
 
     public String userName() {
-        return support.userName();
+        return bizScope.userName();
     }
 
     public String orgName(Long orgId) {
-        return support.orgName(orgId);
+        return bizScope.orgName(orgId);
     }
 
     public boolean hasPermission(String permission) {
-        return support.hasPermission(permission);
+        return bizScope.hasPermission(permission);
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.jtzn.emergency.common.attachment.pojo;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import lombok.Data;
 
 import java.time.LocalDateTime;
@@ -38,5 +39,6 @@ public class AttachmentVO {
     private String uploadUserName;
 
     /** 上传时间 */
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime createTime;
 }

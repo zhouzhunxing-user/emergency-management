@@ -94,7 +94,7 @@ public class ResourceEventStockService {
                         .eq(ResourceStockMove::getOrgId, orgId)
                         .eq(ResourceStockMove::getEventId, eventId)
                         .eq(ResourceStockMove::getMoveType, "OUT")
-                        .ne(ResourceStockMove::getStatus, "REJECTED"))
+                        .notIn(ResourceStockMove::getStatus, List.of("REJECTED", "CANCELLED")))
                 .forEach(item -> {
                     if (item.getMaterialId() != null && item.getQuantity() != null) {
                         alreadyRequested.merge(item.getMaterialId(), item.getQuantity(), BigDecimal::add);

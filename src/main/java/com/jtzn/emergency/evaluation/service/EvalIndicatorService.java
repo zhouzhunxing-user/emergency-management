@@ -364,8 +364,16 @@ public class EvalIndicatorService {
             if (dimension.getChildren() == null || dimension.getChildren().isEmpty()) {
                 throw new ServiceException("维度“" + dimension.getIndicatorName() + "”至少需要一个指标");
             }
+            BigDecimal childWeightSum = BigDecimal.ZERO;
             for (EvalIndicator indicator : dimension.getChildren()) {
                 validateIndicator(indicator);
+                if (indicator.getWeight() != null) {
+                    childWeightSum = childWeightSum.add(indicator.getWeight());
+                }
+            }
+            if (dimension.getWeight().compareTo(BigDecimal.ZERO) > 0
+                    && childWeightSum.compareTo(BigDecimal.ZERO) <= 0) {
+                throw new ServiceException("计分维度“" + dimension.getIndicatorName() + "”下至少需要一个权重大于0的指标");
             }
         }
         if (!hasWeighted) {

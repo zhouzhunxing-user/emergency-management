@@ -26,7 +26,7 @@ public class VisualDashboardController {
      * @return 全景指标
      */
     @GetMapping("/panorama")
-    @PreAuthorize("hasAnyAuthority('emg:visual:dashboard:list', 'visual:map:view', 'emg:visual:query:list')")
+    @PreAuthorize("hasAnyAuthority('emg:visual:dashboard:list', 'visual:map:view', 'emg:visual:map:list', 'emg:visual:query:list')")
     public ApiResult<Map<String, Object>> panorama() {
         return ApiResult.ok(dashboardService.panorama());
     }

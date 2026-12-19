@@ -145,7 +145,7 @@ public class PlanDocController {
      * @return 指导意见记录ID
      */
     @PostMapping("/{id}/guidance")
-    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:doc:approve')")
+    @PreAuthorize("hasAuthority('plan:doc:approve')")
     public ApiResult<Long> guidance(@PathVariable Long id, @RequestBody GuidanceRequest request) {
         return ApiResult.ok(planService.guidance(id, request == null ? null : request.comment()));
     }
@@ -170,8 +170,12 @@ public class PlanDocController {
 
     @GetMapping("/export")
     @PreAuthorize("hasAuthority('plan:doc:export')")
-    public ResponseEntity<byte[]> export() {
-        String content = planService.exportCsv();
+    public ResponseEntity<byte[]> export(@RequestParam(required = false) String keyword,
+                                         @RequestParam(required = false) String category,
+                                         @RequestParam(required = false) String eventType,
+                                         @RequestParam(required = false) String level,
+                                         @RequestParam(required = false) String status) {
+        String content = planService.exportCsv(keyword, category, eventType, level, status);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"plan-docs.csv\"")
                 .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))

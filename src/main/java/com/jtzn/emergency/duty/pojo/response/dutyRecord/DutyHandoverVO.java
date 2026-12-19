@@ -57,7 +57,7 @@ public class DutyHandoverVO {
 
     private String confirmationMethod;
 
-    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime dueAt;
 
     /** NONE/DUE_SOON/OVERDUE，均由后端按业务时间计算。 */

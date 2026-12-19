@@ -413,6 +413,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
                 // 允许自审：优先走统一审批引擎
                 requirePermission(ACCEPT);
                 requireState("PENDING_ACCEPT".equals(from));
+                remark = required(request.getRemark(), "退回原因");
                 ApprovalInstance handled = approvalEngineService == null ? null
                         : approvalEngineService.rejectByBiz("ASSURANCE_TASK", taskId, remark);
                 if (handled != null) {
@@ -420,7 +421,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
                 }
                 // 兼容升级前存量待验收任务
                 to = "RETURNED";
-                task.setAcceptRemark(required(request.getRemark(), "退回原因"));
+                task.setAcceptRemark(remark);
                 task.setAcceptedBy(userId());
                 task.setAcceptedAt(LocalDateTime.now(BUSINESS_ZONE));
                 task.setProgress(Math.min(task.getProgress() == null ? 80 : task.getProgress(), 80));

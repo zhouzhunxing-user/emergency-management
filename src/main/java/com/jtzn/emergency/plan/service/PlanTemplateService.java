@@ -435,11 +435,17 @@ public class PlanTemplateService {
                 .orderByDesc(PlanTemplateFeedback::getFeedbackId));
     }
 
+    public long publishedCount() {
+        return templateMapper.selectCount(new LambdaQueryWrapper<PlanTemplate>()
+                .in(PlanTemplate::getOrgId, support.readableOrgIds())
+                .eq(PlanTemplate::getStatus, "PUBLISHED"));
+    }
+
     public String exportLogsCsv(Long id) {
         PlanTemplate template = detail(id);
         StringWriter output = new StringWriter();
         try (var csv = CsvUtil.getWriter(output)) {
-            csv.writeLine("模板编号", template.getTemplateCode(), "模板名称", template.getTemplateName());
+            csv.writeLine("模板编号", safe(template.getTemplateCode()), "模板名称", safe(template.getTemplateName()));
             csv.writeLine("序号", "时间", "动作", "版本", "操作人", "说明");
             List<PlanTemplateLog> logs = logs(id);
             for (int i = 0; i < logs.size(); i++) {
@@ -450,7 +456,7 @@ public class PlanTemplateService {
                         safe(log.getNote()));
             }
         }
-        return output.toString();
+        return "\uFEFF" + output.toString();
     }
 
     /**

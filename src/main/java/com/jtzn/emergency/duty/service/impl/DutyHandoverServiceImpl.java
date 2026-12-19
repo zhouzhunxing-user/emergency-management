@@ -1067,9 +1067,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
                 focus++;
             }
         }
-        int sortAfterPatrol = sort + total;
         total += collectPendingPatrolTasks(handover, activeIds, sort);
-        sortAfterPatrol = sort + total;
+        int sortAfterPatrol = sort + total;
         // 待登记来电必须交班，否则下一班看不到尚未登记的来电
         total += collectWaitingCalls(handover, activeIds, sortAfterPatrol);
         sortAfterPatrol = sort + total;

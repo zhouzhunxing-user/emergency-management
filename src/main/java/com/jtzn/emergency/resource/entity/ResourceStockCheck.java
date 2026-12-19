@@ -1,5 +1,6 @@
 package com.jtzn.emergency.resource.entity;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -34,6 +35,7 @@ public class ResourceStockCheck extends BaseEntity {
     private String assignee;
     private String status;
     private String approver;
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime approvedAt;
     private String note;
 }

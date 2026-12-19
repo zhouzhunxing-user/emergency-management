@@ -1767,10 +1767,34 @@ public class ResourceLedgerService {
      */
     private Long auditReceiverOf(String type, Long id) {
         return switch (type) {
-            case "staff" -> userByPhone(requireStaff(id).getPhone());
-            case "driver" -> userByPhone(requireDriver(id).getPhone());
+            case "staff" -> {
+                RescueStaff entity = requireStaff(id);
+                Long byPhone = userByPhone(entity.getPhone());
+                yield byPhone != null ? byPhone : creatorOrUpdater(entity);
+            }
+            case "driver" -> {
+                TransportDriver entity = requireDriver(id);
+                Long byPhone = userByPhone(entity.getPhone());
+                yield byPhone != null ? byPhone : creatorOrUpdater(entity);
+            }
+            case "team" -> creatorOrUpdater(requireTeam(id));
+            case "expert" -> {
+                EmergencyExpert entity = requireExpert(id);
+                Long byPhone = userByPhone(entity.getPhone());
+                yield byPhone != null ? byPhone : creatorOrUpdater(entity);
+            }
+            case "org", "emergencyOrg" -> creatorOrUpdater(orgMapper.selectById(id));
+            case "company" -> creatorOrUpdater(requireCompany(id));
+            case "vehicle" -> creatorOrUpdater(requireVehicle(id));
             default -> null;
         };
+    }
+
+    private Long creatorOrUpdater(com.jtzn.emergency.common.entity.BaseEntity entity) {
+        if (entity == null) {
+            return null;
+        }
+        return entity.getUpdateBy() != null ? entity.getUpdateBy() : entity.getCreateBy();
     }
 
     private Long userByPhone(String phone) {

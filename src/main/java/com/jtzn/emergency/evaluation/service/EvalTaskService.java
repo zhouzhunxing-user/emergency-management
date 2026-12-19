@@ -1153,6 +1153,7 @@ public class EvalTaskService {
         if (!StringUtils.hasText(reason)) {
             throw new ServiceException("请填写取消原因");
         }
+        assertNoActiveChildRecords(taskId, "取消");
         Report report = task.getReportId() == null ? null : reportMapper.selectById(task.getReportId());
         if (report != null && Set.of("CONFIRMED", "ARCHIVED").contains(report.getStatus())) {
             throw new ServiceException("报告已确认或归档，不能取消该任务");
@@ -1174,7 +1175,7 @@ public class EvalTaskService {
     }
 
     /**
-     * 逻辑删除已取消的评估任务，清理关联评分草稿。
+     * 逻辑删除已取消的评估任务，清理关联评分及草稿子表。
      *
      * @param taskId 任务ID
      */
@@ -1184,6 +1185,7 @@ public class EvalTaskService {
         if (!"CANCELLED".equals(task.getStatus())) {
             throw new ServiceException("只有已取消的评估任务可以删除");
         }
+        assertNoActiveChildRecords(taskId, "删除");
         Report linkedReport = task.getReportId() == null ? null : reportMapper.selectById(task.getReportId());
         if (linkedReport != null && Set.of("CONFIRMED", "ARCHIVED").contains(linkedReport.getStatus())) {
             throw new ServiceException("关联报告已确认或归档，不能删除该任务");
@@ -1199,7 +1201,31 @@ public class EvalTaskService {
             reportService.deleteDraft(linkedReport.getReportId());
         }
         scoreMapper.delete(new LambdaQueryWrapper<EvalScore>().eq(EvalScore::getTaskId, taskId));
+        var params = new org.springframework.jdbc.core.namedparam.MapSqlParameterSource("taskId", taskId);
+        jdbc.update("UPDATE emg_eval_cost_item SET deleted = 1 WHERE task_id = :taskId AND deleted = 0", params);
+        jdbc.update("UPDATE emg_eval_loss_item SET deleted = 1 WHERE task_id = :taskId AND deleted = 0", params);
+        jdbc.update("UPDATE emg_eval_reward SET deleted = 1 WHERE task_id = :taskId AND deleted = 0", params);
+        jdbc.update("UPDATE emg_eval_replay_node SET deleted = 1 WHERE deleted = 0 AND replay_id IN "
+                + "(SELECT replay_id FROM emg_eval_replay WHERE task_id = :taskId)", params);
+        jdbc.update("UPDATE emg_eval_replay SET deleted = 1 WHERE task_id = :taskId AND deleted = 0", params);
         taskMapper.deleteById(taskId);
+    }
+
+    private void assertNoActiveChildRecords(Long taskId, String actionLabel) {
+        var params = new org.springframework.jdbc.core.namedparam.MapSqlParameterSource("taskId", taskId);
+        Long improvementCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM emg_eval_improvement WHERE task_id = :taskId AND deleted = 0",
+                params, Long.class);
+        if (improvementCount != null && improvementCount > 0) {
+            throw new ServiceException("该评估任务已转办改进任务，不能" + actionLabel);
+        }
+        Long confirmedRewardCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM emg_eval_reward WHERE task_id = :taskId AND deleted = 0 "
+                        + "AND status IN ('CONFIRMED', 'ADJUSTED')",
+                params, Long.class);
+        if (confirmedRewardCount != null && confirmedRewardCount > 0) {
+            throw new ServiceException("该评估任务存在已确认的奖惩建议，不能" + actionLabel);
+        }
     }
 
     public String export(Long taskId) {
@@ -1210,12 +1236,12 @@ public class EvalTaskService {
                 .collect(Collectors.toMap(EvalScore::getIndicatorId, Function.identity(), (a, b) -> a));
         StringWriter output = new StringWriter();
         try (var csv = CsvUtil.getWriter(output)) {
-            csv.writeLine("任务编号", task.getTaskNo());
-            csv.writeLine("评估类型", TYPE_LABELS.getOrDefault(task.getEvalType(), task.getEvalType()));
-            csv.writeLine("评估对象", task.getObjectName());
-            csv.writeLine("评估期间", task.getPeriod());
+            csv.writeLine("任务编号", safe(task.getTaskNo()));
+            csv.writeLine("评估类型", safe(TYPE_LABELS.getOrDefault(task.getEvalType(), task.getEvalType())));
+            csv.writeLine("评估对象", safe(task.getObjectName()));
+            csv.writeLine("评估期间", safe(task.getPeriod()));
             csv.writeLine("总分", task.getTotalScore() == null ? "" : task.getTotalScore().toPlainString());
-            csv.writeLine("等级", task.getGrade());
+            csv.writeLine("等级", safe(task.getGrade()));
             csv.writeLine();
             csv.writeLine("维度", "指标", "权重", "评分方式", "得分", "不适用", "实际值", "说明");
             for (EvalIndicator dimension : dimensions) {
@@ -1224,7 +1250,7 @@ public class EvalTaskService {
                     String scoreType = indicator.getScoreType();
                     String scoreTypeLabel = scoreType == null ? ""
                             : SCORE_TYPE_LABELS.getOrDefault(scoreType, scoreType);
-                    csv.writeLine(dimension.getIndicatorName(), indicator.getIndicatorName(),
+                    csv.writeLine(safe(dimension.getIndicatorName()), safe(indicator.getIndicatorName()),
                             indicator.getWeight() == null ? "" : indicator.getWeight().toPlainString(),
                             scoreTypeLabel,
                             score == null || score.getScore() == null ? "" : score.getScore().toPlainString(),
