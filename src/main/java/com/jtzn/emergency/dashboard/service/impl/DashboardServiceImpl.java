@@ -549,14 +549,20 @@ public class DashboardServiceImpl implements DashboardService {
             addTodo(vo, "patrol-review", "巡查任务待审批", "计划审核通过后才可执行", count,
                     "/duty/patrols?review=1");
         }
-        // 今日巡查只统计今天计划、且已审批（或无需审批）的待执行任务；无巡查菜单权限不展示
+        // 今日巡查只统计今天计划、且已审批（或无需审批）的待执行任务；含待认领（ownerId 为空）且当前用户有巡查上报权的任务
         if (authorities.contains("emg:duty:patrol:list")) {
             LocalDate today = LocalDate.now(BUSINESS_ZONE);
             LocalDateTime todayStart = today.atStartOfDay();
+            boolean canReportPatrol = authorities.contains("emg:duty:patrol:report");
             long patrolTodo = patrolTaskMapper.selectCount(new LambdaQueryWrapper<DutyPatrolTask>()
                     .eq(DutyPatrolTask::getOrgId, orgId)
                     .eq(DutyPatrolTask::getTaskStatus, "TODO")
-                    .eq(DutyPatrolTask::getOwnerId, userId)
+                    .and(w -> {
+                        w.eq(DutyPatrolTask::getOwnerId, userId);
+                        if (canReportPatrol) {
+                            w.or().isNull(DutyPatrolTask::getOwnerId);
+                        }
+                    })
                     .ge(DutyPatrolTask::getPlanTime, todayStart)
                     .lt(DutyPatrolTask::getPlanTime, todayStart.plusDays(1))
                     .and(wrapper -> wrapper.isNull(DutyPatrolTask::getPlanReviewStatus)
@@ -703,12 +709,12 @@ public class DashboardServiceImpl implements DashboardService {
                 addTodo(vo, "plan-doc-publish", "应急预案待发布", "审核已通过，等待发布生效", toPublish, "/plan/library");
             }
         }
-        // 评估报告待确认
+        // 评估报告待确认（含草稿与待审批）
         if (authorities.contains("visual:report:confirm")
                 && (authorities.contains("visual:report:list") || authorities.contains("emg:visual:report:list"))) {
             long count = reportMapper.selectCount(new LambdaQueryWrapper<Report>()
-                    .eq(Report::getOrgId, orgId).eq(Report::getStatus, "DRAFT"));
-            addTodo(vo, "report-confirm", "评估报告待确认", "草稿报告确认后才可作为正式成果",
+                    .eq(Report::getOrgId, orgId).in(Report::getStatus, List.of("DRAFT", "PENDING")));
+            addTodo(vo, "report-confirm", "评估报告待确认", "草稿及待审批报告确认后才可作为正式成果",
                     count, "/visualization/reports?tab=report");
         }
     }

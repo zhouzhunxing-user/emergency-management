@@ -4,7 +4,10 @@ import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalEngineService;
+import com.jtzn.emergency.common.approval.ApprovalInstance;
 import com.jtzn.emergency.common.approval.ApprovalPort;
+import com.jtzn.emergency.common.approval.ApprovalStartCommand;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanBasisDoc;
 import com.jtzn.emergency.plan.entity.PlanCase;
@@ -29,6 +32,7 @@ import com.jtzn.emergency.plan.pojo.PlanStaffRule;
 import com.jtzn.emergency.plan.pojo.PlanTask;
 import com.jtzn.emergency.plan.pojo.PlanVariable;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -71,6 +75,9 @@ public class PlanDocService {
     private final com.jtzn.emergency.system.mapper.SysOrgMapper orgMapper;
     private final PlanReviewMapper reviewMapper;
     private final ApprovalPort approvalPort;
+
+    @Autowired(required = false)
+    private ApprovalEngineService approvalEngineService;
 
     /**
      * 批量生成请求。
@@ -335,11 +342,32 @@ public class PlanDocService {
         }
         doc.setStatus("PENDING");
         writeVersion(doc, "SUBMIT", "提交审核");
-        writeApproval(doc, "SUBMIT", "DRAFT", "PENDING", null);
-        support.notifyByPermission(doc.getOrgId(), "PLAN_SUBMIT", "plan:doc:approve", "PLAN_DOC", doc.getPlanId(),
-                "/plan/library", "PLAN_SUBMIT:%d:%s:%d".formatted(doc.getPlanId(), doc.getVersion(), System.currentTimeMillis()),
-                support.vars("orgName", support.orgName(doc.getOrgId()), "planName", doc.getPlanName(),
-                        "planNo", doc.getPlanCode(), "owner", doc.getOwnerName(), "version", doc.getVersion()));
+        if (approvalEngineService != null) {
+            ApprovalInstance inst = approvalEngineService.startInstance(ApprovalStartCommand.builder()
+                    .orgId(doc.getOrgId())
+                    .bizType("PLAN_DOC")
+                    .bizId(doc.getPlanId())
+                    .bizNo(doc.getPlanCode())
+                    .bizTitle(doc.getPlanName())
+                    .applicantId(support.userId())
+                    .applicantName(support.userName())
+                    .fromStatus("DRAFT")
+                    .routePath("/plan/library?planId=" + doc.getPlanId())
+                    .remark("提交审核")
+                    .build());
+            if (ApprovalEngineService.STATUS_PENDING.equals(inst.getStatus())) {
+                support.notifyByPermission(doc.getOrgId(), "PLAN_SUBMIT", "plan:doc:approve", "PLAN_DOC", doc.getPlanId(),
+                        "/plan/library", "PLAN_SUBMIT:%d:%s:%d".formatted(doc.getPlanId(), doc.getVersion(), System.currentTimeMillis()),
+                        support.vars("orgName", support.orgName(doc.getOrgId()), "planName", doc.getPlanName(),
+                                "planNo", doc.getPlanCode(), "owner", doc.getOwnerName(), "version", doc.getVersion()));
+            }
+        } else {
+            writeApproval(doc, "SUBMIT", "DRAFT", "PENDING", null);
+            support.notifyByPermission(doc.getOrgId(), "PLAN_SUBMIT", "plan:doc:approve", "PLAN_DOC", doc.getPlanId(),
+                    "/plan/library", "PLAN_SUBMIT:%d:%s:%d".formatted(doc.getPlanId(), doc.getVersion(), System.currentTimeMillis()),
+                    support.vars("orgName", support.orgName(doc.getOrgId()), "planName", doc.getPlanName(),
+                            "planNo", doc.getPlanCode(), "owner", doc.getOwnerName(), "version", doc.getVersion()));
+        }
     }
 
     /**
@@ -368,7 +396,11 @@ public class PlanDocService {
         doc.setApproveTime(null);
         doc.setApproveRemark(null);
         writeVersion(doc, "WITHDRAW", "撤回提交，退回草稿重新编辑");
-        writeApproval(doc, "WITHDRAW", previousStatus, "DRAFT", null);
+        if (approvalEngineService != null) {
+            approvalEngineService.cancelByBiz("PLAN_DOC", id, "撤回提交");
+        } else {
+            writeApproval(doc, "WITHDRAW", previousStatus, "DRAFT", null);
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -386,6 +418,16 @@ public class PlanDocService {
         if (!"PENDING".equals(doc.getStatus())) {
             throw new ServiceException("该预案不在待审核状态");
         }
+        ApprovalInstance handled = approvalEngineService == null ? null : (approved
+                ? approvalEngineService.approveByBiz("PLAN_DOC", id, remark)
+                : approvalEngineService.rejectByBiz("PLAN_DOC", id, remark));
+        if (handled != null) {
+            if (approved && publishNow && ApprovalEngineService.STATUS_APPROVED.equals(handled.getStatus())) {
+                publish(id, effectiveDate);
+            }
+            return;
+        }
+        // 兼容升级前存量待审预案
         doc.setApprover(support.userName());
         doc.setApproveTime(LocalDateTime.now(BUSINESS_ZONE));
         doc.setApproveRemark(remark);
@@ -407,6 +449,43 @@ public class PlanDocService {
             publish(id, effectiveDate);
             return;
         }
+        support.notifyToUser(doc.getOrgId(), doc.getOwnerId(), "PLAN_APPROVE_RESULT", "PLAN_DOC", doc.getPlanId(),
+                "/plan/library", "PLAN_APPROVE:%d:%s:%d".formatted(doc.getPlanId(), doc.getVersion(), System.currentTimeMillis()),
+                support.vars("orgName", support.orgName(doc.getOrgId()), "planName", doc.getPlanName(),
+                        "planNo", doc.getPlanCode(), "version", doc.getVersion(),
+                        "result", approved ? "审核通过，待发布" : "审核退回"));
+    }
+
+    /** 统一审批引擎回调：预案审批通过/退回/撤回。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void onApprovalDecision(Long orgId, Long planId, String action, String operatorName, String remark) {
+        PlanDoc doc = planMapper.selectById(planId);
+        if (doc == null || !Objects.equals(doc.getOrgId(), orgId) || !"PENDING".equals(doc.getStatus())) {
+            return;
+        }
+        boolean approved = "APPROVE".equals(action);
+        boolean withdrawn = "WITHDRAW".equals(action);
+        String targetStatus = approved ? "TO_PUBLISH" : "DRAFT";
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        int updated = planMapper.update(null, new LambdaUpdateWrapper<PlanDoc>()
+                .eq(PlanDoc::getPlanId, planId)
+                .eq(PlanDoc::getStatus, "PENDING")
+                .set(PlanDoc::getStatus, targetStatus)
+                .set(PlanDoc::getApprover, withdrawn ? null : operatorName)
+                .set(PlanDoc::getApproveTime, withdrawn ? null : now)
+                .set(PlanDoc::getApproveRemark, withdrawn ? null : remark));
+        if (updated != 1) {
+            return;
+        }
+        doc.setStatus(targetStatus);
+        doc.setApprover(withdrawn ? null : operatorName);
+        doc.setApproveTime(withdrawn ? null : now);
+        doc.setApproveRemark(withdrawn ? null : remark);
+        if (withdrawn) {
+            writeVersion(doc, "WITHDRAW", "撤回提交，退回草稿重新编辑");
+            return;
+        }
+        writeVersion(doc, approved ? "APPROVE" : "REJECT", approved ? "审核通过，待发布" : "审核退回：" + safe(remark));
         support.notifyToUser(doc.getOrgId(), doc.getOwnerId(), "PLAN_APPROVE_RESULT", "PLAN_DOC", doc.getPlanId(),
                 "/plan/library", "PLAN_APPROVE:%d:%s:%d".formatted(doc.getPlanId(), doc.getVersion(), System.currentTimeMillis()),
                 support.vars("orgName", support.orgName(doc.getOrgId()), "planName", doc.getPlanName(),

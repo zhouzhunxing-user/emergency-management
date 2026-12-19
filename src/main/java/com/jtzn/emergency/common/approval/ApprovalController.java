@@ -3,9 +3,14 @@ package com.jtzn.emergency.common.approval;
 import com.jtzn.emergency.common.ApiResult;
 import com.jtzn.emergency.common.scope.BizScope;
 import jakarta.annotation.Resource;
+import lombok.Data;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -16,7 +21,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * 统一审批历史只读查询：供前端通用审批历史组件复用。
+ * 统一审批接口：包含审批历史查询、全局审批中心办理与流程定义配置。
  */
 @RestController
 @RequestMapping("/emgApproval")
@@ -112,6 +117,9 @@ public class ApprovalController {
     private ApprovalPort approvalPort;
 
     @Resource
+    private ApprovalEngineService engineService;
+
+    @Resource
     private BizScope bizScope;
 
     @Resource
@@ -119,13 +127,6 @@ public class ApprovalController {
 
     /**
      * 查询某业务单据的完整审批历史（按时间正序）。
-     * <p>
-     * 只读接口：先校验调用方是否拥有该业务类型对应的模块查看权限，未授权或未知类型一律拒绝；
-     * 通过后再按审批记录所属机构校验可读范围，任一记录不在可读范围即整体拒绝，避免跨单位窥探审批留痕。
-     *
-     * @param bizType 业务类型
-     * @param bizId   业务对象ID
-     * @return 审批历史
      */
     @GetMapping("/history")
     @PreAuthorize("isAuthenticated()")
@@ -141,36 +142,142 @@ public class ApprovalController {
         boolean allowed = records.stream()
                 .map(ApprovalRecord::getOrgId)
                 .filter(Objects::nonNull)
-                .allMatch(readable::contains);
+                .allMatch(readable::contains)
+                || canViewByPolicy(normalizedType, bizId);
         if (!allowed) {
-            // 混合机构：只要存在任一条不在可读范围内的记录就整体拒绝，
-            // 绝不「只看第一条」放行，否则会连带泄露其它机构的审批意见与操作人。
             throw new AccessDeniedException("无权访问该审批历史");
         }
         return ApiResult.ok(records);
     }
 
-    /**
-     * 校验审批历史查看权限：优先按业务类型权限白名单放行；
-     * 未命中时交由对应业务的访问策略按单据维度判断（如申请人查看本人记录）。
-     *
-     * @param bizType 已规范化（trim + 大写）的业务类型
-     * @param bizId   业务对象ID
-     */
+    // ==================== 审批流程配置 ====================
+
+    /** 查询当前机构生效的全部审批流程定义及节点列表 */
+    @GetMapping("/flows")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<List<Map<String, Object>>> listFlows() {
+        return ApiResult.ok(engineService.listFlows());
+    }
+
+    /** 审批节点设计器下拉候选项（角色/本机构人员/审批权限码） */
+    @GetMapping("/options")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<Map<String, Object>> approverOptions() {
+        return ApiResult.ok(engineService.approverOptions());
+    }
+
+    /** 保存本机构自定义审批流程配置 */
+    @PutMapping("/flows/{bizType}")
+    @PreAuthorize("hasAuthority('emg:config:approval:edit')")
+    public ApiResult<Map<String, Object>> saveFlow(@PathVariable String bizType,
+                                                   @RequestBody ApprovalEngineService.FlowSaveRequest req) {
+        return ApiResult.ok(engineService.saveOrgFlow(bizType, req));
+    }
+
+    /** 恢复指定业务类型为平台默认流程 */
+    @PostMapping("/flows/{bizType}/reset")
+    @PreAuthorize("hasAuthority('emg:config:approval:edit')")
+    public ApiResult<Void> resetFlow(@PathVariable String bizType) {
+        engineService.resetOrgFlow(bizType);
+        return ApiResult.ok(null);
+    }
+
+    // ==================== 全局审批中心与实例办理 ====================
+
+    /** 审批中心分页查询（TODO/MINE/DONE/ALL） */
+    @GetMapping("/instances")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<Map<String, Object>> pageInstances(
+            @RequestParam(defaultValue = "TODO") String scope,
+            @RequestParam(required = false) String bizType,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        return ApiResult.ok(engineService.pageInstances(scope, bizType, status, keyword, page, size));
+    }
+
+    /** 查询单个审批实例详情（含节点进度、审批记录、操作权限） */
+    @GetMapping("/instances/{instanceId}")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<Map<String, Object>> detailInstance(@PathVariable Long instanceId) {
+        return ApiResult.ok(engineService.detailInstance(instanceId));
+    }
+
+    /** 按业务类型与业务ID查询最新审批实例及节点进度（供各业务详情页内嵌） */
+    @GetMapping("/instances/by-biz")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<Map<String, Object>> latestByBiz(@RequestParam String bizType,
+                                                      @RequestParam Long bizId) {
+        String normalizedType = bizType == null ? "" : bizType.trim().toUpperCase(Locale.ROOT);
+        requireBizViewPermission(normalizedType, bizId);
+        return ApiResult.ok(engineService.latestByBiz(normalizedType, bizId));
+    }
+
+    /** 审批通过 */
+    @PostMapping("/instances/{instanceId}/approve")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<ApprovalInstance> approve(@PathVariable Long instanceId,
+                                               @RequestBody(required = false) ActionRequest req) {
+        return ApiResult.ok(engineService.approve(instanceId, req == null ? null : req.getRemark()));
+    }
+
+    /** 审批退回 */
+    @PostMapping("/instances/{instanceId}/reject")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<ApprovalInstance> reject(@PathVariable Long instanceId,
+                                              @RequestBody(required = false) ActionRequest req) {
+        return ApiResult.ok(engineService.reject(instanceId, req == null ? null : req.getRemark()));
+    }
+
+    /** 申请人撤回 */
+    @PostMapping("/instances/{instanceId}/withdraw")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<ApprovalInstance> withdraw(@PathVariable Long instanceId,
+                                                @RequestBody(required = false) ActionRequest req) {
+        return ApiResult.ok(engineService.withdraw(instanceId, req == null ? null : req.getRemark()));
+    }
+
     private void requireBizViewPermission(String bizType, Long bizId) {
+        if (bizType == null || bizType.isBlank()) {
+            throw new AccessDeniedException("无权访问该审批历史");
+        }
         List<String> required = bizType.startsWith(RESOURCE_BIZ_PREFIX)
                 ? RESOURCE_PERMISSIONS
                 : BIZ_TYPE_PERMISSIONS.get(bizType);
-        if (required != null && required.stream().anyMatch(bizScope::hasPermission)) {
+        if (required == null) {
+            throw new AccessDeniedException("无权访问该审批历史");
+        }
+        if (required.stream().anyMatch(bizScope::hasPermission)) {
             return;
         }
-        if (accessPolicies != null) {
-            for (ApprovalAccessPolicy policy : accessPolicies) {
-                if (policy.supports(bizType) && policy.canView(bizId, bizScope)) {
-                    return;
-                }
-            }
+        if (canViewByPolicy(bizType, bizId)) {
+            return;
+        }
+        // 自定义流程审批人/审批中心用户允许查看已知业务类型的进度
+        if (!"ATTENDANCE_APP".equals(bizType)
+                && (bizScope.hasPermission("emg:approval:center:list")
+                || bizScope.hasPermission("emg:approval:center:handle"))) {
+            return;
         }
         throw new AccessDeniedException("无权访问该审批历史");
+    }
+
+    private boolean canViewByPolicy(String bizType, Long bizId) {
+        if (accessPolicies == null || bizId == null) {
+            return false;
+        }
+        for (ApprovalAccessPolicy policy : accessPolicies) {
+            if (policy != null && policy.supports(bizType) && policy.canView(bizId, bizScope)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 审批办理意见请求体 */
+    @Data
+    public static class ActionRequest {
+        private String remark;
     }
 }

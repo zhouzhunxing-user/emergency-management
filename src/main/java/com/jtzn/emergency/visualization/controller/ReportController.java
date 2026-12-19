@@ -82,6 +82,13 @@ public class ReportController {
         return ApiResult.ok();
     }
 
+    @PostMapping("/{id}/submit")
+    @PreAuthorize("hasAnyAuthority('visual:report:edit', 'visual:report:confirm', 'eval:report:generate')")
+    public ApiResult<Void> submit(@PathVariable Long id, @RequestBody(required = false) ConfirmReportRequest request) {
+        reportService.submitForApproval(id, request == null ? null : request.getNote());
+        return ApiResult.ok();
+    }
+
     @PostMapping("/{id}/confirm")
     @PreAuthorize("hasAuthority('visual:report:confirm')")
     public ApiResult<Void> confirm(@PathVariable Long id, @RequestBody(required = false) ConfirmReportRequest request) {
@@ -91,7 +98,7 @@ public class ReportController {
     }
 
     @PostMapping("/{id}/revoke")
-    @PreAuthorize("hasAuthority('visual:report:confirm')")
+    @PreAuthorize("hasAnyAuthority('visual:report:confirm', 'visual:report:edit', 'eval:report:generate')")
     public ApiResult<Void> revoke(@PathVariable Long id) {
         reportService.revoke(id);
         return ApiResult.ok();

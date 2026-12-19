@@ -7,7 +7,10 @@ import com.jtzn.emergency.common.attachment.pojo.AttachmentVO;
 import com.jtzn.emergency.common.attachment.service.AttachmentService;
 import com.jtzn.emergency.common.page.PageResult;
 import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalEngineService;
 import com.jtzn.emergency.common.approval.ApprovalPort;
+import com.jtzn.emergency.common.approval.ApprovalStartCommand;
+import com.jtzn.emergency.common.approval.ApprovalInstance;
 import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.common.notice.NoticeService;
 import com.jtzn.emergency.common.scope.BizScope;
@@ -35,6 +38,7 @@ import com.jtzn.emergency.visualization.pojo.request.ReportEditRequest;
 import com.jtzn.emergency.visualization.pojo.request.ReportPageQuery;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -84,6 +88,10 @@ public class ReportService {
     private final ApprovalPort approvalPort;
     private final NoticeService noticeService;
     private final CommonTemplateService templateService;
+
+    /** 统一审批引擎（可选注入，兼容历史单测构造函数） */
+    @Autowired(required = false)
+    private ApprovalEngineService approvalEngineService;
 
     /**
      * 从评估任务生成报告草稿：已生成时直接返回原报告。
@@ -495,29 +503,150 @@ public class ReportService {
      * @param note       确认意见
      * @param archiveNow 是否确认后立即归档
      */
+    /**
+     * 提交报告进入统一审批流（DRAFT -> PENDING；若流程为免审直通则直接 CONFIRMED）。
+     *
+     * @param reportId 报告ID
+     * @param note     提交说明（可选）
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void submitForApproval(Long reportId, String note) {
+        Report report = requireEditable(reportId);
+        if (!"DRAFT".equals(report.getStatus())) {
+            throw new ServiceException("只有草稿报告可以提交审批");
+        }
+        int updated = reportMapper.update(null, new LambdaUpdateWrapper<Report>()
+                .eq(Report::getReportId, reportId)
+                .eq(Report::getStatus, "DRAFT")
+                .set(Report::getStatus, "PENDING"));
+        if (updated == 0) {
+            throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
+        String remark = StringUtils.hasText(note) ? note.strip() : "提交报告审核";
+        if (approvalEngineService != null) {
+            ApprovalInstance inst = approvalEngineService.startInstance(ApprovalStartCommand.builder()
+                    .orgId(report.getOrgId())
+                    .bizType("EVAL_REPORT")
+                    .bizId(report.getReportId())
+                    .bizNo(report.getReportNo())
+                    .bizTitle(report.getTitle())
+                    .fromStatus("DRAFT")
+                    .applicantId(bizScope.userId())
+                    .applicantName(bizScope.userName())
+                    .routePath("/visualization/reports?tab=report&reportId=" + report.getReportId())
+                    .remark(remark)
+                    .build());
+            if (inst != null && ApprovalEngineService.STATUS_PENDING.equals(inst.getStatus())) {
+                notifyReportFlow(report, "已提交审批，请审核确认", "PENDING",
+                        noticeService.receiversByPermission(report.getOrgId(), "visual:report:confirm"), true);
+            }
+        } else {
+            writeReportApproval(report, "SUBMIT", "DRAFT", "PENDING", remark);
+            notifyReportFlow(report, "已提交审批，请审核确认", "PENDING",
+                    noticeService.receiversByPermission(report.getOrgId(), "visual:report:confirm"), true);
+        }
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public void confirm(Long reportId, String note, boolean archiveNow) {
         if (archiveNow && !SecurityUtils.hasAuthority("visual:report:archive")) {
             throw new AccessDeniedException("缺少报告归档权限，无法在确认时直接归档");
         }
         Report report = requireEditable(reportId);
-        if (!"DRAFT".equals(report.getStatus())) {
-            throw new ServiceException("只有草稿报告可以审核确认");
+        String currentStatus = report.getStatus();
+        if (!"DRAFT".equals(currentStatus) && !"PENDING".equals(currentStatus)) {
+            throw new ServiceException("只有草稿或待审批报告可以审核确认");
         }
         if (!StringUtils.hasText(note)) {
             throw new ServiceException("请填写确认意见");
         }
+        String trimmedNote = note.strip();
+        if (approvalEngineService != null) {
+            ApprovalInstance inst;
+            if ("DRAFT".equals(currentStatus)) {
+                int updated = reportMapper.update(null, new LambdaUpdateWrapper<Report>()
+                        .eq(Report::getReportId, reportId)
+                        .eq(Report::getStatus, "DRAFT")
+                        .set(Report::getStatus, "PENDING"));
+                if (updated == 0) {
+                    throw new ServiceException("单据状态已变更，请刷新后重试");
+                }
+                inst = approvalEngineService.startInstance(ApprovalStartCommand.builder()
+                        .orgId(report.getOrgId())
+                        .bizType("EVAL_REPORT")
+                        .bizId(report.getReportId())
+                        .bizNo(report.getReportNo())
+                        .bizTitle(report.getTitle())
+                        .fromStatus("DRAFT")
+                        .applicantId(bizScope.userId())
+                        .applicantName(bizScope.userName())
+                        .routePath("/visualization/reports?tab=report&reportId=" + report.getReportId())
+                        .remark("提交并确认报告")
+                        .build());
+                if (inst != null && ApprovalEngineService.STATUS_PENDING.equals(inst.getStatus())) {
+                    inst = approvalEngineService.approveByBiz("EVAL_REPORT", reportId, trimmedNote);
+                }
+            } else if (approvalEngineService.hasPendingInstance("EVAL_REPORT", reportId)) {
+                inst = approvalEngineService.approveByBiz("EVAL_REPORT", reportId, trimmedNote);
+            } else {
+                applyReportConfirmed(report, currentStatus, bizScope.userId(), trimmedNote, archiveNow, true);
+                return;
+            }
+            if (archiveNow && inst != null && ApprovalEngineService.STATUS_APPROVED.equals(inst.getStatus())) {
+                archive(reportId);
+            }
+            return;
+        }
+        applyReportConfirmed(report, currentStatus, bizScope.userId(), trimmedNote, archiveNow, true);
+    }
+
+    /**
+     * 统一审批引擎回调：评估报告审批终态回写。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void onApprovalDecision(Long orgId, Long reportId, String decision, Long operatorId, String remark) {
+        Report report = reportMapper.selectById(reportId);
+        if (report == null || (orgId != null && !orgId.equals(report.getOrgId()))) {
+            return;
+        }
+        if (!"PENDING".equals(report.getStatus())) {
+            return;
+        }
+        if ("APPROVE".equals(decision)) {
+            Long opId = operatorId != null ? operatorId : bizScope.userId();
+            String finalNote = StringUtils.hasText(remark) ? remark.strip() : "审批通过";
+            applyReportConfirmed(report, "PENDING", opId, finalNote, false, false);
+        } else if ("REJECT".equals(decision) || "WITHDRAW".equals(decision)) {
+            int updated = reportMapper.update(null, new LambdaUpdateWrapper<Report>()
+                    .eq(Report::getReportId, reportId)
+                    .eq(Report::getStatus, "PENDING")
+                    .set(Report::getStatus, "DRAFT")
+                    .set(Report::getConfirmedBy, null)
+                    .set(Report::getConfirmedAt, null)
+                    .set(Report::getConfirmNote, null));
+            if (updated == 1) {
+                String label = "REJECT".equals(decision) ? "审批驳回，退回草稿" : "已撤回审批，退回草稿";
+                notifyReportFlow(report, label, "DRAFT", reportEditors(report), false);
+            }
+        }
+    }
+
+    private void applyReportConfirmed(Report report, String fromStatus, Long operatorId, String note,
+                                      boolean archiveNow, boolean writeLegacyLog) {
+        Long reportId = report.getReportId();
         int updated = reportMapper.update(null, new LambdaUpdateWrapper<Report>()
                 .eq(Report::getReportId, reportId)
-                .eq(Report::getStatus, "DRAFT")
+                .eq(Report::getStatus, fromStatus)
                 .set(Report::getStatus, "CONFIRMED")
-                .set(Report::getConfirmedBy, bizScope.userId())
+                .set(Report::getConfirmedBy, operatorId)
                 .set(Report::getConfirmedAt, LocalDateTime.now(BUSINESS_ZONE))
-                .set(Report::getConfirmNote, note.strip()));
+                .set(Report::getConfirmNote, note));
         if (updated == 0) {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }
-        writeReportApproval(report, "APPROVE", "DRAFT", "CONFIRMED", note);
+        if (writeLegacyLog) {
+            writeReportApproval(report, "APPROVE", fromStatus, "CONFIRMED", note);
+        }
         if (archiveNow) {
             archive(reportId);
         }
@@ -526,19 +655,23 @@ public class ReportService {
     }
 
     /**
-     * 撤回确认，回到草稿。
+     * 撤回待审批或已确认状态，回到草稿。
      *
      * @param reportId 报告ID
      */
     @Transactional(rollbackFor = Exception.class)
     public void revoke(Long reportId) {
         Report report = requireEditable(reportId);
-        if (!"CONFIRMED".equals(report.getStatus())) {
-            throw new ServiceException("只有已确认的报告可以撤回");
+        String currentStatus = report.getStatus();
+        if (!"CONFIRMED".equals(currentStatus) && !"PENDING".equals(currentStatus)) {
+            throw new ServiceException("只有待审批或已确认的报告可以撤回");
+        }
+        if ("CONFIRMED".equals(currentStatus) && !SecurityUtils.hasAuthority("visual:report:confirm")) {
+            throw new AccessDeniedException("缺少报告确认权限，无法撤回已确认报告");
         }
         int updated = reportMapper.update(null, new LambdaUpdateWrapper<Report>()
                 .eq(Report::getReportId, reportId)
-                .eq(Report::getStatus, "CONFIRMED")
+                .eq(Report::getStatus, currentStatus)
                 .set(Report::getStatus, "DRAFT")
                 .set(Report::getConfirmedBy, null)
                 .set(Report::getConfirmedAt, null)
@@ -546,8 +679,14 @@ public class ReportService {
         if (updated == 0) {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }
-        writeReportApproval(report, "WITHDRAW", "CONFIRMED", "DRAFT", null);
-        notifyReportFlow(report, "已撤回确认，退回草稿", "DRAFT", reportEditors(report), false);
+        if ("PENDING".equals(currentStatus) && approvalEngineService != null
+                && approvalEngineService.hasPendingInstance("EVAL_REPORT", reportId)) {
+            approvalEngineService.cancelByBiz("EVAL_REPORT", reportId, "撤回审批");
+        } else {
+            writeReportApproval(report, "WITHDRAW", currentStatus, "DRAFT", null);
+        }
+        notifyReportFlow(report, "PENDING".equals(currentStatus) ? "已撤回审批，退回草稿" : "已撤回确认，退回草稿",
+                "DRAFT", reportEditors(report), false);
     }
 
     /**

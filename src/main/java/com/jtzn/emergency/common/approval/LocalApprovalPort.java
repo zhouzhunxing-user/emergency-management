@@ -91,6 +91,9 @@ public class LocalApprovalPort implements ApprovalPort {
             throw new ServiceException("审批留痕缺少机构、业务类型或业务ID");
         }
         ApprovalRecord record = new ApprovalRecord();
+        record.setInstanceId(cmd.getInstanceId());
+        record.setStepNo(cmd.getStepNo());
+        record.setNodeName(truncate(cmd.getNodeName(), 64));
         record.setOrgId(cmd.getOrgId());
         record.setBizType(truncate(cmd.getBizType().strip().toUpperCase(java.util.Locale.ROOT), BIZ_TYPE_MAX));
         record.setBizId(cmd.getBizId());

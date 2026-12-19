@@ -27,7 +27,10 @@ import com.jtzn.emergency.duty.pojo.response.dutyAssurance.DutyAssuranceVO;
 import com.jtzn.emergency.duty.service.DutyAssuranceService;
 import com.jtzn.emergency.duty.service.DutyRecordService;
 import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalEngineService;
+import com.jtzn.emergency.common.approval.ApprovalInstance;
 import com.jtzn.emergency.common.approval.ApprovalPort;
+import com.jtzn.emergency.common.approval.ApprovalStartCommand;
 import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.common.notice.NoticeService;
 import com.jtzn.emergency.common.sequence.BizNoGenerator;
@@ -103,6 +106,9 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
     private final NoticeService noticeService;
     private final CommonTemplateService templateService;
     private final ApprovalPort approvalPort;
+
+    @Autowired(required = false)
+    private ApprovalEngineService approvalEngineService;
     private final FileStorageService fileStorageService;
 
     @Autowired(required = false)
@@ -361,11 +367,42 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
                     remark = "办理完成，提交验收";
                 }
                 task.setProgressNote(remark);
+                task.setStatus(to);
+                taskMapper.updateById(task);
+                append(task, action, remark, from, to);
+                syncAssuranceRecord(task, action, to, remark);
+                if (approvalEngineService != null) {
+                    ApprovalInstance inst = approvalEngineService.startInstance(ApprovalStartCommand.builder()
+                            .orgId(task.getOrgId())
+                            .bizType("ASSURANCE_TASK")
+                            .bizId(task.getTaskId())
+                            .bizNo(task.getTaskNo())
+                            .bizTitle(task.getTitle())
+                            .applicantId(userId())
+                            .applicantName(bizScope.userName())
+                            .fromStatus(from)
+                            .routePath("/duty/assurance?taskId=" + task.getTaskId())
+                            .remark(remark)
+                            .build());
+                    if (ApprovalEngineService.STATUS_PENDING.equals(inst.getStatus())) {
+                        notifyAssuranceByPermission(task, "待验收");
+                    }
+                } else {
+                    writeAssuranceApproval(task, action, from, to, remark);
+                    notifyAssuranceByPermission(task, "待验收");
+                }
+                return detail(taskId);
             }
             case "ACCEPT" -> {
-                // 允许自审：只校验验收权限，不拦截承办人本人
+                // 允许自审：优先走统一审批引擎
                 requirePermission(ACCEPT);
                 requireState("PENDING_ACCEPT".equals(from));
+                ApprovalInstance handled = approvalEngineService == null ? null
+                        : approvalEngineService.approveByBiz("ASSURANCE_TASK", taskId, remark);
+                if (handled != null) {
+                    return detail(taskId);
+                }
+                // 兼容升级前存量待验收任务
                 to = "COMPLETED";
                 task.setProgress(100);
                 task.setAcceptRemark(remark == null ? "验收通过" : remark);
@@ -373,14 +410,19 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
                 task.setAcceptedAt(LocalDateTime.now(BUSINESS_ZONE));
             }
             case "RETURN" -> {
-                // 允许自审：只校验验收权限，不拦截承办人本人
+                // 允许自审：优先走统一审批引擎
                 requirePermission(ACCEPT);
                 requireState("PENDING_ACCEPT".equals(from));
+                ApprovalInstance handled = approvalEngineService == null ? null
+                        : approvalEngineService.rejectByBiz("ASSURANCE_TASK", taskId, remark);
+                if (handled != null) {
+                    return detail(taskId);
+                }
+                // 兼容升级前存量待验收任务
                 to = "RETURNED";
                 task.setAcceptRemark(required(request.getRemark(), "退回原因"));
                 task.setAcceptedBy(userId());
                 task.setAcceptedAt(LocalDateTime.now(BUSINESS_ZONE));
-                // 退回后进度统一回落到 80% 以内并清空完成时间，避免继续展示 100% 造成误导
                 task.setProgress(Math.min(task.getProgress() == null ? 80 : task.getProgress(), 80));
                 task.setCompletedAt(null);
             }
@@ -389,18 +431,20 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
                 requireState(!Set.of("COMPLETED", "CANCELLED").contains(from));
                 remark = required(request.getRemark(), "取消原因");
                 to = "CANCELLED";
+                if (approvalEngineService != null) {
+                    approvalEngineService.cancelByBiz("ASSURANCE_TASK", taskId, remark);
+                }
             }
             default -> throw new ServiceException("不支持的保障任务操作");
         }
         task.setStatus(to);
         taskMapper.updateById(task);
         append(task, action, remark, from, to);
-        writeAssuranceApproval(task, action, from, to, remark);
+        if (!"CANCEL".equals(action)) {
+            writeAssuranceApproval(task, action, from, to, remark);
+        }
         syncAssuranceRecord(task, action, to, remark);
-        if ("PENDING_ACCEPT".equals(to)) {
-            // 提交验收：通知拥有验收权限的人员
-            notifyAssuranceByPermission(task, "待验收");
-        } else if ("COMPLETED".equals(to)) {
+        if ("COMPLETED".equals(to)) {
             notifyAssurance(task, "验收通过", task.getOwnerId());
         } else if ("RETURNED".equals(to)) {
             notifyAssurance(task, "验收退回，请整改后重新提交", task.getOwnerId());
@@ -408,6 +452,60 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
             notifyAssurance(task, "已取消", task.getOwnerId());
         }
         return detail(taskId);
+    }
+
+    /** 统一审批引擎回调：保障任务验收通过。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void onApprovalApproved(Long orgId, Long taskId, Long operatorId, String operatorName, String remark) {
+        DutyAssuranceTask task = taskMapper.selectById(taskId);
+        if (task == null || !Objects.equals(task.getOrgId(), orgId) || !"PENDING_ACCEPT".equals(task.getStatus())) {
+            return;
+        }
+        String text = StringUtils.hasText(remark) ? remark.strip() : "验收通过";
+        task.setStatus("COMPLETED");
+        task.setProgress(100);
+        task.setAcceptRemark(text);
+        task.setAcceptedBy(operatorId);
+        task.setAcceptedAt(LocalDateTime.now(BUSINESS_ZONE));
+        taskMapper.updateById(task);
+        append(task, "ACCEPT", text, "PENDING_ACCEPT", "COMPLETED");
+        syncAssuranceRecord(task, "ACCEPT", "COMPLETED", text);
+        notifyAssurance(task, "验收通过", task.getOwnerId());
+    }
+
+    /** 统一审批引擎回调：保障任务验收退回。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void onApprovalRejected(Long orgId, Long taskId, Long operatorId, String operatorName, String remark) {
+        DutyAssuranceTask task = taskMapper.selectById(taskId);
+        if (task == null || !Objects.equals(task.getOrgId(), orgId) || !"PENDING_ACCEPT".equals(task.getStatus())) {
+            return;
+        }
+        String text = StringUtils.hasText(remark) ? remark.strip() : "验收退回";
+        task.setStatus("RETURNED");
+        task.setAcceptRemark(text);
+        task.setAcceptedBy(operatorId);
+        task.setAcceptedAt(LocalDateTime.now(BUSINESS_ZONE));
+        task.setProgress(Math.min(task.getProgress() == null ? 80 : task.getProgress(), 80));
+        task.setCompletedAt(null);
+        taskMapper.updateById(task);
+        append(task, "RETURN", text, "PENDING_ACCEPT", "RETURNED");
+        syncAssuranceRecord(task, "RETURN", "RETURNED", text);
+        notifyAssurance(task, "验收退回，请整改后重新提交", task.getOwnerId());
+    }
+
+    /** 统一审批引擎回调：保障任务提交验收撤回。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void onApprovalWithdrawn(Long orgId, Long taskId, Long operatorId, String operatorName, String remark) {
+        DutyAssuranceTask task = taskMapper.selectById(taskId);
+        if (task == null || !Objects.equals(task.getOrgId(), orgId) || !"PENDING_ACCEPT".equals(task.getStatus())) {
+            return;
+        }
+        task.setStatus("IN_PROGRESS");
+        task.setProgress(Math.min(task.getProgress() == null ? 90 : task.getProgress(), 90));
+        task.setCompletedAt(null);
+        taskMapper.updateById(task);
+        append(task, "WITHDRAW", StringUtils.hasText(remark) ? remark.strip() : "撤回验收申请", "PENDING_ACCEPT", "IN_PROGRESS");
+        syncAssuranceRecord(task, "WITHDRAW", "IN_PROGRESS", "撤回验收申请");
     }
 
     @Override

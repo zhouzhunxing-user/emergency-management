@@ -2,7 +2,10 @@ package com.jtzn.emergency.duty.service;
 
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalEngineService;
+import com.jtzn.emergency.common.approval.ApprovalInstance;
 import com.jtzn.emergency.common.approval.ApprovalPort;
+import com.jtzn.emergency.common.approval.ApprovalStartCommand;
 import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
 import com.jtzn.emergency.common.file.FileStorageService;
 import com.jtzn.emergency.common.notice.NoticeMessage;
@@ -47,6 +50,9 @@ public class DutyDocumentService {
     private final ApprovalPort approvalPort;
 
     @Autowired(required = false)
+    private ApprovalEngineService approvalEngineService;
+
+    @Autowired(required = false)
     private OperationLogRecorder operationLogRecorder;
 
     @org.springframework.beans.factory.annotation.Value("${emergency.file.upload-dir:./uploads}")
@@ -58,15 +64,17 @@ public class DutyDocumentService {
 
     /** 收发文列表公共查询部分，列表与计数共用，避免两处口径漂移。 */
     private static final String DOC_SELECT = "SELECT d.document_id documentId,d.document_no documentNo,"
-            + "d.document_type documentType,d.category,d.title,d.confidentiality,d.status,d.version,"
+            + "d.document_type documentType,d.category,d.title,d.counterparty_unit counterpartyUnit,d.doc_date docDate,"
+            + "d.confidentiality,d.status,d.version,"
             + "d.approved_at approvedAt,d.archived_at archivedAt,d.retention_until retentionUntil,"
-            + "d.create_by createBy,d.create_time createTime, "
+            + "d.create_by createBy,(SELECT u.nick_name FROM sys_user u WHERE u.user_id=d.create_by) createByName,"
+            + "d.create_time createTime, "
             + "(SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0) recipientCount, "
             + "(SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0 AND r.received_at IS NOT NULL) receivedCount ";
 
     private static final String DOC_WHERE = " FROM emg_duty_document d WHERE d.deleted=0 AND d.org_id IN (:orgIds)"
             + " AND (:type IS NULL OR d.document_type=:type) AND (:status IS NULL OR d.status=:status)"
-            + " AND (:keyword IS NULL OR d.document_no LIKE :keyword OR d.title LIKE :keyword OR d.content LIKE :keyword)";
+            + " AND (:keyword IS NULL OR d.document_no LIKE :keyword OR d.title LIKE :keyword OR d.content LIKE :keyword OR d.counterparty_unit LIKE :keyword)";
 
     private static final String ACK_CLAUSE = " AND d.status='DISTRIBUTED' AND EXISTS ("
             + "SELECT 1 FROM emg_duty_document_recipient r2 WHERE r2.document_id=d.document_id"
@@ -146,7 +154,7 @@ public class DutyDocumentService {
         var params = new MapSqlParameterSource().addValue("id", id).addValue("orgIds", orgIds);
         Map<String, Object> doc;
         try {
-            doc = jdbc.queryForMap("SELECT document_id documentId,org_id orgId,document_no documentNo,document_type documentType,category,title,content,confidentiality,status,version,approved_by approvedBy,approved_at approvedAt,archived_at archivedAt,retention_until retentionUntil,create_by createBy,create_time createTime,update_time updateTime FROM emg_duty_document WHERE document_id=:id AND org_id IN (:orgIds) AND deleted=0", params);
+            doc = jdbc.queryForMap("SELECT d.document_id documentId,d.org_id orgId,d.document_no documentNo,d.document_type documentType,d.category,d.title,d.counterparty_unit counterpartyUnit,d.doc_date docDate,d.content,d.confidentiality,d.status,d.version,d.approved_by approvedBy,d.approved_at approvedAt,d.archived_at archivedAt,d.retention_until retentionUntil,d.create_by createBy,(SELECT u.nick_name FROM sys_user u WHERE u.user_id=d.create_by) createByName,d.create_time createTime,d.update_time updateTime FROM emg_duty_document d WHERE d.document_id=:id AND d.org_id IN (:orgIds) AND d.deleted=0", params);
         } catch (org.springframework.dao.EmptyResultDataAccessException ex) {
             throw new ServiceException("收发文不存在或无权查看");
         }
@@ -209,16 +217,20 @@ public class DutyDocumentService {
         AuthPrincipal p = writable(); validate(req);
         var params = new MapSqlParameterSource().addValue("orgId", p.orgId()).addValue("no", req.documentNo().strip())
                 .addValue("type", req.documentType()).addValue("category", req.category().strip()).addValue("title", req.title().strip())
+                .addValue("counterpartyUnit", blankToNull(req.counterpartyUnit())).addValue("docDate", req.docDate())
                 .addValue("content", req.content().strip()).addValue("level", req.confidentiality()).addValue("retention", req.retentionUntil())
                 .addValue("uid", p.userId());
         try {
-            jdbc.update("INSERT INTO emg_duty_document(org_id,document_no,document_type,category,title,content,confidentiality,retention_until,status,version,create_by,update_by) VALUES(:orgId,:no,:type,:category,:title,:content,:level,:retention,'DRAFT',0,:uid,:uid)", params);
+            jdbc.update("INSERT INTO emg_duty_document(org_id,document_no,document_type,category,title,counterparty_unit,doc_date,content,confidentiality,retention_until,status,version,create_by,update_by) VALUES(:orgId,:no,:type,:category,:title,:counterpartyUnit,:docDate,:content,:level,:retention,'DRAFT',0,:uid,:uid)", params);
         } catch (org.springframework.dao.DuplicateKeyException ex) {
             throw new ServiceException("当前机构已存在相同文号，请检查");
         }
         Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", params, Long.class);
         log(p, id, "CREATE", null, "DRAFT", "登记收发文");
         snapshot(id, p);
+        if (Boolean.TRUE.equals(req.submitImmediately())) {
+            return submit(id, 0);
+        }
         return detail(id);
     }
 
@@ -232,6 +244,7 @@ public class DutyDocumentService {
         var a = new MapSqlParameterSource().addValue("id", id).addValue("org", p.orgId())
                 .addValue("no", req.documentNo().strip()).addValue("type", req.documentType())
                 .addValue("category", req.category().strip()).addValue("title", req.title().strip())
+                .addValue("counterpartyUnit", blankToNull(req.counterpartyUnit())).addValue("docDate", req.docDate())
                 .addValue("content", req.content().strip()).addValue("level", req.confidentiality())
                 .addValue("retention", req.retentionUntil()).addValue("uid", p.userId())
                 .addValue("version", version).addValue("from", from)
@@ -239,7 +252,8 @@ public class DutyDocumentService {
         int n;
         try {
             n = jdbc.update("UPDATE emg_duty_document SET document_no=:no,document_type=:type,category=:category,"
-                    + "title=:title,content=:content,confidentiality=:level,retention_until=:retention,"
+                    + "title=:title,counterparty_unit=:counterpartyUnit,doc_date=:docDate,"
+                    + "content=:content,confidentiality=:level,retention_until=:retention,"
                     + "version=version+1,update_by=:uid,update_time=:now "
                     + "WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0", a);
         } catch (org.springframework.dao.DuplicateKeyException ex) {
@@ -248,6 +262,9 @@ public class DutyDocumentService {
         if (n != 1) throw new ServiceException("文件状态已变化，请刷新后重试");
         log(p, id, "UPDATE", from, from, "编辑收发文");
         snapshot(id, p);
+        if (Boolean.TRUE.equals(req.submitImmediately())) {
+            return submit(id, version + 1);
+        }
         return detail(id);
     }
 
@@ -268,7 +285,11 @@ public class DutyDocumentService {
                 + "WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0", a);
         if (n != 1) throw new ServiceException("文件状态已变化，请刷新后重试");
         log(p, id, "CANCEL", from, "CANCELLED", "删除/撤销收发文，原红头文号：" + doc.get("documentNo"));
-        writeDocApproval(id, p, "CANCEL", from, "CANCELLED", "撤销收发文");
+        if (approvalEngineService != null) {
+            approvalEngineService.cancelByBiz("DUTY_DOCUMENT", id, "撤销收发文");
+        } else {
+            writeDocApproval(id, p, "CANCEL", from, "CANCELLED", "撤销收发文");
+        }
         return detail(id);
     }
 
@@ -276,9 +297,29 @@ public class DutyDocumentService {
     public Map<String, Object> submit(long id, int version) {
         AuthPrincipal p = writable(); Map<String,Object> doc = owned(id,p);
         String from = (String) doc.get("status"); requireState("DRAFT".equals(from) || "RETURNED".equals(from));
-        updateState(id,p,version,from,"PENDING_APPROVAL", "SUBMIT", "提交审批", false);
-        notifyDocument(p.orgId(), doc, "已提交审批，等待审批", "PENDING_APPROVAL",
-                noticeService.receiversByPermission(p.orgId(), "emg:duty:document:approve"));
+        if (approvalEngineService != null) {
+            updateStateNoApprovalLog(id, p, version, from, "PENDING_APPROVAL", "SUBMIT", "提交审批", false);
+            ApprovalInstance inst = approvalEngineService.startInstance(ApprovalStartCommand.builder()
+                    .orgId(p.orgId())
+                    .bizType("DUTY_DOCUMENT")
+                    .bizId(id)
+                    .bizNo(String.valueOf(doc.get("documentNo")))
+                    .bizTitle(String.valueOf(doc.get("title")))
+                    .applicantId(p.userId())
+                    .applicantName(bizScope.userName())
+                    .fromStatus(from)
+                    .routePath("/duty/records?documents=1&docId=" + id)
+                    .remark("提交审批")
+                    .build());
+            if (ApprovalEngineService.STATUS_PENDING.equals(inst.getStatus())) {
+                notifyDocument(p.orgId(), doc, "已提交审批，等待审批", "PENDING_APPROVAL",
+                        noticeService.receiversByPermission(p.orgId(), "emg:duty:document:approve"));
+            }
+        } else {
+            updateState(id, p, version, from, "PENDING_APPROVAL", "SUBMIT", "提交审批", false);
+            notifyDocument(p.orgId(), doc, "已提交审批，等待审批", "PENDING_APPROVAL",
+                    noticeService.receiversByPermission(p.orgId(), "emg:duty:document:approve"));
+        }
         return detail(id);
     }
 
@@ -286,15 +327,71 @@ public class DutyDocumentService {
     public Map<String, Object> approve(long id, int version, boolean approved, String opinion) {
         AuthPrincipal p = writable(); Map<String,Object> doc = detail(id);
         requireState("PENDING_APPROVAL".equals(doc.get("status")));
-        if (!StringUtils.hasText(opinion)) throw new ServiceException("请填写审批意见");
-        String to = approved ? "APPROVED" : "RETURNED";
-        updateState(id,p,version,"PENDING_APPROVAL",to,approved?"APPROVE":"RETURN",opinion.strip(),approved);
-        Object creator = doc.get("createBy");
-        if (creator instanceof Number number) {
-            notifyDocument(p.orgId(), doc, approved ? "审批通过，可分发传阅" : "审批退回：" + opinion.strip(),
-                    to, List.of(number.longValue()));
+        ApprovalInstance handled = approvalEngineService == null ? null : (approved
+                ? approvalEngineService.approveByBiz("DUTY_DOCUMENT", id, opinion)
+                : approvalEngineService.rejectByBiz("DUTY_DOCUMENT", id, opinion));
+        if (handled == null) {
+            // 兼容升级前存量待审单据（尚无引擎实例）
+            if (!StringUtils.hasText(opinion)) throw new ServiceException("请填写审批意见");
+            String to = approved ? "APPROVED" : "RETURNED";
+            updateState(id, p, version, "PENDING_APPROVAL", to, approved ? "APPROVE" : "RETURN", opinion.strip(), approved);
+            Object creator = doc.get("createBy");
+            if (creator instanceof Number number) {
+                notifyDocument(p.orgId(), doc, approved ? "审批通过，可分发传阅" : "审批退回：" + opinion.strip(),
+                        to, List.of(number.longValue()));
+            }
         }
         return detail(id);
+    }
+
+    /** 审批引擎全部节点通过后回调：置收发文为已审批并通知登记人。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void onApprovalApproved(Long orgId, Long id, Long operatorId, String operatorName, String remark) {
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        int n = jdbc.update("UPDATE emg_duty_document SET status='APPROVED',version=version+1,"
+                        + "approved_by=:uid,approved_at=:now,update_by=:uid,update_time=:now "
+                        + "WHERE document_id=:id AND org_id=:org AND status='PENDING_APPROVAL' AND deleted=0",
+                new MapSqlParameterSource().addValue("id", id).addValue("org", orgId)
+                        .addValue("uid", operatorId).addValue("now", now));
+        if (n != 1) {
+            return;
+        }
+        logByOperator(orgId, id, operatorId, operatorName, "APPROVE", "PENDING_APPROVAL", "APPROVED", remark);
+        snapshotByOperator(id, operatorId, operatorName);
+        notifyCreatorAfterApproval(orgId, id, "APPROVED", "审批通过，可分发传阅");
+    }
+
+    /** 审批引擎任一节点退回后回调：置收发文为已退回并通知登记人。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void onApprovalRejected(Long orgId, Long id, Long operatorId, String operatorName, String remark) {
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        int n = jdbc.update("UPDATE emg_duty_document SET status='RETURNED',version=version+1,"
+                        + "update_by=:uid,update_time=:now "
+                        + "WHERE document_id=:id AND org_id=:org AND status='PENDING_APPROVAL' AND deleted=0",
+                new MapSqlParameterSource().addValue("id", id).addValue("org", orgId)
+                        .addValue("uid", operatorId).addValue("now", now));
+        if (n != 1) {
+            return;
+        }
+        logByOperator(orgId, id, operatorId, operatorName, "RETURN", "PENDING_APPROVAL", "RETURNED", remark);
+        snapshotByOperator(id, operatorId, operatorName);
+        notifyCreatorAfterApproval(orgId, id, "RETURNED", "审批退回：" + remark);
+    }
+
+    /** 审批引擎撤回后回调：将收发文恢复为草稿。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void onApprovalWithdrawn(Long orgId, Long id, Long operatorId, String operatorName, String remark) {
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        int n = jdbc.update("UPDATE emg_duty_document SET status='DRAFT',version=version+1,"
+                        + "update_by=:uid,update_time=:now "
+                        + "WHERE document_id=:id AND org_id=:org AND status='PENDING_APPROVAL' AND deleted=0",
+                new MapSqlParameterSource().addValue("id", id).addValue("org", orgId)
+                        .addValue("uid", operatorId).addValue("now", now));
+        if (n != 1) {
+            return;
+        }
+        logByOperator(orgId, id, operatorId, operatorName, "WITHDRAW", "PENDING_APPROVAL", "DRAFT", remark);
+        snapshotByOperator(id, operatorId, operatorName);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -379,10 +476,40 @@ public class DutyDocumentService {
     }
 
     private void updateState(long id,AuthPrincipal p,int version,String from,String to,String action,String remark,boolean approval){
+        updateStateNoApprovalLog(id, p, version, from, to, action, remark, approval);
+        writeDocApproval(id, p, action, from, to, remark);
+    }
+
+    private void updateStateNoApprovalLog(long id,AuthPrincipal p,int version,String from,String to,String action,String remark,boolean approval){
         var a=new MapSqlParameterSource().addValue("id",id).addValue("org",p.orgId()).addValue("uid",p.userId()).addValue("version",version).addValue("from",from).addValue("to",to).addValue("approved",approval).addValue("now",LocalDateTime.now(BUSINESS_ZONE));
         int n=jdbc.update("UPDATE emg_duty_document SET status=:to,version=version+1,update_by=:uid,update_time=:now,approved_by=IF(:approved,:uid,approved_by),approved_at=IF(:approved,:now,approved_at),archived_at=IF(:to='ARCHIVED',:now,archived_at) WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0",a);
         if(n!=1) throw new ServiceException("文件状态已变化，请刷新后重试"); log(p,id,action,from,to,remark); snapshot(id,p);
-        writeDocApproval(id, p, action, from, to, remark);
+    }
+
+    private void logByOperator(Long orgId, Long id, Long operatorId, String operatorName, String action, String from, String to, String remark) {
+        jdbc.update("INSERT INTO emg_duty_document_log(document_id,org_id,action,actor_id,actor_name,remark,from_status,to_status,create_by,update_by) VALUES(:id,:org,:action,:uid,:name,:remark,:from,:to,:uid,:uid)",
+                new MapSqlParameterSource().addValue("id", id).addValue("org", orgId).addValue("action", action)
+                        .addValue("uid", operatorId).addValue("name", operatorName).addValue("remark", remark)
+                        .addValue("from", from).addValue("to", to));
+    }
+
+    private void snapshotByOperator(Long id, Long operatorId, String operatorName) {
+        jdbc.update("INSERT INTO emg_duty_document_version(org_id,document_id,version,status,title,content,change_by,change_name,create_by,update_by)"
+                        + " SELECT org_id,document_id,version,status,title,content,:uid,:name,:uid,:uid"
+                        + " FROM emg_duty_document WHERE document_id=:id",
+                new MapSqlParameterSource().addValue("id", id).addValue("uid", operatorId).addValue("name", operatorName));
+    }
+
+    private void notifyCreatorAfterApproval(Long orgId, Long id, String toStatus, String actionText) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT document_id documentId,document_no documentNo,title,create_by createBy FROM emg_duty_document WHERE document_id=:id",
+                new MapSqlParameterSource("id", id));
+        if (rows.isEmpty()) return;
+        Map<String, Object> doc = rows.get(0);
+        Object creator = doc.get("createBy");
+        if (creator instanceof Number number) {
+            notifyDocument(orgId, doc, actionText, toStatus, List.of(number.longValue()));
+        }
     }
 
     /**
@@ -604,7 +731,7 @@ public class DutyDocumentService {
     private static long number(Object n){return ((Number)n).longValue();}
     private static String blankToNull(String s){return s==null||s.isBlank()?null:s.strip();}
     private static String contains(String s){return s==null||s.isBlank()?null:"%"+s.strip().replace("%","\\%").replace("_","\\_")+"%";}
-    public record DocumentRequest(String documentNo,String documentType,String category,String title,String content,String confidentiality,java.time.LocalDate retentionUntil){}
+    public record DocumentRequest(String documentNo,String documentType,String category,String title,String content,String confidentiality,java.time.LocalDate retentionUntil,String counterpartyUnit,java.time.LocalDate docDate,Boolean submitImmediately){}
 }
 
 

@@ -3,7 +3,10 @@ package com.jtzn.emergency.duty.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalEngineService;
+import com.jtzn.emergency.common.approval.ApprovalInstance;
 import com.jtzn.emergency.common.approval.ApprovalPort;
+import com.jtzn.emergency.common.approval.ApprovalStartCommand;
 import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.common.notice.NoticeService;
 import com.jtzn.emergency.common.template.CommonTemplateService;
@@ -23,6 +26,7 @@ import com.jtzn.emergency.system.mapper.SysUserMapper;
 import com.jtzn.emergency.system.mapper.SysUserRoleMapper;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -57,6 +61,9 @@ public class DutyAttendanceApplicationService {
     private final ApprovalPort approvalPort;
     private final NoticeService noticeService;
     private final CommonTemplateService templateService;
+
+    @Autowired(required = false)
+    private ApprovalEngineService approvalEngineService;
 
     /** 申请类型中文名，用于通知文案与审批留痕标题。 */
     private static final java.util.Map<String, String> TYPE_LABELS = java.util.Map.of(
@@ -121,8 +128,28 @@ public class DutyAttendanceApplicationService {
             }
         }
         mapper.insert(application);
-        writeApproval(application, "SUBMIT", null, "PENDING", null);
-        notifyReviewers(application);
+        if (approvalEngineService != null) {
+            String title = TYPE_LABELS.getOrDefault(application.getApplicationType(), application.getApplicationType())
+                    + "申请 - " + (applicant.getNickName() != null ? applicant.getNickName() : "");
+            ApprovalInstance inst = approvalEngineService.startInstance(ApprovalStartCommand.builder()
+                    .orgId(application.getOrgId())
+                    .bizType("ATTENDANCE_APP")
+                    .bizId(application.getApplicationId())
+                    .bizNo("KQ-" + application.getApplicationId())
+                    .bizTitle(title)
+                    .applicantId(actor.userId())
+                    .applicantName(applicant.getNickName())
+                    .fromStatus(null)
+                    .routePath("/duty/attendance?applications=1&team=1")
+                    .remark(application.getReason())
+                    .build());
+            if (ApprovalEngineService.STATUS_PENDING.equals(inst.getStatus())) {
+                notifyReviewers(application);
+            }
+        } else {
+            writeApproval(application, "SUBMIT", null, "PENDING", null);
+            notifyReviewers(application);
+        }
         return application.getApplicationId();
     }
 
@@ -181,7 +208,11 @@ public class DutyAttendanceApplicationService {
         row.setStatus("WITHDRAWN");
         row.setWithdrawnAt(now());
         mapper.updateById(row);
-        writeApproval(row, "WITHDRAW", "PENDING", "WITHDRAWN", null);
+        if (approvalEngineService != null) {
+            approvalEngineService.cancelByBiz("ATTENDANCE_APP", id, "申请人撤销");
+        } else {
+            writeApproval(row, "WITHDRAW", "PENDING", "WITHDRAWN", null);
+        }
     }
 
     /** 销假：已批准的请假由本人或有审批权人员撤销，并恢复对应班次考勤。 */
@@ -266,10 +297,18 @@ public class DutyAttendanceApplicationService {
         requireApprover(actor);
         if (orgMapper.lockDutyConfiguration(actor.orgId()) == null) throw new AccessDeniedException("当前机构不存在");
         DutyAttendanceApplication row = lockPending(id, actor.orgId());
-        if ("REJECTED".equals(request.decision()) && !StringUtils.hasText(request.remark())) {
+        boolean approved = "APPROVED".equals(request.decision());
+        ApprovalInstance handled = approvalEngineService == null ? null : (approved
+                ? approvalEngineService.approveByBiz("ATTENDANCE_APP", id, request.remark())
+                : approvalEngineService.rejectByBiz("ATTENDANCE_APP", id, request.remark()));
+        if (handled != null) {
+            return;
+        }
+        // 兼容升级前存量待审考勤申请
+        if (!approved && !StringUtils.hasText(request.remark())) {
             throw new ServiceException("驳回必须填写审批意见");
         }
-        if ("APPROVED".equals(request.decision())) {
+        if (approved) {
             if ("OVERTIME".equals(row.getApplicationType())) {
                 assertOvertimeWithinLimit(row.getOrgId(), row.getApplicantId(), row, row.getApplicationId());
             } else if ("LEAVE".equals(row.getApplicationType())) {
@@ -282,14 +321,53 @@ public class DutyAttendanceApplicationService {
         row.setReviewRemark(StringUtils.hasText(request.remark()) ? request.remark().trim() : null);
         row.setReviewedAt(now());
         mapper.updateById(row);
-        writeApproval(row, "APPROVED".equals(row.getStatus()) ? "APPROVE" : "REJECT",
+        writeApproval(row, approved ? "APPROVE" : "REJECT",
                 "PENDING", row.getStatus(), row.getReviewRemark());
         notifyApplicant(row);
-        applyApproved(row, actor);
+        applyApprovedByOperator(row, actor.userId());
+    }
+
+    /** 统一审批引擎回调：考勤申请审批通过/退回/撤回。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void onApprovalDecision(Long orgId, Long applicationId, String action, Long operatorId, String remark) {
+        DutyAttendanceApplication row = mapper.selectOne(new LambdaQueryWrapper<DutyAttendanceApplication>()
+                .eq(DutyAttendanceApplication::getApplicationId, applicationId)
+                .eq(DutyAttendanceApplication::getOrgId, orgId)
+                .last("FOR UPDATE"));
+        if (row == null || !"PENDING".equals(row.getStatus())) {
+            return;
+        }
+        if ("WITHDRAW".equals(action)) {
+            row.setStatus("WITHDRAWN");
+            row.setWithdrawnAt(now());
+            mapper.updateById(row);
+            return;
+        }
+        boolean approved = "APPROVE".equals(action);
+        if (approved) {
+            if (orgMapper.lockDutyConfiguration(row.getOrgId()) == null) {
+                throw new AccessDeniedException("当前机构不存在");
+            }
+            if ("OVERTIME".equals(row.getApplicationType())) {
+                assertOvertimeWithinLimit(row.getOrgId(), row.getApplicantId(), row, row.getApplicationId());
+            } else if ("LEAVE".equals(row.getApplicationType())) {
+                assertNoLeaveOverlap(row.getOrgId(), row.getApplicantId(),
+                        row.getStartTime(), row.getEndTime(), row.getApplicationId());
+            }
+        }
+        row.setStatus(approved ? "APPROVED" : "REJECTED");
+        row.setReviewerId(operatorId);
+        row.setReviewRemark(StringUtils.hasText(remark) ? remark.trim() : null);
+        row.setReviewedAt(now());
+        mapper.updateById(row);
+        notifyApplicant(row);
+        if (approved) {
+            applyApprovedByOperator(row, operatorId);
+        }
     }
 
     /** 审批通过后把结果落回考勤：申诉通过消掉异常，请假通过把对应班次标为请假。 */
-    private void applyApproved(DutyAttendanceApplication row, AuthPrincipal actor) {
+    private void applyApprovedByOperator(DutyAttendanceApplication row, Long operatorId) {
         if (!"APPROVED".equals(row.getStatus())) return;
         boolean appeal = "APPEAL".equals(row.getApplicationType());
         boolean leave = "LEAVE".equals(row.getApplicationType());
@@ -316,7 +394,7 @@ public class DutyAttendanceApplicationService {
             }
             attendance.setExceptionHandled(1);
             attendance.setExceptionRemark(remark);
-            attendance.setHandledBy(actor.userId());
+            attendance.setHandledBy(operatorId);
             attendance.setHandledTime(now);
             if (appeal) {
                 attendance.setAppealPassed(1);

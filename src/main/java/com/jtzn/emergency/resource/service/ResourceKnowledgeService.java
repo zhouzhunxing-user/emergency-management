@@ -4,7 +4,10 @@ import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.common.attachment.AttachmentBizType;
 import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalEngineService;
+import com.jtzn.emergency.common.approval.ApprovalInstance;
 import com.jtzn.emergency.common.approval.ApprovalPort;
+import com.jtzn.emergency.common.approval.ApprovalStartCommand;
 import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.common.notice.NoticeService;
 import com.jtzn.emergency.common.template.CommonTemplateService;
@@ -28,6 +31,7 @@ import com.jtzn.emergency.resource.mapper.ResourceShareRuleMapper;
 import com.jtzn.emergency.resource.mapper.ResourceShareTargetMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -71,6 +75,9 @@ public class ResourceKnowledgeService {
     private final CommonTemplateService templateService;
     private final ApprovalPort approvalPort;
     private final SysUserMapper sysUserMapper;
+
+    @Autowired(required = false)
+    private ApprovalEngineService approvalEngineService;
 
     // ------------------------------------------------------------------ 文献
 
@@ -208,10 +215,28 @@ public class ResourceKnowledgeService {
         String oldStatus = doc.getDocStatus();
         doc.setDocStatus("PENDING");
         docMapper.updateById(doc);
-        writeDocApproval(doc, "SUBMIT", oldStatus, "PENDING", null);
-        // 提交审核：通知具备文献审核权限的人员（排除本人，允许自审但不自己提醒自己）
-        notifyDocFlow(doc, "已提交审核，等待审核", "PENDING",
-                noticeService.receiversByPermission(doc.getOrgId(), "resource:knowledge:review"), true);
+        if (approvalEngineService != null) {
+            ApprovalInstance inst = approvalEngineService.startInstance(ApprovalStartCommand.builder()
+                    .orgId(doc.getOrgId())
+                    .bizType("KNOWLEDGE_DOC")
+                    .bizId(doc.getDocId())
+                    .bizNo("KN-" + doc.getDocId())
+                    .bizTitle(doc.getTitle())
+                    .applicantId(support.userId())
+                    .applicantName(support.userName())
+                    .fromStatus(oldStatus)
+                    .routePath("/resource/knowledge?docId=" + doc.getDocId())
+                    .remark("提交文献审核")
+                    .build());
+            if (ApprovalEngineService.STATUS_PENDING.equals(inst.getStatus())) {
+                notifyDocFlow(doc, "已提交审核，等待审核", "PENDING",
+                        noticeService.receiversByPermission(doc.getOrgId(), "resource:knowledge:review"), true);
+            }
+        } else {
+            writeDocApproval(doc, "SUBMIT", oldStatus, "PENDING", null);
+            notifyDocFlow(doc, "已提交审核，等待审核", "PENDING",
+                    noticeService.receiversByPermission(doc.getOrgId(), "resource:knowledge:review"), true);
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -221,6 +246,20 @@ public class ResourceKnowledgeService {
         if (!"PENDING".equals(doc.getDocStatus())) {
             throw new ServiceException("该文献不在待审核状态");
         }
+        ApprovalInstance handled = approvalEngineService == null ? null : (approved
+                ? approvalEngineService.approveByBiz("KNOWLEDGE_DOC", docId, remark)
+                : approvalEngineService.rejectByBiz("KNOWLEDGE_DOC", docId, remark));
+        if (handled != null) {
+            // 若审批全部通过且前端勾选了「同时共享」，同步更新共享标记
+            if (approved && Boolean.TRUE.equals(shared)
+                    && ApprovalEngineService.STATUS_APPROVED.equals(handled.getStatus())) {
+                docMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KnowledgeDoc>()
+                        .eq(KnowledgeDoc::getDocId, docId)
+                        .set(KnowledgeDoc::getShared, 1));
+            }
+            return;
+        }
+        // 兼容升级前存量待审核文献
         if (!approved && !StringUtils.hasText(remark)) {
             throw new ServiceException("请填写驳回原因");
         }
@@ -253,6 +292,46 @@ public class ResourceKnowledgeService {
         writeDocApproval(doc, approved ? "APPROVE" : "REJECT", "PENDING", doc.getDocStatus(), remark);
         notifyDocFlow(doc, approved ? "审核通过并已发布" : "审核退回：" + (remark == null ? "请修订后重新提交" : remark),
                 doc.getDocStatus(), authorUserIds(doc), false);
+    }
+
+    /** 统一审批引擎回调：知识文献审核通过/退回/撤回。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void onApprovalDecision(Long orgId, Long docId, String action, String operatorName, String remark) {
+        KnowledgeDoc doc = docMapper.selectById(docId);
+        if (doc == null || !Objects.equals(doc.getOrgId(), orgId) || !"PENDING".equals(doc.getDocStatus())) {
+            return;
+        }
+        boolean approved = "APPROVE".equals(action);
+        boolean withdrawn = "WITHDRAW".equals(action);
+        String targetStatus = withdrawn ? "DRAFT" : (approved ? "PUBLISHED" : "REJECTED");
+        LocalDateTime publishTime = approved ? LocalDateTime.now(BUSINESS_ZONE) : null;
+        com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KnowledgeDoc> wrapper =
+                new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KnowledgeDoc>()
+                        .eq(KnowledgeDoc::getDocId, docId)
+                        .eq(KnowledgeDoc::getDocStatus, "PENDING")
+                        .set(KnowledgeDoc::getDocStatus, targetStatus)
+                        .set(KnowledgeDoc::getReviewer, withdrawn ? null : operatorName)
+                        .set(KnowledgeDoc::getReviewNote, withdrawn ? null : remark);
+        if (approved) {
+            wrapper.set(KnowledgeDoc::getPublishTime, publishTime);
+        }
+        int claimed = docMapper.update(null, wrapper);
+        if (claimed != 1) {
+            return;
+        }
+        doc.setDocStatus(targetStatus);
+        doc.setReviewer(withdrawn ? null : operatorName);
+        doc.setReviewNote(withdrawn ? null : remark);
+        if (approved) {
+            doc.setPublishTime(publishTime);
+        }
+        if (withdrawn) {
+            appendVersion(doc, "撤回审核申请", "DRAFT");
+            return;
+        }
+        appendVersion(doc, approved ? "审核通过并发布" : "审核退回", targetStatus);
+        notifyDocFlow(doc, approved ? "审核通过并已发布" : "审核退回：" + (remark == null ? "请修订后重新提交" : remark),
+                targetStatus, authorUserIds(doc), false);
     }
 
     /**

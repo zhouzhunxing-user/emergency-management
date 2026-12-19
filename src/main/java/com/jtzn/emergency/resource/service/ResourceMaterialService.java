@@ -9,7 +9,10 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.common.notice.NoticeService;
 import com.jtzn.emergency.common.sequence.BizNoGenerator;
 import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalEngineService;
 import com.jtzn.emergency.common.approval.ApprovalPort;
+import com.jtzn.emergency.common.approval.ApprovalStartCommand;
+import com.jtzn.emergency.common.approval.ApprovalInstance;
 import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanEvent;
@@ -36,6 +39,7 @@ import com.jtzn.emergency.system.entity.SysOrg;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -98,6 +102,10 @@ public class ResourceMaterialService {
     private final BizNoGenerator bizNoGenerator;
     private final ApprovalPort approvalPort;
     private final com.jtzn.emergency.integration.port.LogisticsFinancePort logisticsFinancePort;
+
+    /** 统一审批引擎（可选注入，兼容历史单测构造函数） */
+    @Autowired(required = false)
+    private ApprovalEngineService approvalEngineService;
 
     public record CheckItem(Long materialId, BigDecimal realQty) {
     }
@@ -757,7 +765,25 @@ public class ResourceMaterialService {
         request.setStatus("PENDING");
         request.setMoveNo(nextMoveNo(material.getOrgId(), "IN".equals(request.getMoveType()) ? "RK-" : "CK-"));
         moveMapper.insert(request);
-        notifyStockApproval(request, material);
+        boolean autoApproved = false;
+        if (approvalEngineService != null) {
+            ApprovalInstance inst = approvalEngineService.startInstance(ApprovalStartCommand.builder()
+                    .orgId(request.getOrgId())
+                    .bizType("STOCK_MOVE")
+                    .bizId(request.getMoveId())
+                    .bizNo(request.getMoveNo())
+                    .bizTitle(moveTitleOf(request.getMoveType()) + " · " + material.getMaterialName())
+                    .fromStatus("DRAFT")
+                    .applicantId(request.getApplicantId())
+                    .applicantName(request.getOperator())
+                    .routePath("/resource/materials?tab=move")
+                    .remark(request.getNote())
+                    .build());
+            autoApproved = inst != null && ApprovalEngineService.STATUS_APPROVED.equals(inst.getStatus());
+        }
+        if (!autoApproved) {
+            notifyStockApproval(request, material);
+        }
         return request.getMoveId();
     }
 
@@ -774,6 +800,43 @@ public class ResourceMaterialService {
         if (!approved && !StringUtils.hasText(remark)) {
             throw new ServiceException("请填写驳回原因");
         }
+        if (approvalEngineService != null && approvalEngineService.hasPendingInstance("STOCK_MOVE", moveId)) {
+            if (approved) {
+                approvalEngineService.approveByBiz("STOCK_MOVE", moveId, remark);
+            } else {
+                approvalEngineService.rejectByBiz("STOCK_MOVE", moveId, remark);
+            }
+            return;
+        }
+        applyMoveDecision(move, approved, remark, true);
+    }
+
+    /**
+     * 统一审批引擎回调：出入库单审批终态回写。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void onStockMoveApprovalDecision(Long orgId, Long moveId, String decision, String operatorName, String remark) {
+        ResourceStockMove move = moveMapper.selectById(moveId);
+        if (move == null || (orgId != null && !orgId.equals(move.getOrgId()))) {
+            return;
+        }
+        if (!"PENDING".equals(move.getStatus())) {
+            return;
+        }
+        if ("APPROVE".equals(decision) || "REJECT".equals(decision)) {
+            applyMoveDecision(move, "APPROVE".equals(decision), remark, false);
+        } else if ("WITHDRAW".equals(decision)) {
+            String trimmedReason = StringUtils.hasText(remark) ? remark.strip() : "发起人撤回";
+            moveMapper.update(null, new LambdaUpdateWrapper<ResourceStockMove>()
+                    .eq(ResourceStockMove::getMoveId, moveId)
+                    .eq(ResourceStockMove::getStatus, "PENDING")
+                    .set(ResourceStockMove::getStatus, "CANCELLED")
+                    .set(ResourceStockMove::getNote, appendRemark(move.getNote(), "撤回：" + trimmedReason)));
+        }
+    }
+
+    private void applyMoveDecision(ResourceStockMove move, boolean approved, String remark, boolean writeLegacyLog) {
+        Long moveId = move.getMoveId();
         // 先用「原状态 + 单据ID」做条件更新抢占单据，影响行数不为 1 说明已被他人处理，直接中止，避免重复扣加库存
         String targetStatus = approved ? "ACCEPTED" : "REJECTED";
         int claimed = moveMapper.update(null, new LambdaUpdateWrapper<ResourceStockMove>()
@@ -785,7 +848,10 @@ public class ResourceMaterialService {
             throw new ServiceException("该单据状态已变更，请刷新重试");
         }
         if (approved) {
-            ResourceMaterial material = requireMaterial(move.getMaterialId());
+            ResourceMaterial material = materialMapper.selectById(move.getMaterialId());
+            if (material == null || !Objects.equals(move.getOrgId(), material.getOrgId())) {
+                throw new ServiceException("物资不存在或无权操作");
+            }
             // 审批时复查物资状态与关联事件，防止申请后物资被停用或事件已作废仍继续动库存
             if (!Integer.valueOf(1).equals(material.getStatus())) {
                 throw new ServiceException("该物资已停用，不能审批出入库");
@@ -818,19 +884,26 @@ public class ResourceMaterialService {
         }
         move.setStatus(targetStatus);
         move.setNote(appendRemark(move.getNote(), remark));
-        String moveTitle = switch (move.getMoveType()) {
-            case "IN" -> "入库单";
-            case "OUT" -> "出库单";
-            default -> move.getMoveType() + " 出入库单";
-        };
-        writeStockApproval("STOCK_MOVE", move.getMoveId(), move.getMoveNo(), moveTitle,
-                "PENDING", targetStatus, remark);
+        if (writeLegacyLog) {
+            writeStockApproval("STOCK_MOVE", move.getMoveId(), move.getMoveNo(), moveTitleOf(move.getMoveType()),
+                    "PENDING", targetStatus, remark);
+        }
         notifyMoveResult(move, approved);
         if (approved && "OUT".equals(move.getMoveType())) {
             // 出库生效后立即检查是否跌破预警线，缺口必须当天让管理员知道
             notifyLowStock(materialMapper.selectById(move.getMaterialId()));
         }
         log.info("出入库审批：moveId={}，approved={}", moveId, approved);
+    }
+
+    private String moveTitleOf(String moveType) {
+        if ("IN".equals(moveType)) {
+            return "入库单";
+        }
+        if ("OUT".equals(moveType)) {
+            return "出库单";
+        }
+        return moveType + " 出入库单";
     }
 
     /**
@@ -863,13 +936,12 @@ public class ResourceMaterialService {
         if (claimed != 1) {
             throw new ServiceException("该单据状态已变更，请刷新重试");
         }
-        String moveTitle = switch (move.getMoveType()) {
-            case "IN" -> "入库单";
-            case "OUT" -> "出库单";
-            default -> move.getMoveType() + " 出入库单";
-        };
-        writeStockApproval("STOCK_MOVE", move.getMoveId(), move.getMoveNo(), moveTitle,
-                "PENDING", "CANCELLED", trimmedReason);
+        if (approvalEngineService != null && approvalEngineService.hasPendingInstance("STOCK_MOVE", moveId)) {
+            approvalEngineService.cancelByBiz("STOCK_MOVE", moveId, trimmedReason);
+        } else {
+            writeStockApproval("STOCK_MOVE", move.getMoveId(), move.getMoveNo(), moveTitleOf(move.getMoveType()),
+                    "PENDING", "CANCELLED", trimmedReason);
+        }
         log.info("出入库单撤回：moveId={}，operator={}", moveId, support.userName());
     }
 
@@ -1119,8 +1191,26 @@ public class ResourceMaterialService {
         request.setTransferNo(nextTransferNo(fromOrg));
         request.setPriority(StringUtils.hasText(request.getPriority()) ? request.getPriority() : "NORMAL");
         transferMapper.insert(request);
-        notifyTransferApproval(request, material);
         appendTransferLog(request, "CREATE", inboundRequest ? "提交外部调入申请" : "提交调拨申请");
+        boolean autoApproved = false;
+        if (approvalEngineService != null) {
+            ApprovalInstance inst = approvalEngineService.startInstance(ApprovalStartCommand.builder()
+                    .orgId(fromOrg)
+                    .bizType("STOCK_TRANSFER")
+                    .bizId(request.getTransferId())
+                    .bizNo(request.getTransferNo())
+                    .bizTitle("物资调拨 · " + material.getMaterialName())
+                    .fromStatus("DRAFT")
+                    .applicantId(request.getApplicantId())
+                    .applicantName(request.getApplicant())
+                    .routePath("/resource/materials?tab=transfer")
+                    .remark(request.getReason())
+                    .build());
+            autoApproved = inst != null && ApprovalEngineService.STATUS_APPROVED.equals(inst.getStatus());
+        }
+        if (!autoApproved) {
+            notifyTransferApproval(request, material);
+        }
         return request.getTransferId();
     }
 
@@ -1134,13 +1224,58 @@ public class ResourceMaterialService {
         if (!approved && !StringUtils.hasText(reason)) {
             throw new ServiceException("请填写驳回原因");
         }
+        if (approvalEngineService != null && approvalEngineService.hasPendingInstance("STOCK_TRANSFER", id)) {
+            if (approved) {
+                approvalEngineService.approveByBiz("STOCK_TRANSFER", id, reason);
+            } else {
+                approvalEngineService.rejectByBiz("STOCK_TRANSFER", id, reason);
+            }
+            return;
+        }
+        applyTransferDecision(transfer, approved, support.userName(), reason, true);
+    }
+
+    /**
+     * 统一审批引擎回调：调拨单审批终态回写。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void onStockTransferApprovalDecision(Long orgId, Long transferId, String decision, String operatorName, String remark) {
+        ResourceTransfer transfer = transferMapper.selectById(transferId);
+        if (transfer == null || !"PENDING".equals(transfer.getStatus())) {
+            return;
+        }
+        Long fromOrg = transfer.getFromOrgId() == null ? transfer.getOrgId() : transfer.getFromOrgId();
+        if (orgId != null && !orgId.equals(fromOrg)) {
+            return;
+        }
+        if ("APPROVE".equals(decision) || "REJECT".equals(decision)) {
+            String approver = StringUtils.hasText(operatorName) ? operatorName : support.userName();
+            applyTransferDecision(transfer, "APPROVE".equals(decision), approver, remark, false);
+        } else if ("WITHDRAW".equals(decision)) {
+            String note = StringUtils.hasText(remark) ? remark.strip() : "申请人撤回";
+            int claimed = transferMapper.update(null, new LambdaUpdateWrapper<ResourceTransfer>()
+                    .eq(ResourceTransfer::getTransferId, transferId)
+                    .eq(ResourceTransfer::getStatus, "PENDING")
+                    .set(ResourceTransfer::getStatus, "CANCELLED")
+                    .set(ResourceTransfer::getRejectReason, note));
+            if (claimed == 1) {
+                transfer.setStatus("CANCELLED");
+                transfer.setRejectReason(note);
+                appendTransferLog(transfer, "CANCEL", "取消调拨：" + note);
+            }
+        }
+    }
+
+    private void applyTransferDecision(ResourceTransfer transfer, boolean approved, String approverName,
+                                       String reason, boolean writeLegacyLog) {
+        Long id = transfer.getTransferId();
         String targetStatus = approved ? "APPROVED" : "REJECTED";
         LambdaUpdateWrapper<ResourceTransfer> claim = new LambdaUpdateWrapper<ResourceTransfer>()
                 .eq(ResourceTransfer::getTransferId, id)
                 .eq(ResourceTransfer::getStatus, "PENDING")
                 .set(ResourceTransfer::getStatus, targetStatus);
         if (approved) {
-            claim.set(ResourceTransfer::getApprover, support.userName());
+            claim.set(ResourceTransfer::getApprover, approverName);
         } else {
             claim.set(ResourceTransfer::getRejectReason, reason);
         }
@@ -1150,13 +1285,15 @@ public class ResourceMaterialService {
         }
         transfer.setStatus(targetStatus);
         if (approved) {
-            transfer.setApprover(support.userName());
+            transfer.setApprover(approverName);
         } else {
             transfer.setRejectReason(reason);
         }
         appendTransferLog(transfer, approved ? "APPROVE" : "REJECT",
                 approved ? "审批通过" : "驳回：" + reason);
-        writeTransferApproval(transfer, approved ? "APPROVE" : "REJECT", "PENDING", transfer.getStatus(), reason);
+        if (writeLegacyLog) {
+            writeTransferApproval(transfer, approved ? "APPROVE" : "REJECT", "PENDING", transfer.getStatus(), reason);
+        }
         notifyTransferResult(transfer, approved);
     }
 
@@ -1242,7 +1379,12 @@ public class ResourceMaterialService {
         transfer.setStatus("CANCELLED");
         transfer.setRejectReason(note);
         appendTransferLog(transfer, "CANCEL", "取消调拨：" + note);
-        writeTransferApproval(transfer, "CANCEL", oldStatus, "CANCELLED", note);
+        if (approvalEngineService != null && "PENDING".equals(oldStatus)
+                && approvalEngineService.hasPendingInstance("STOCK_TRANSFER", transfer.getTransferId())) {
+            approvalEngineService.cancelByBiz("STOCK_TRANSFER", transfer.getTransferId(), note);
+        } else {
+            writeTransferApproval(transfer, "CANCEL", oldStatus, "CANCELLED", note);
+        }
     }
 
     /**
@@ -1595,7 +1737,7 @@ public class ResourceMaterialService {
             check.setNote(request.note().strip());
         }
         if (diff) {
-            notifyCheckDiff(check, diffCount);
+            startStockCheckApproval(check, diffCount);
         }
     }
 
@@ -1658,9 +1800,31 @@ public class ResourceMaterialService {
         check.setStatus(diff ? "DIFF_PENDING" : "ADJUSTED");
         checkMapper.updateById(check);
         if (diff) {
-            notifyCheckDiff(check, diffCount);
+            startStockCheckApproval(check, diffCount);
         }
         return check.getCheckId();
+    }
+
+    private void startStockCheckApproval(ResourceStockCheck check, long diffCount) {
+        boolean autoApproved = false;
+        if (approvalEngineService != null) {
+            ApprovalInstance inst = approvalEngineService.startInstance(ApprovalStartCommand.builder()
+                    .orgId(check.getOrgId())
+                    .bizType("STOCK_CHECK")
+                    .bizId(check.getCheckId())
+                    .bizNo(check.getCheckNo())
+                    .bizTitle("库存盘点单 " + check.getCheckNo())
+                    .fromStatus("DRAFT")
+                    .applicantId(support.userId())
+                    .applicantName(support.userName())
+                    .routePath("/resource/materials?tab=check")
+                    .remark(check.getNote())
+                    .build());
+            autoApproved = inst != null && ApprovalEngineService.STATUS_APPROVED.equals(inst.getStatus());
+        }
+        if (!autoApproved) {
+            notifyCheckDiff(check, diffCount);
+        }
     }
 
     /**
@@ -1736,6 +1900,47 @@ public class ResourceMaterialService {
         if (!approved && !StringUtils.hasText(remark)) {
             throw new ServiceException("请填写驳回原因");
         }
+        if (approvalEngineService != null && approvalEngineService.hasPendingInstance("STOCK_CHECK", checkId)) {
+            if (approved) {
+                approvalEngineService.approveByBiz("STOCK_CHECK", checkId, remark);
+            } else {
+                approvalEngineService.rejectByBiz("STOCK_CHECK", checkId, remark);
+            }
+            return;
+        }
+        applyCheckDecision(check, approved, support.userId(), support.userName(), remark, true);
+    }
+
+    /**
+     * 统一审批引擎回调：库存盘点单审批终态回写。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void onStockCheckApprovalDecision(Long orgId, Long checkId, String decision, Long operatorId,
+                                             String operatorName, String remark) {
+        ResourceStockCheck check = checkMapper.selectById(checkId);
+        if (check == null || (orgId != null && !orgId.equals(check.getOrgId()))) {
+            return;
+        }
+        if (!"DIFF_PENDING".equals(check.getStatus())) {
+            return;
+        }
+        if ("APPROVE".equals(decision) || "REJECT".equals(decision)) {
+            Long opId = operatorId != null ? operatorId : support.userId();
+            String opName = StringUtils.hasText(operatorName) ? operatorName : support.userName();
+            applyCheckDecision(check, "APPROVE".equals(decision), opId, opName, remark, false);
+        } else if ("WITHDRAW".equals(decision)) {
+            checkMapper.update(null, new LambdaUpdateWrapper<ResourceStockCheck>()
+                    .eq(ResourceStockCheck::getCheckId, checkId)
+                    .eq(ResourceStockCheck::getStatus, "DIFF_PENDING")
+                    .set(ResourceStockCheck::getStatus, "DRAFT")
+                    .set(ResourceStockCheck::getNote, appendRemark(check.getNote(),
+                            StringUtils.hasText(remark) ? "撤回：" + remark.strip() : "发起人撤回")));
+        }
+    }
+
+    private void applyCheckDecision(ResourceStockCheck check, boolean approved, Long operatorId,
+                                    String operatorName, String remark, boolean writeLegacyLog) {
+        Long checkId = check.getCheckId();
         // 先按原状态抢占盘点单，避免并发/双击重复调账
         String targetStatus = approved ? "ADJUSTED" : "REJECTED";
         int claimed = checkMapper.update(null, new LambdaUpdateWrapper<ResourceStockCheck>()
@@ -1754,7 +1959,10 @@ public class ResourceMaterialService {
                 if (diffQty == null || diffQty.compareTo(ZERO) == 0) {
                     continue;
                 }
-                ResourceMaterial material = requireMaterial(item.getMaterialId());
+                ResourceMaterial material = materialMapper.selectById(item.getMaterialId());
+                if (material == null || !Objects.equals(check.getOrgId(), material.getOrgId())) {
+                    throw new ServiceException("物资不存在或无权操作");
+                }
                 // 按盘点差值原子调账，不覆盖期间发生的出入库变动
                 if (diffQty.compareTo(ZERO) > 0) {
                     materialMapper.addQuantity(material.getMaterialId(), diffQty);
@@ -1772,8 +1980,8 @@ public class ResourceMaterialService {
                 adjustMove.setMaterialId(material.getMaterialId());
                 adjustMove.setQuantity(diffQty.abs());
                 adjustMove.setWarehouseId(check.getWarehouseId());
-                adjustMove.setOperator(support.userName());
-                adjustMove.setApplicantId(support.userId());
+                adjustMove.setOperator(operatorName);
+                adjustMove.setApplicantId(operatorId);
                 adjustMove.setMoveTime(now);
                 adjustMove.setStatus("ACCEPTED");
                 adjustMove.setDataSource("CHECK");
@@ -1789,12 +1997,14 @@ public class ResourceMaterialService {
             }
         }
         check.setStatus(targetStatus);
-        check.setApprover(support.userName());
+        check.setApprover(operatorName);
         check.setApprovedAt(LocalDateTime.now(BUSINESS_ZONE));
         check.setNote(appendRemark(check.getNote(), remark));
         checkMapper.updateById(check);
-        writeStockApproval("STOCK_CHECK", check.getCheckId(), check.getCheckNo(), "库存盘点单",
-                "DIFF_PENDING", targetStatus, remark);
+        if (writeLegacyLog) {
+            writeStockApproval("STOCK_CHECK", check.getCheckId(), check.getCheckNo(), "库存盘点单",
+                    "DIFF_PENDING", targetStatus, remark);
+        }
     }
 
     /**

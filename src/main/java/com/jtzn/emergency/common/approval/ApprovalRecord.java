@@ -22,6 +22,15 @@ public class ApprovalRecord {
     @TableId(type = IdType.AUTO)
     private Long recordId;
 
+    /** 关联审批实例ID */
+    private Long instanceId;
+
+    /** 审批步骤序号 */
+    private Integer stepNo;
+
+    /** 审批节点名称 */
+    private String nodeName;
+
     /** 业务所属机构 */
     private Long orgId;
 

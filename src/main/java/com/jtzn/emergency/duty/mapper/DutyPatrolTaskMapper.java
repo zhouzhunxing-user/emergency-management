@@ -13,10 +13,10 @@ public interface DutyPatrolTaskMapper extends BaseMapper<DutyPatrolTask> {
     /** 只派发当天已到时的计划；唯一键防止多实例或重复调度重复生成。 */
     @Insert("""
             INSERT INTO emg_duty_patrol_task
-              (org_id, point_name, plan_time, owner_id, owner_name, task_status,
+              (org_id, point_name, patrol_item, plan_time, owner_id, owner_name, task_status,
                plan_id, occurrence_date, plan_name, checklist,
                camera_code, camera_name, video_source, playback_path, plan_review_status)
-            SELECT p.org_id, COALESCE(c.point_name, p.point_name), TIMESTAMP(#{date}, p.plan_at),
+            SELECT p.org_id, COALESCE(c.point_name, p.point_name), COALESCE(NULLIF(p.plan_name, ''), LEFT(p.checklist, 300)), TIMESTAMP(#{date}, p.plan_at),
                    p.owner_id, u.nick_name, 'TODO', p.plan_id, #{date}, p.plan_name, p.checklist,
                    c.camera_code, c.camera_name, c.video_source, c.playback_path, 'APPROVED'
             FROM emg_duty_patrol_plan p
@@ -35,10 +35,10 @@ public interface DutyPatrolTaskMapper extends BaseMapper<DutyPatrolTask> {
     /** 按单机构派发当天已到时的计划，严格限定 org_id，唯一键防止重复生成。 */
     @Insert("""
             INSERT INTO emg_duty_patrol_task
-              (org_id, point_name, plan_time, owner_id, owner_name, task_status,
+              (org_id, point_name, patrol_item, plan_time, owner_id, owner_name, task_status,
                plan_id, occurrence_date, plan_name, checklist,
                camera_code, camera_name, video_source, playback_path, plan_review_status)
-            SELECT p.org_id, COALESCE(c.point_name, p.point_name), TIMESTAMP(#{date}, p.plan_at),
+            SELECT p.org_id, COALESCE(c.point_name, p.point_name), COALESCE(NULLIF(p.plan_name, ''), LEFT(p.checklist, 300)), TIMESTAMP(#{date}, p.plan_at),
                    p.owner_id, u.nick_name, 'TODO', p.plan_id, #{date}, p.plan_name, p.checklist,
                    c.camera_code, c.camera_name, c.video_source, c.playback_path, 'APPROVED'
             FROM emg_duty_patrol_plan p

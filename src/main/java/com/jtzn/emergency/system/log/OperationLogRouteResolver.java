@@ -55,6 +55,8 @@ public class OperationLogRouteResolver {
         ROUTES.put("/open/integration", new String[]{"业务配置", "外部数据推送"});
         ROUTES.put("/emgIntegration", new String[]{"业务配置", "外部接入"});
         ROUTES.put("/emgAttachment", new String[]{"附件管理", "附件"});
+        ROUTES.put("/emgApproval/flows", new String[]{"审批管理", "审批流程"});
+        ROUTES.put("/emgApproval/instances", new String[]{"审批管理", "审批实例"});
         ROUTES.put("/emgApproval", new String[]{"审批管理", "审批记录"});
         // 应急资源 6 个入口
         ROUTES.put("/emgResourceLedger", new String[]{"应急资源", "资源台账"});

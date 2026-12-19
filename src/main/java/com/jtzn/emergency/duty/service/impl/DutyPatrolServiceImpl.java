@@ -4,7 +4,10 @@ import static com.jtzn.emergency.duty.support.DutyTime.BUSINESS_ZONE;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.common.approval.ApprovalCommand;
+import com.jtzn.emergency.common.approval.ApprovalEngineService;
+import com.jtzn.emergency.common.approval.ApprovalInstance;
 import com.jtzn.emergency.common.approval.ApprovalPort;
+import com.jtzn.emergency.common.approval.ApprovalStartCommand;
 import com.jtzn.emergency.common.file.AttachmentSecurityPolicy;
 import com.jtzn.emergency.common.file.FileStorageService;
 import com.jtzn.emergency.duty.entity.DutyHandoverItem;
@@ -103,6 +106,9 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     private final DutyShiftResolver shiftResolver;
 
     @Autowired(required = false)
+    private ApprovalEngineService approvalEngineService;
+
+    @Autowired(required = false)
     private DutyHandoverItemMapper handoverItemMapper;
 
     @Autowired(required = false)
@@ -157,6 +163,22 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         Long actor = requireUserId();
         appendReview(task, "SUBMIT", "创建任务并提交审批", actor);
         SysUser operator = userMapper.selectById(actor);
+        if (approvalEngineService != null) {
+            approvalEngineService.startInstance(ApprovalStartCommand.builder()
+                    .orgId(task.getOrgId())
+                    .bizType("PATROL_PLAN")
+                    .bizId(task.getTaskId())
+                    .bizNo("XC-" + task.getTaskId())
+                    .bizTitle(task.getPointName())
+                    .applicantId(actor)
+                    .applicantName(operator == null ? null : operator.getNickName())
+                    .fromStatus(null)
+                    .routePath(patrolRoutePath(task))
+                    .remark("创建任务并提交审批")
+                    .build());
+            DutyPatrolTask latest = taskMapper.selectById(task.getTaskId());
+            return toVO(latest == null ? task : latest, null);
+        }
         approvalPort.submit(ApprovalCommand.builder()
                 .orgId(task.getOrgId())
                 .bizType("PATROL_PLAN")
@@ -239,22 +261,69 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
                 if (!"RETURNED".equals(task.getPlanReviewStatus())) throw new ServiceException("仅可重新提交已退回的任务");
                 if (request.revision() != null) applyPlan(task, request.revision());
                 task.setPlanReviewStatus("PENDING");
+                DutyPatrolReviewLog entry = appendReview(task, action, remark, actor);
+                task.setPlanReviewBy(actor);
+                task.setPlanReviewName(entry.getActorName());
+                task.setPlanReviewAt(LocalDateTime.now(BUSINESS_ZONE));
+                task.setPlanReviewRemark(remark);
+                taskMapper.updateById(task);
+                if (approvalEngineService != null) {
+                    approvalEngineService.startInstance(ApprovalStartCommand.builder()
+                            .orgId(task.getOrgId())
+                            .bizType("PATROL_PLAN")
+                            .bizId(task.getTaskId())
+                            .bizNo("XC-" + task.getTaskId())
+                            .bizTitle(task.getPointName())
+                            .applicantId(actor)
+                            .applicantName(entry.getActorName())
+                            .fromStatus("RETURNED")
+                            .routePath(patrolRoutePath(task))
+                            .remark(remark.isEmpty() ? "重新提交审批" : remark)
+                            .build());
+                } else {
+                    writePatrolPlanApproval(task, action, remark, actor);
+                }
+                DutyPatrolTask latest = taskMapper.selectById(taskId);
+                return toVO(latest == null ? task : latest, null);
             }
             case "APPROVED", "RETURNED" -> {
                 if (!"PENDING".equals(task.getPlanReviewStatus())) throw new ServiceException("仅可审批待审核任务");
-                if ("RETURNED".equals(action) && remark.isEmpty()) throw new ServiceException("请填写退回原因");
-                task.setPlanReviewStatus(action);
+                ApprovalInstance handled = approvalEngineService == null ? null : ("APPROVED".equals(action)
+                        ? approvalEngineService.approveByBiz("PATROL_PLAN", taskId, remark)
+                        : approvalEngineService.rejectByBiz("PATROL_PLAN", taskId, remark));
+                if (handled == null) {
+                    // 兼容升级前存量待审任务
+                    if ("RETURNED".equals(action) && remark.isEmpty()) throw new ServiceException("请填写退回原因");
+                    task.setPlanReviewStatus(action);
+                    DutyPatrolReviewLog entry = appendReview(task, action, remark, actor);
+                    task.setPlanReviewBy(actor);
+                    task.setPlanReviewName(entry.getActorName());
+                    task.setPlanReviewAt(LocalDateTime.now(BUSINESS_ZONE));
+                    task.setPlanReviewRemark(remark);
+                    taskMapper.updateById(task);
+                    writePatrolPlanApproval(task, action, remark, actor);
+                }
+                DutyPatrolTask latest = taskMapper.selectById(taskId);
+                return toVO(latest == null ? task : latest, null);
             }
             default -> throw new ServiceException("未知审批动作");
         }
-        DutyPatrolReviewLog entry = appendReview(task, action, remark, actor);
-        task.setPlanReviewBy(actor);
-        task.setPlanReviewName(entry.getActorName());
+    }
+
+    /** 统一审批引擎回调：更新日常巡查任务审批结果。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void onApprovalDecision(Long orgId, Long taskId, String status, Long operatorId, String operatorName, String remark) {
+        DutyPatrolTask task = taskMapper.selectById(taskId);
+        if (task == null || !Objects.equals(task.getOrgId(), orgId) || !"TODO".equals(task.getTaskStatus())) {
+            return;
+        }
+        task.setPlanReviewStatus(status);
+        task.setPlanReviewBy(operatorId);
+        task.setPlanReviewName(operatorName);
         task.setPlanReviewAt(LocalDateTime.now(BUSINESS_ZONE));
         task.setPlanReviewRemark(remark);
         taskMapper.updateById(task);
-        writePatrolPlanApproval(task, action, remark, actor);
-        return toVO(task, null);
+        appendReview(task, status, remark, operatorId);
     }
 
     /**
@@ -833,11 +902,25 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         }
         reviewMapper.delete(new LambdaQueryWrapper<DutyPatrolReviewLog>()
                 .eq(DutyPatrolReviewLog::getTaskId, taskId));
+        if (approvalEngineService != null) {
+            approvalEngineService.cancelByBiz("PATROL_PLAN", taskId, "删除巡查任务");
+        }
         taskMapper.deleteById(taskId);
         if (operationLogRecorder != null) {
             operationLogRecorder.record("应急值守", "DELETE", "日常巡查",
                     "删除巡查任务：" + nullToEmpty(task.getPointName()) + "（ID=" + taskId + "）");
         }
+    }
+
+    private String patrolRoutePath(DutyPatrolTask task) {
+        if (task == null || task.getTaskId() == null) {
+            return "/duty/patrols";
+        }
+        StringBuilder sb = new StringBuilder("/duty/patrols?taskId=").append(task.getTaskId());
+        if (task.getPlanTime() != null) {
+            sb.append("&date=").append(task.getPlanTime().toLocalDate());
+        }
+        return sb.toString();
     }
 
     private void assertManager() {

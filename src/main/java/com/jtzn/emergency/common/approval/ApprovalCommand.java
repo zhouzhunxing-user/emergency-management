@@ -43,6 +43,15 @@ public class ApprovalCommand {
     /** 预留：业务中台审批实例ID */
     private String externalInstanceId;
 
+    /** 关联本地审批实例ID */
+    private Long instanceId;
+
+    /** 审批步骤序号 */
+    private Integer stepNo;
+
+    /** 审批节点名称 */
+    private String nodeName;
+
     /** 审批动作 */
     private ApprovalAction action;
 }

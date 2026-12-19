@@ -104,8 +104,9 @@ public class DutyDocumentController {
 
     public record DocumentRequest(@NotBlank @Size(max=80) String documentNo,@NotBlank String documentType,
         @NotBlank @Size(max=40) String category,@NotBlank @Size(max=200) String title,
-        @NotBlank String content,String confidentiality,LocalDate retentionUntil){
-        DutyDocumentService.DocumentRequest toService(){return new DutyDocumentService.DocumentRequest(documentNo,documentType,category,title,content,confidentiality,retentionUntil);}
+        @NotBlank String content,String confidentiality,LocalDate retentionUntil,
+        @Size(max=120) String counterpartyUnit,LocalDate docDate,Boolean submitImmediately){
+        DutyDocumentService.DocumentRequest toService(){return new DutyDocumentService.DocumentRequest(documentNo,documentType,category,title,content,confidentiality,retentionUntil,counterpartyUnit,docDate,submitImmediately);}
     }
     public record VersionRequest(@NotNull Integer version){}
     public record ApprovalRequest(@NotNull Integer version,boolean approved,@NotBlank @Size(max=1000) String opinion){}
