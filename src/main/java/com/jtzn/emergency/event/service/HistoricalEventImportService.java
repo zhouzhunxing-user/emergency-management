@@ -364,7 +364,23 @@ public class HistoricalEventImportService {
     }
 
     private String nextLossTaskNo() {
-        // 统一号段发号：损失评估任务号全局唯一
+        // 统一号段发号：损失评估任务号全局唯一；先按任务表本月最大序号抬升号段，防止撞上预置编号
+        String prefix = "SS-" + LocalDate.now(BUSINESS_ZONE).format(MONTH) + "-";
+        List<EvalTask> rows = taskMapper.selectList(new LambdaQueryWrapper<EvalTask>()
+                .select(EvalTask::getTaskNo)
+                .likeRight(EvalTask::getTaskNo, prefix));
+        int max = 0;
+        for (EvalTask row : rows) {
+            String no = row.getTaskNo();
+            if (no != null && no.length() > prefix.length()) {
+                try {
+                    max = Math.max(max, Integer.parseInt(no.substring(prefix.length())));
+                } catch (NumberFormatException ignored) {
+                    // 非标准编号不参与序号计算
+                }
+            }
+        }
+        bizNoGenerator.raiseMonthlyFloor("SS", 0L, max);
         return bizNoGenerator.nextMonthlyNo("SS", 0L, 3);
     }
 

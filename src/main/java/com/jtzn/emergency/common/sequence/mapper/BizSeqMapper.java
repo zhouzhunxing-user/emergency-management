@@ -31,6 +31,13 @@ public interface BizSeqMapper {
     int increase(@Param("bizKey") String bizKey, @Param("orgScope") Long orgScope,
                  @Param("periodKey") String periodKey, @Param("now") LocalDateTime now);
 
+    @Insert("INSERT INTO emg_biz_seq (biz_key, org_scope, period_key, current_val, update_time) "
+            + "VALUES (#{bizKey}, #{orgScope}, #{periodKey}, #{floor}, #{now}) "
+            + "ON DUPLICATE KEY UPDATE current_val = GREATEST(current_val, #{floor})")
+    int raiseFloor(@Param("bizKey") String bizKey, @Param("orgScope") Long orgScope,
+                   @Param("periodKey") String periodKey, @Param("floor") int floor,
+                   @Param("now") LocalDateTime now);
+
     /**
      * 读取当前号段值。
      *

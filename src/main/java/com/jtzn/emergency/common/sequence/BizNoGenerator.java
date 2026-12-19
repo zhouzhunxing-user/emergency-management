@@ -80,6 +80,26 @@ public class BizNoGenerator {
     }
 
     /**
+     * 将本月号段下限抬升到业务表已占用的最大序号，避免历史预置单号与空号段表撞号。
+     * <p>
+     * 只升不降（GREATEST），并发或重复调用安全。
+     *
+     * @param prefix   号段前缀
+     * @param orgScope 机构范围
+     * @param floor    已占用的最大序号，小于等于 0 时不处理
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
+    public void raiseMonthlyFloor(String prefix, Long orgScope, int floor) {
+        if (!StringUtils.hasText(prefix) || floor <= 0) {
+            return;
+        }
+        String bizKey = prefix.strip().toUpperCase(java.util.Locale.ROOT);
+        long scope = orgScope == null ? 0L : orgScope;
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        bizSeqMapper.raiseFloor(bizKey, scope, LocalDate.now(BUSINESS_ZONE).format(MONTH), floor, now);
+    }
+
+    /**
      * 号段递增并拼装单号。
      *
      * @param prefix    号段前缀
