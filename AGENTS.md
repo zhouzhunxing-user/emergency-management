@@ -2,13 +2,13 @@
 
 > 本文档面向在本项目中工作的 AI 智能体，说明项目定位、技术栈、目录结构、编码约定与协作方式。新增功能、优化重构均以此为准。
 >
-> **先读什么**：项目现状、文档入口、用户硬性要求与阅读路径见 `docs/README.md`。当前五大模块已完成，端口 8080/5173，Flyway 到 V136，新增从 V137 起。
+> **先读什么**：产品边界、架构原则、审批层级、公共底座与本地测试账号见 `docs/应急管理-产品与架构设计共识.md`；施工图需求原文见 `docs/应急管理功能清单.md`。当前五大模块已完成，端口固定 8080/5173，新增 Flyway 迁移脚本前必须先核对 `src/main/resources/db/migration/` 实际最新版本号并严格顺延。
 
 ---
 
 ## 一、项目概览
 
-应急管理后端服务，Spring Boot 3.3.5 / JDK 17 的单模块工程。当前已实现应急值守、应急资源、应急预案、应急评估与应急数据综合可视化展示五个模块，以及统一的事件中心与外部能力接入层。同级目录 `emergency-management-web` 为 Vue 3 + TypeScript 前端项目。系统认证、组织范围、角色菜单与按钮权限以 `docs/工作文档.md（第二节）` 为准。
+应急管理后端服务，Spring Boot 3.3.5 / JDK 17 的单模块工程。当前已实现应急值守、应急资源、应急预案、应急评估与应急数据综合可视化展示五个模块，以及统一的事件中心与外部能力接入层。同级目录 `emergency-management-web` 为 Vue 3 + TypeScript 前端项目。产品边界、组织权限范围与公共底座规范以 `docs/应急管理-产品与架构设计共识.md` 为准，实际菜单与按钮权限以数据库 `sys_menu` / `sys_role_menu` 迁移脚本为准。
 
 | 组件 | 版本 |
 |------|------|
@@ -34,18 +34,22 @@
 com.jtzn.emergency
 ├── common/           # 共享契约与公共能力
 │   ├── ApiResult.java       统一响应 status/msg/data/time
+│   ├── approval/            统一审批流引擎（ApprovalEngineService / ApprovalPort / emg_approval_record）
+│   ├── attachment/          统一附件表、服务与 /emgAttachment 接口
 │   ├── constant/            Constants、HttpStatus
 │   ├── entity/              BaseEntity
+│   ├── enums/               跨模块枚举
+│   ├── export/              ExcelWriter、ExcelReader、WordWriter、PdfWriter、CsvExportUtils、CsvImportUtils
+│   ├── file/                FileStorageService、AttachmentSecurityPolicy
+│   ├── notice/              NoticeService 统一站内通知
 │   ├── page/                PageResult
-│   ├── scope/               BizScope：机构范围与含下级只读校验
-│   ├── file/                FileStorageService：文件落盘与读取
-│   ├── attachment/          统一附件表、服务与 /emgAttachment 接口
-│   ├── export/              ExcelWriter、ExcelReader、WordWriter
-│   └── enums/               跨模块枚举
+│   ├── scope/               BizScope：机构范围、本级可写与含下级只读校验
+│   ├── sequence/            BizNoGenerator 统一单据编号生成
+│   └── template/            CommonTemplateService 统一文案模板
 ├── config/           # Spring 配置：MyBatisPlusConfig、AutoFillMetaObjectHandler、SecurityConfig、WebMvcConfig
 ├── exception/        # ServiceException、GlobalExceptionHandler
 ├── security/         # JWT、认证过滤器、当前登录主体、权限工具
-├── system/           # 用户、机构、角色、菜单、字典与认证服务
+├── system/           # 用户、机构、角色、菜单、字典、认证、操作审计日志（log/）与统一调度（scheduler/）
 ├── dashboard/        # 值守工作台汇总
 ├── utils/            # 无状态工具：PageUtils、EntityUtils
 ├── duty/             # 应急值守
@@ -59,7 +63,7 @@ com.jtzn.emergency
 
 **common 与 utils 的边界**：common 放"数据契约与公共能力"（类型定义、附件、导出、机构范围），utils 放"无状态工具"（静态方法）。定义一个类型放 common，提供一个算法/转换放 utils。
 
-**关键文件**：`EmergencyManagementApplication.java`（启动类，`@MapperScan` 覆盖各业务 mapper 包）、`common/entity/BaseEntity.java`（5 个公共审计字段）、`common/scope/BizScope.java`（机构范围与只读语义）、`common/attachment/AttachmentService.java`（统一附件）、`event/service/EventStatService.java`（统计唯一取数入口）、`visualization/service/ReportService.java`（报告生命周期）、`security/SecurityConfig.java`（JWT 安全过滤链）、`db/migration/`（Flyway 迁移，已执行脚本禁止修改）。
+**关键文件**：`EmergencyManagementApplication.java`（启动类，`@MapperScan` 仅扫描各业务 `*.mapper` 子包）、`common/entity/BaseEntity.java`（5 个公共审计字段）、`common/scope/BizScope.java`（机构范围与只读语义）、`common/approval/ApprovalEngineService.java`（可配置审批引擎）、`common/attachment/service/AttachmentService.java`（统一附件）、`system/scheduler/ScheduledJobEngine.java`（统一后台定时任务引擎）、`system/log/OperationLogAspect.java`（操作审计日志切面）、`event/service/EventStatService.java`（统计唯一取数入口）、`visualization/service/ReportService.java`（报告生命周期）、`security/SecurityConfig.java`（JWT 安全过滤链）、`db/migration/`（Flyway 迁移，已执行脚本禁止修改）。
 
 ---
 
@@ -113,9 +117,9 @@ com.jtzn.emergency
 
 1. `emg_` 表示**应急业务表**，只存放应急业务域数据，按业务模块归属，例如 `emg_duty_record`、`emg_resource`、`emg_plan`、`emg_evaluation`。
 2. `sys_` 表示**平台系统表**，只存放跨业务共享的系统基础数据，例如 `sys_user`、`sys_org`、`sys_dept`、`sys_role`、`sys_menu`、`sys_user_role`、`sys_role_menu`、`sys_dict_type`、`sys_dict_data`。其中 `sys_org` 表示省厅／集团／分公司机构，`sys_dept` 表示机构内部部门；用户通过 `sys_user.org_id` 归属机构、通过 `sys_user.dept_id` 归属部门。
-3. 系统表统一放在后端 `system` 包中，按 `entity`、`mapper`、`service`、`controller` 分层；系统接口路径使用 `/sysUser`、`/sysOrg`、`/sysDept` 等形式。业务模块不得把用户、机构、部门、角色等系统数据建成自己的 `emg_` 表。
+3. 系统表统一放在后端 `system` 包中，按 `entity`、`mapper`、`service`、`controller` 分层；系统接口路径使用 `/sys/user`、`/sys/org`、`/sys/dept`、`/sys/role`、`/sys/menu`、`/sys/dict`、`/sys/audit` 等形式。业务模块不得把用户、机构、部门、角色等系统数据建成自己的 `emg_` 表。
 4. 业务表通过系统表主键关联系统对象，例如 `emg_duty_record.owner_id` 关联当班值班员；关联字段不得复制一套用户或部门明细。`owner_id` 的业务含义仍是当班值班员，不能因关联 `sys_user` 就改成登录账号或创建人。
-5. 字典、菜单、角色等平台数据使用 `sys_`；事件状态、物资类别等具体业务分类优先使用 `emg_` 业务表或业务枚举，不放入系统字典表。
+5. **数据字典 vs 业务表归属**：稳定的业务分类枚举（如岗位、准驾车型、技能分类、事件类别、计量单位、运输车型、技术水平等）统一进入系统字典表 `sys_dict_type` / `sys_dict_data`（通过已登录只读接口 `GET /sys/dict/options` 下发）；动态增删的业务实体（人、队伍、专家、企业、仓库、物资分类等）直接关联对应 `emg_` 业务表，不复制进系统字典。
 6. 已有 `V1__emergency_init.sql` 不修改；新增系统表或业务表均创建新的 Flyway 增量脚本，脚本注释和表注释必须体现所属分类。
 7. 机构物化路径统一存 `sys_org.org_path`，格式为 `/省厅ID/集团ID/分公司ID`，例如 `/1/2/4`；查询后代使用精确匹配当前路径或 `LIKE currentPath + '/%'`，禁止用不带分隔符的模糊前缀。
 8. 角色按机构独立维护：`sys_role.org_id` 必填，`role_code` 在机构内唯一；用户只能分配所属机构的角色。上级可查看下级用户和业务数据，但除系统管理员外不得编辑、停用或删除下级数据。
@@ -141,7 +145,7 @@ public class DutyRecordController {
 
 6 个接口形态：新增 `@PostMapping`、编辑 `@PutMapping`、详情 `@GetMapping("/{id}")`、分页 `@PostMapping("/page")`、列表 `@PostMapping("/list")`、删除 `@DeleteMapping("/{id}")`。
 
-Service 接口继承 `IService<T>`，包含 add/edit/deleteById/findById/page/list/batchQueryAsMap（`batchQueryAsMap` 空入参返回空 Map）。ServiceImpl 继承 `ServiceImpl<Mapper, Entity>`。查询用 `LambdaQueryWrapper`，String 字段 `like`，其他 `eq`，默认按 createTime 倒序。属性转换用 `BeanUtil.copyProperties`，编辑用 `EntityUtils.ignoreNullAndBlank(param)` 做 null-safe 复制（先查库确认存在，再复制更新）。
+Service 接口继承 `IService<T>`，包含 add/edit/deleteById/findById/page/list/batchQueryAsMap（`batchQueryAsMap` 空入参返回空 Map）。ServiceImpl 继承 `ServiceImpl<Mapper, Entity>`。查询用 `LambdaQueryWrapper`，String 字段 `like`，其他 `eq`，默认按 createTime 倒序。编辑更新必须先校验记录存在与当前机构归属，使用 `LambdaUpdateWrapper` 白名单显式赋值更新（严禁直接把请求体整对象 `updateById` 覆盖系统/状态字段）；支持显式清空的可空列在实体字段上加 `@TableField(updateStrategy = FieldStrategy.ALWAYS)`。
 
 Entity 继承 `BaseEntity`，用 `@Data` + `@NoArgsConstructor` + `@EqualsAndHashCode(callSuper = true)`，主键 `@TableId(type = IdType.AUTO)`：
 
@@ -158,6 +162,13 @@ public class DutyRecord extends BaseEntity {
 ```
 
 Mapper 继承 MyBatis-Plus 原生 `BaseMapper<T>`；常规 CRUD 用内置方法，Mapper XML 保持空模板（仅 namespace 声明），只在复杂多表关联或长 SQL 优化时手写。
+
+### 4.3.1 工程防坑红线
+
+1. **MyBatis 扫描与逻辑删除**：新增 Mapper 必须放在既有 `*.mapper` 子包下，严禁扩大 `@MapperScan` 扫描业务端口包；唯一键不含 `deleted` 字段的表，查重或覆盖必须使用原生 SQL（绕过 MyBatis-Plus 逻辑删除过滤），避免命中已逻辑删除行导致唯一键冲突。
+2. **后台定时任务统一调度**：所有周期任务统一接入 `ScheduledJobEngine` + `sys_scheduled_job`（`org_id = 0` 模板 + 机构覆盖），严禁在业务类里散落新增 `@Scheduled`。
+3. **统一北京时间与动态 RBAC**：所有业务时间统一 `Asia/Shanghai`；权限校验全面走动态 RBAC 权限码，严禁硬编码角色名；数据范围读写隔离统一委托 `BizScope`。
+4. **测试文件不入 Git 与自解释提交**：前后端本地单元测试保留在本地供 `mvn test` / `pnpm test` 实跑验证，由 `.gitignore` 忽略、严禁提交进 Git；`git commit` 标题与正文须用纯业务/技术语言直述改动（严禁出现临时整改或批次编号，仅允许附带持久化迁移版本号如 `V161`）。
 
 ### 4.4 注释与响应
 
@@ -192,12 +203,12 @@ CREATE TABLE `emg_xx` (
 
 ## 六、业务口径
 
-> 功能名称、菜单名称、业务口径以业务资料《应急管理功能清单-V1.1》《应急管理业务流程与关键口径》《应急管理五模块设计手稿》为准。
+> 功能名称与需求原文见 `docs/应急管理功能清单.md`，产品边界、审批层级与公共规范以 `docs/应急管理-产品与架构设计共识.md` 为最高准绳。
 
 1. 应急管理包含五个模块：应急值守、应急资源、应急预案、应急评估、应急数据综合可视化展示。
 2. 三级组织：省厅、集团、分公司/路公司。上级只查看下级，不审核。
 3. 值守闭环：记录 → 汇总 → 交接 → 指派 → 处理。
-4. 记录 owner 是当班值班员（`owner_id` 为归属当班值班员 ID），不是系统账号。首期只做字段设计和基本非空校验，完整班次判定属后续迭代。
+4. 记录 owner 是当班值班员（`owner_id` 为归属当班值班员 ID），不是系统账号。
 5. 来源统一五类：系统、语音、客服、巡查、手工（`source` 字段目前为 String，后续可抽枚举放 `common/enums`）。
 6. 五个模块与事件中心、接入层均已实现。事件主线为：值守登记或外部推送产生事件 → 确认级别、匹配预案 → 资源保障 → 登记处置结果 → 过程再现 → 评估核定 → 报告确认归档 → 统计分析与改进转办。外部能力未接入时统一走接入层，日志如实标注模拟，不伪造外部回执。
 
@@ -208,8 +219,8 @@ CREATE TABLE `emg_xx` (
 1. 前端项目位于同级目录 `emergency-management-web`，技术栈为 Vue 3 + TypeScript + Vite + Element Plus + Vue Router + Pinia + Axios，包管理使用 pnpm。
 2. 页面通过 `src/api` 调用后端，组件不得直接使用 Axios；统一识别后端 `ApiResult.status/msg/data`，其中 `status === "200"` 为成功。
 3. 后端 `emg_` 表对应业务页面和 `src/api` 业务接口；`sys_` 表对应用户、部门、角色、菜单、字典等系统管理页面和系统接口，前端不得把两类数据混在同一业务接口中。
-4. 当前首期只实现应急值守信息记录，其余四个模块提供占位页，不伪造登录、权限、人员或统计数据。
+4. 五个模块均已落地，工作台、列表、按钮和详情页严禁伪造登录、角色、权限或虚假统计数据。
 5. 修改前端后执行 ESLint、`vue-tsc`、Vitest 和生产构建；涉及页面交互时必须启动服务并在浏览器验证新增、查询、编辑、删除主流程。
 6. 菜单树、按钮权限点、角色和数据范围统一来自 `sys_menu`、`sys_role`、`sys_user_role`、`sys_role_menu`。前端不得硬编码完整业务菜单，后端必须在接口层再次鉴权和过滤数据。
-7. 「含下级」是只读监管视图。任何写接口只能使用 JWT 当前单位，不得接受前端指定其他单位；跨单位数据只能查看。
-8. 工作台、列表、按钮和详情页必须遵守 `docs/工作文档.md（第二节）`，不得用假登录、假角色、假权限或虚假统计代替真实接口。
+7. 「含下级」是只读监管视图。任何写接口只能使用 JWT 当前单位，不得接受前端指定其他单位；跨单位数据只能查看与下发指导意见。
+8. 工作台、列表、按钮和详情页必须遵守 `docs/应急管理-产品与架构设计共识.md` 与动态 RBAC 规范，不得用假登录、假角色、假权限或虚假统计代替真实接口。
