@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.duty.entity.DutyRecord;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.security.AuthCacheEvict;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysDept;
 import com.jtzn.emergency.system.entity.SysOrg;
@@ -86,6 +87,7 @@ public class SysOrgServiceImpl implements SysOrgService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void update(SysOrgRequest request) {
         if (request.getOrgId() == null) {
             throw new ServiceException("机构ID不能为空");
@@ -138,6 +140,7 @@ public class SysOrgServiceImpl implements SysOrgService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void delete(Long orgId) {
         if (!orgDataScope.isPlatformAdmin()) {
             throw new AccessDeniedException("仅系统管理员可删除机构");

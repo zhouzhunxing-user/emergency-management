@@ -3,6 +3,7 @@ package com.jtzn.emergency.system.service.impl;
 import cn.hutool.core.bean.BeanUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.security.AuthCacheEvict;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysMenu;
 import com.jtzn.emergency.system.entity.SysOrg;
@@ -75,6 +76,7 @@ public class SysRoleServiceImpl implements SysRoleService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void update(SysRoleRequest request) {
         if (request.getRoleId() == null) {
             throw new ServiceException("角色ID不能为空");
@@ -110,6 +112,7 @@ public class SysRoleServiceImpl implements SysRoleService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void delete(Long roleId) {
         SysRole role = getRequired(roleId);
         orgDataScope.assertWritable(role.getOrgId());
@@ -135,6 +138,7 @@ public class SysRoleServiceImpl implements SysRoleService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void assignMenus(Long roleId, List<Long> menuIds) {
         SysRole role = getRequired(roleId);
         orgDataScope.assertWritable(role.getOrgId());

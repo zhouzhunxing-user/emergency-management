@@ -20,7 +20,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * JWT 身份过滤器。令牌只提供用户与当前机构，状态、角色和权限每次从数据库加载。
+ * JWT 身份过滤器。令牌只提供用户与当前机构，状态、角色和权限经 Redis 缓存加载，
+ * 缓存未命中时回源数据库；角色、菜单、用户或机构变更会立即失效缓存。
  */
 @Slf4j
 @Component
@@ -34,6 +35,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final com.jtzn.emergency.system.mapper.SysUserRoleMapper userRoleMapper;
     private final com.jtzn.emergency.system.mapper.SysRoleMenuMapper roleMenuMapper;
     private final com.jtzn.emergency.system.service.SysMenuEffectiveResolver menuEffectiveResolver;
+    private final AuthAccessCacheService accessCache;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
@@ -46,19 +48,33 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 Long orgId = claims.get("orgId", Long.class);
                 boolean includeChildren = Boolean.TRUE.equals(claims.get("includeChildren", Boolean.class));
                 if (userId != null && orgId != null) {
-                    var user = authMapper.selectActiveUserForRequest(userId, orgId);
-                    if (user != null) {
+                    AuthAccessCacheService.Snapshot snapshot = accessCache.get(userId, orgId);
+                    if (snapshot == null) {
+                        var user = authMapper.selectActiveUserForRequest(userId, orgId);
+                        if (user != null) {
+                            List<String> roles = userRoleMapper.selectRoleCodesByUserId(userId);
+                            var access = menuEffectiveResolver.resolve(userId, user.getOrgId());
+                            snapshot = new AuthAccessCacheService.Snapshot(user.getUsername(), roles,
+                                    access.permissions());
+                            accessCache.put(userId, orgId, snapshot);
+                        }
+                    }
+                    if (snapshot != null) {
                         List<SimpleGrantedAuthority> authorities = new ArrayList<>();
-                        userRoleMapper.selectRoleCodesByUserId(userId).stream()
-                                .map(code -> "ROLE_" + code)
-                                .distinct()
-                                .map(SimpleGrantedAuthority::new)
-                                .forEach(authorities::add);
-                        menuEffectiveResolver.resolve(userId, user.getOrgId()).permissions().stream()
-                                .distinct()
-                                .map(SimpleGrantedAuthority::new)
-                                .forEach(authorities::add);
-                        AuthPrincipal principal = new AuthPrincipal(userId, orgId, user.getUsername(), includeChildren);
+                        if (snapshot.roles() != null) {
+                            snapshot.roles().stream()
+                                    .map(code -> "ROLE_" + code)
+                                    .distinct()
+                                    .map(SimpleGrantedAuthority::new)
+                                    .forEach(authorities::add);
+                        }
+                        if (snapshot.permissions() != null) {
+                            snapshot.permissions().stream()
+                                    .distinct()
+                                    .map(SimpleGrantedAuthority::new)
+                                    .forEach(authorities::add);
+                        }
+                        AuthPrincipal principal = new AuthPrincipal(userId, orgId, snapshot.username(), includeChildren);
                         UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                                 principal, null, authorities);
                         authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));

@@ -2,6 +2,7 @@ package com.jtzn.emergency.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtzn.emergency.integration.IntegrationProperties;
+import com.jtzn.emergency.integration.IntegrationReplayGuard;
 import com.jtzn.emergency.integration.IntegrationSignFilter;
 import com.jtzn.emergency.security.JwtAuthenticationFilter;
 import com.jtzn.emergency.security.RestAccessDeniedHandler;
@@ -32,6 +33,7 @@ public class SecurityConfig {
     private final RestAuthenticationEntryPoint authenticationEntryPoint;
     private final RestAccessDeniedHandler accessDeniedHandler;
     private final IntegrationProperties integrationProperties;
+    private final IntegrationReplayGuard integrationReplayGuard;
     private final ObjectMapper objectMapper;
 
     /**
@@ -84,7 +86,7 @@ public class SecurityConfig {
                         .requestMatchers(org.springframework.http.HttpMethod.POST, "/open/attendance/push", "/open/complaints/progress").permitAll()
                         .requestMatchers(org.springframework.http.HttpMethod.POST, "/open/integration/**").permitAll()
                         .anyRequest().authenticated())
-                .addFilterBefore(new IntegrationSignFilter(integrationProperties, objectMapper),
+                .addFilterBefore(new IntegrationSignFilter(integrationProperties, objectMapper, integrationReplayGuard),
                         UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();

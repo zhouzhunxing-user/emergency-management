@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.duty.entity.DutyRecord;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.security.AuthCacheEvict;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysDept;
 import com.jtzn.emergency.system.entity.SysOrg;
@@ -80,6 +81,7 @@ public class SysUserServiceImpl implements SysUserService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void add(SysUserRequest request) {
         checkPassword(request.getPassword());
         checkUsernameUnique(request.getUsername(), null);
@@ -105,6 +107,7 @@ public class SysUserServiceImpl implements SysUserService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void update(SysUserRequest request) {
         if (request.getUserId() == null) {
             throw new ServiceException("用户ID不能为空");
@@ -151,6 +154,7 @@ public class SysUserServiceImpl implements SysUserService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void delete(Long userId) {
         SysUser user = getRequired(userId);
         assertCanManageTarget(user);
@@ -172,6 +176,7 @@ public class SysUserServiceImpl implements SysUserService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void assignRoles(Long userId, List<Long> roleIds) {
         SysUser user = getRequired(userId);
         assertCanManageTarget(user);
@@ -200,6 +205,7 @@ public class SysUserServiceImpl implements SysUserService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void changeStatus(Long userId, UserStatusRequest request) {
         SysUser user = getRequired(userId);
         assertCanManageTarget(user);

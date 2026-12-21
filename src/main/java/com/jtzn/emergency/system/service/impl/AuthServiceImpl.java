@@ -4,6 +4,7 @@ import cn.hutool.core.bean.BeanUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jtzn.emergency.security.AuthPrincipal;
 import com.jtzn.emergency.security.JwtUtil;
+import com.jtzn.emergency.security.LoginAttemptGuard;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysMenu;
 import com.jtzn.emergency.system.entity.SysUser;
@@ -54,17 +55,23 @@ public class AuthServiceImpl implements AuthService {
     private final JwtUtil jwtUtil;
     private final SysOperationLogService operationLogService;
     private final SysMenuEffectiveResolver menuEffectiveResolver;
+    private final LoginAttemptGuard loginAttemptGuard;
 
     @Override
     public LoginVO login(LoginRequest request) {
-        SysUser user = authMapper.selectActiveUserByUsername(request.getUsername());
+        String username = request.getUsername() == null ? "" : request.getUsername().trim();
+        loginAttemptGuard.assertNotLocked(username);
+        SysUser user = authMapper.selectActiveUserByUsername(username);
         if (user == null || !passwordEncoder.matches(request.getPassword(), user.getPassword())) {
+            boolean locked = loginAttemptGuard.recordFailure(username);
+            String message = locked ? loginAttemptGuard.lockMessage() : "用户名或密码错误";
             Long orgId = user == null ? null : user.getOrgId();
             recordAuth(orgId, orgName(orgId), user == null ? null : user.getUserId(),
-                    user == null ? "未识别账号" : user.getNickName(), "登录", "登录失败：用户名或密码错误", 0,
-                    "用户名或密码错误");
-            throw new com.jtzn.emergency.exception.ServiceException("用户名或密码错误", 401);
+                    user == null ? "未识别账号" : user.getNickName(), "登录", "登录失败：" + message, 0,
+                    message);
+            throw new com.jtzn.emergency.exception.ServiceException(message, 401);
         }
+        loginAttemptGuard.clear(username);
         List<String> permissions = menuEffectiveResolver.resolve(user.getUserId(), user.getOrgId()).permissions();
         // 登录默认进入本级可办理视图；需要监管下级时由用户显式切换到“含下级”。
         boolean includeChildren = false;

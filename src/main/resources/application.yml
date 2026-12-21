@@ -52,6 +52,13 @@ logging:
     com.jtzn.emergency: debug
 
 emergency:
+  # 登录与权限缓存
+  auth:
+    # 登录用户权限快照缓存秒数，角色/菜单/用户/机构变更时立即失效
+    cache-ttl-seconds: 300
+    # 连续登录失败次数上限与锁定时长
+    login-max-fail: 5
+    login-lock-minutes: 15
   audit:
     archive:
       enabled: ${EMERGENCY_AUDIT_ARCHIVE_ENABLED:true}

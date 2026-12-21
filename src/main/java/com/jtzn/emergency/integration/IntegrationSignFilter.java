@@ -23,7 +23,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Locale;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 外部平台推送签名校验。
@@ -50,18 +49,21 @@ public class IntegrationSignFilter extends OncePerRequestFilter {
 
     private final IntegrationProperties properties;
     private final ObjectMapper objectMapper;
-    /** 已接收请求的防重放缓存：应用+时间戳+签名 → 首次接收时间，窗口内重复提交直接拒绝 */
-    private final ConcurrentHashMap<String, Long> replayCache = new ConcurrentHashMap<>();
+    /** 防重放：Redis 一次性占位，多实例共享，Redis 不可用时降级为进程内 */
+    private final IntegrationReplayGuard replayGuard;
 
     /**
      * 构造过滤器。
      *
      * @param properties   接入配置
      * @param objectMapper JSON 序列化
+     * @param replayGuard  防重放校验
      */
-    public IntegrationSignFilter(IntegrationProperties properties, ObjectMapper objectMapper) {
+    public IntegrationSignFilter(IntegrationProperties properties, ObjectMapper objectMapper,
+                                 IntegrationReplayGuard replayGuard) {
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.replayGuard = replayGuard;
     }
 
     @Override
@@ -111,29 +113,14 @@ public class IntegrationSignFilter extends OncePerRequestFilter {
             writeError(response, HttpServletResponse.SC_UNAUTHORIZED, "签名校验失败");
             return;
         }
-        long now = System.currentTimeMillis();
-        String replayKey = app + "|" + timestamp.strip() + "|" + sign.strip().toLowerCase(Locale.ROOT);
-        purgeExpiredReplayKeys(now);
-        if (replayCache.putIfAbsent(replayKey, now) != null) {
+        if (!replayGuard.markIfAbsent(app, timestamp.strip(), sign.strip().toLowerCase(Locale.ROOT),
+                properties.getSignatureSkewMinutes())) {
             writeError(response, HttpServletResponse.SC_CONFLICT, "重复的请求，已被拒绝");
             return;
         }
         request.setAttribute(ATTR_APP, app);
         request.setAttribute(ATTR_DIGEST, sha256(body));
         filterChain.doFilter(new CachedBodyRequest(request, body), response);
-    }
-
-    /**
-     * 清理超过重放窗口的历史记录，避免缓存无限增长。
-     *
-     * @param now 当前毫秒时间戳
-     */
-    private void purgeExpiredReplayKeys(long now) {
-        if (replayCache.size() < 512) {
-            return;
-        }
-        long cutoff = now - Math.max(1, properties.getSignatureSkewMinutes()) * 60_000L * 2;
-        replayCache.entrySet().removeIf(entry -> entry.getValue() < cutoff);
     }
 
     /**

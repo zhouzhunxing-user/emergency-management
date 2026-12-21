@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.security.AuthCacheEvict;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysMenu;
 import com.jtzn.emergency.system.entity.SysOrgMenuOverride;
@@ -159,6 +160,7 @@ public class SysMenuServiceImpl implements SysMenuService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void add(SysMenuRequest request) {
         assertPlatformTemplateWritable();
         List<SysMenu> all = loadAll();
@@ -174,6 +176,7 @@ public class SysMenuServiceImpl implements SysMenuService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void update(SysMenuRequest request) {
         if (request.getMenuId() == null) {
             throw new ServiceException("菜单ID不能为空");
@@ -188,6 +191,7 @@ public class SysMenuServiceImpl implements SysMenuService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void delete(Long menuId) {
         assertPlatformTemplateWritable();
         SysMenu menu = getTemplateMenu(menuId);
@@ -205,6 +209,7 @@ public class SysMenuServiceImpl implements SysMenuService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @AuthCacheEvict
     public void resetOverride(Long menuId) {
         if (menuId == null) {
             throw new ServiceException("菜单ID不能为空");
