@@ -72,8 +72,8 @@ public class LoginAttemptGuard {
         }
         try {
             Long count = redisTemplate.opsForValue().increment(key(username));
-            if (count != null && count == 1L) {
-                // 只在首次失败时设置过期，锁定窗口从第一次失败开始计算
+            if (count != null) {
+                // 每次失败都刷新过期时间：既避免首次 INCR 后 EXPIRE 失败导致永久锁，也保证触发锁定时完整锁定配置时长
                 redisTemplate.expire(key(username), Duration.ofMinutes(Math.max(1, lockMinutes)));
             }
             return count != null && count >= maxFail;

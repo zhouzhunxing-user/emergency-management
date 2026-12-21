@@ -41,38 +41,43 @@ public class AuthAccessCacheService {
     private volatile long retryAt;
 
     /**
-     * 读取权限快照。
+     * 读取权限快照，同时返回本次读取使用的版本号，供回源写入时复用。
+     * <p>
+     * 读与写必须使用同一个版本号：若回源期间权限版本已递增，写入旧版本号不会污染新版本缓存。
      *
      * @param userId 用户ID
      * @param orgId  令牌当前机构ID
-     * @return 快照，未命中或 Redis 不可用时返回 null
+     * @return 版本号与快照；Redis 不可用时版本号与快照均为 null
      */
-    public Snapshot get(Long userId, Long orgId) {
+    public VersionedSnapshot read(Long userId, Long orgId) {
         if (!available()) {
-            return null;
+            return new VersionedSnapshot(null, null);
         }
         try {
-            String json = redisTemplate.opsForValue().get(key(currentVersion(), userId, orgId));
-            return json == null ? null : objectMapper.readValue(json, Snapshot.class);
+            String version = currentVersion();
+            String json = redisTemplate.opsForValue().get(key(version, userId, orgId));
+            Snapshot snapshot = json == null ? null : objectMapper.readValue(json, Snapshot.class);
+            return new VersionedSnapshot(version, snapshot);
         } catch (Exception ex) {
             markUnavailable(ex);
-            return null;
+            return new VersionedSnapshot(null, null);
         }
     }
 
     /**
-     * 写入权限快照。
+     * 按读取时的固定版本号写入权限快照。
      *
+     * @param version  读取缓存时取得的版本号
      * @param userId   用户ID
      * @param orgId    令牌当前机构ID
      * @param snapshot 快照
      */
-    public void put(Long userId, Long orgId, Snapshot snapshot) {
-        if (!available() || snapshot == null) {
+    public void put(String version, Long userId, Long orgId, Snapshot snapshot) {
+        if (!available() || snapshot == null || version == null) {
             return;
         }
         try {
-            redisTemplate.opsForValue().set(key(currentVersion(), userId, orgId),
+            redisTemplate.opsForValue().set(key(version, userId, orgId),
                     objectMapper.writeValueAsString(snapshot), Duration.ofSeconds(Math.max(30, ttlSeconds)));
         } catch (Exception ex) {
             markUnavailable(ex);
@@ -81,15 +86,15 @@ public class AuthAccessCacheService {
 
     /**
      * 全量失效：递增全局版本号，使所有已缓存的权限快照立即失效。
+     * <p>
+     * 失效不允许被读退避窗口跳过：即使刚发生过 Redis 异常，也要立即尝试递增版本号，
+     * 否则在此期间提交的权限变更会一直使用旧缓存直到 TTL 到期。
      */
     public void evictAll() {
-        if (!available()) {
-            return;
-        }
         try {
             redisTemplate.opsForValue().increment(VERSION_KEY);
         } catch (Exception ex) {
-            markUnavailable(ex);
+            log.warn("权限缓存版本递增失败，依赖缓存有效期兜底：{}", ex.getMessage());
         }
     }
 
@@ -142,5 +147,14 @@ public class AuthAccessCacheService {
      * @param permissions 权限码
      */
     public record Snapshot(String username, List<String> roles, List<String> permissions) {
+    }
+
+    /**
+     * 带版本号的读取结果。
+     *
+     * @param version  读取时使用的缓存版本号
+     * @param snapshot 权限快照，未命中时为 null
+     */
+    public record VersionedSnapshot(String version, Snapshot snapshot) {
     }
 }

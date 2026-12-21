@@ -87,7 +87,7 @@ public class PlanAttachmentService {
         if (file.getSize() > maxBytes) {
             throw new ServiceException("单个附件不能超过 " + (maxBytes / 1024 / 1024) + "MB");
         }
-        FileStorageService.StoredFile stored = fileStorageService.store(file, "plan-attachments");
+        FileStorageService.StoredFile stored = fileStorageService.store(file, "plan-attachments", maxBytes);
         String storedName = stored.storedName();
         PlanAttachment attachment = new PlanAttachment();
         attachment.setOrgId(support.currentOrgId());

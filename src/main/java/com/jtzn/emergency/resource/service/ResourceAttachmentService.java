@@ -28,8 +28,7 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.InputStream;
-import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -54,9 +53,6 @@ public class ResourceAttachmentService {
     private final ResourceSupport support;
     private final SysUserMapper userMapper;
     private final FileStorageService fileStorageService;
-
-    @Value("${emergency.file.upload-dir:./uploads}")
-    private String uploadDir;
 
     /** 单附件上限，默认 10MB */
     @Value("${emergency.file.resource-max-bytes:10485760}")
@@ -300,9 +296,5 @@ public class ResourceAttachmentService {
             }
             default -> true;
         };
-    }
-
-    private Path root() {
-        return Paths.get(uploadDir, "resource-attachments").toAbsolutePath().normalize();
     }
 }

@@ -71,8 +71,6 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.InputStream;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -149,9 +147,6 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
 
     @Autowired(required = false)
     private DutyTransferTaskMapper transferTaskMapper;
-
-    @Value("${emergency.file.upload-dir:./uploads}")
-    private String uploadDir;
 
     /** 值守通用附件单文件大小上限，默认 10MB，可由配置覆盖 */
     @Value("${emergency.file.duty-max-bytes:10485760}")
@@ -1089,10 +1084,6 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         record.setEventId(eventId);
         updateById(record);
         addLog(recordId, "LINK_EVENT", "关联事件 " + eventNo);
-    }
-
-    private Path attachmentRoot() {
-        return Paths.get(uploadDir, "duty-record").toAbsolutePath().normalize();
     }
 
     private void addLog(Long recordId, String action, String remark) {

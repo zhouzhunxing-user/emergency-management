@@ -33,7 +33,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtUtil jwtUtil;
     private final com.jtzn.emergency.system.mapper.SysAuthMapper authMapper;
     private final com.jtzn.emergency.system.mapper.SysUserRoleMapper userRoleMapper;
-    private final com.jtzn.emergency.system.mapper.SysRoleMenuMapper roleMenuMapper;
     private final com.jtzn.emergency.system.service.SysMenuEffectiveResolver menuEffectiveResolver;
     private final AuthAccessCacheService accessCache;
 
@@ -48,7 +47,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 Long orgId = claims.get("orgId", Long.class);
                 boolean includeChildren = Boolean.TRUE.equals(claims.get("includeChildren", Boolean.class));
                 if (userId != null && orgId != null) {
-                    AuthAccessCacheService.Snapshot snapshot = accessCache.get(userId, orgId);
+                    AuthAccessCacheService.VersionedSnapshot cached = accessCache.read(userId, orgId);
+                    AuthAccessCacheService.Snapshot snapshot = cached.snapshot();
                     if (snapshot == null) {
                         var user = authMapper.selectActiveUserForRequest(userId, orgId);
                         if (user != null) {
@@ -56,7 +56,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                             var access = menuEffectiveResolver.resolve(userId, user.getOrgId());
                             snapshot = new AuthAccessCacheService.Snapshot(user.getUsername(), roles,
                                     access.permissions());
-                            accessCache.put(userId, orgId, snapshot);
+                            // 必须用读取时的固定版本号回填，避免权限版本已递增时把旧权限写进新版本
+                            accessCache.put(cached.version(), userId, orgId, snapshot);
                         }
                     }
                     if (snapshot != null) {

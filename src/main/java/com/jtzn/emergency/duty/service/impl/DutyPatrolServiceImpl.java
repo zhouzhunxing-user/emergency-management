@@ -58,8 +58,6 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.InputStream;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
@@ -110,9 +108,6 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
 
     @Autowired(required = false)
     private OperationLogRecorder operationLogRecorder;
-
-    @Value("${emergency.file.upload-dir:./uploads}")
-    private String uploadDir;
 
     @Override
     public List<DutyPatrolTaskVO> list(DutyPatrolQueryRequest param) {
@@ -569,10 +564,6 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
             vo.setUploaderName(user == null ? null : user.getNickName());
         }
         return vo;
-    }
-
-    private Path attachmentRoot() {
-        return Paths.get(uploadDir, "duty-patrol").toAbsolutePath().normalize();
     }
 
     private boolean cameraAvailableForNormal(DutyPatrolTask task) {

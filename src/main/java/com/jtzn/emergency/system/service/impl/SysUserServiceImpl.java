@@ -7,6 +7,7 @@ import com.jtzn.emergency.duty.entity.DutyRecord;
 import com.jtzn.emergency.duty.mapper.DutyRecordMapper;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.AuthCacheEvict;
+import com.jtzn.emergency.security.LoginAttemptGuard;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysDept;
 import com.jtzn.emergency.system.entity.SysOrg;
@@ -60,6 +61,7 @@ public class SysUserServiceImpl implements SysUserService {
     private final DutyRecordMapper dutyRecordMapper;
     private final PasswordEncoder passwordEncoder;
     private final OrgDataScope orgDataScope;
+    private final LoginAttemptGuard loginAttemptGuard;
 
     @Override
     public List<SysUserVO> list() {
@@ -201,6 +203,8 @@ public class SysUserServiceImpl implements SysUserService {
         update.setUserId(userId);
         update.setPassword(passwordEncoder.encode(request.getPassword()));
         userMapper.updateById(update);
+        // 管理员重置密码后立即解除该账号的登录失败锁定，避免新密码仍被旧计数挡住
+        loginAttemptGuard.clear(user.getUsername());
     }
 
     @Override

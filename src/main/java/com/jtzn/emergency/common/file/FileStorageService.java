@@ -64,7 +64,19 @@ public class FileStorageService {
      * @return 存储信息
      */
     public StoredFile store(MultipartFile file, String dir) {
-        return store(file, dir, false);
+        return store(file, dir, maxBytes);
+    }
+
+    /**
+     * 按业务指定单文件上限保存文件，例如预案附件允许 20MB。
+     *
+     * @param file     上传文件
+     * @param dir      子目录
+     * @param maxBytes 本次允许的单文件上限（字节）
+     * @return 存储信息
+     */
+    public StoredFile store(MultipartFile file, String dir, long maxBytes) {
+        return store(file, dir, maxBytes, false);
     }
 
     /**
@@ -75,7 +87,7 @@ public class FileStorageService {
      * @return 存储信息
      */
     public StoredFile storeImage(MultipartFile file, String dir) {
-        return store(file, dir, true);
+        return store(file, dir, maxBytes, true);
     }
 
     /**
@@ -83,10 +95,11 @@ public class FileStorageService {
      *
      * @param file      上传文件
      * @param dir       子目录
+     * @param maxBytes  本次允许的单文件上限（字节）
      * @param imageOnly 是否只允许图片
      * @return 存储信息
      */
-    private StoredFile store(MultipartFile file, String dir, boolean imageOnly) {
+    private StoredFile store(MultipartFile file, String dir, long maxBytes, boolean imageOnly) {
         if (file == null || file.isEmpty()) {
             throw new ServiceException("请选择要上传的文件");
         }

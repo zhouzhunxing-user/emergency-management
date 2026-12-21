@@ -64,8 +64,6 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.InputStream;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -127,9 +125,6 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
 
     @Autowired(required = false)
     private com.jtzn.emergency.duty.mapper.DutyComplaintMapper complaintMapper;
-
-    @Value("${emergency.file.upload-dir:./uploads}")
-    private String uploadDir;
 
     /** 值守通用附件单文件大小上限，默认 10MB，可由配置覆盖 */
     @Value("${emergency.file.duty-max-bytes:10485760}")
@@ -1593,10 +1588,6 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             fileStorageService.delete("duty-handover/" + attachment.getStoredName());
             attachmentMapper.deleteById(attachment.getAttachmentId());
         }
-    }
-
-    private Path attachmentRoot() {
-        return Paths.get(uploadDir, "duty-handover").toAbsolutePath().normalize();
     }
 
     private String urgency(DutyHandover handover) {

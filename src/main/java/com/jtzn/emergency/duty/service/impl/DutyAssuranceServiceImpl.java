@@ -59,8 +59,6 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.InputStream;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -125,9 +123,6 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
 
     @Autowired(required = false)
     private OperationLogRecorder operationLogRecorder;
-
-    @Value("${emergency.file.upload-dir:./uploads}")
-    private String uploadDir;
 
     /** 值守通用附件单文件大小上限，默认 10MB，可由配置覆盖 */
     @Value("${emergency.file.duty-max-bytes:10485760}")
@@ -884,9 +879,5 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
                     "删除保障任务：" + (task.getTaskNo() == null ? "" : task.getTaskNo() + " ")
                             + (task.getTitle() == null ? "" : task.getTitle()));
         }
-    }
-
-    private Path attachmentRoot() {
-        return Paths.get(uploadDir, "duty-assurance").toAbsolutePath().normalize();
     }
 }

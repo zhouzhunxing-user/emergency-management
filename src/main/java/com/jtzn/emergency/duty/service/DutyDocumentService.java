@@ -55,9 +55,6 @@ public class DutyDocumentService {
     @Autowired(required = false)
     private OperationLogRecorder operationLogRecorder;
 
-    @org.springframework.beans.factory.annotation.Value("${emergency.file.upload-dir:./uploads}")
-    private String uploadDir;
-
     /** 值守通用附件单文件大小上限，默认 10MB，可由配置覆盖 */
     @org.springframework.beans.factory.annotation.Value("${emergency.file.duty-max-bytes:10485760}")
     private long maxAttachmentBytes;
@@ -650,10 +647,6 @@ public class DutyDocumentService {
         return AttachmentSecurityPolicy
                 .applyDownloadHeaders(org.springframework.http.ResponseEntity.ok(), String.valueOf(row.get("fileName")))
                 .body(new org.springframework.core.io.InputStreamResource(inputStream));
-    }
-
-    private java.nio.file.Path attachmentRoot() {
-        return java.nio.file.Paths.get(uploadDir, "duty-document").toAbsolutePath().normalize();
     }
     /**
      * 收发文流转站内信：提交审批、审批退回、分发传阅三个关键节点必达。
