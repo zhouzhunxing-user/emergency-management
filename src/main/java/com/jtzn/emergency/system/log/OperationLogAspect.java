@@ -33,12 +33,19 @@ public class OperationLogAspect {
     /** 文本字段最大长度 */
     private static final int MAX_TEXT = 500;
 
-    /** 对象ID候选读取方法，按优先级排序 */
+    /** 对象ID候选读取方法，按优先级排序；业务实体主键优先于机构ID，末尾支持 record 的 id() 访问器 */
     private static final List<String> ID_GETTERS = List.of("getRecordId", "getHandoverId", "getScheduleId",
             "getTaskId", "getCallId", "getItemId", "getUserId", "getRoleId", "getMenuId", "getDeptId",
+            "getCertId", "getStaffId", "getTeamId", "getEmergencyOrgId", "getLinkId", "getExpertId",
+            "getVehicleId", "getDriverId", "getCompanyId", "getWarehouseId", "getCategoryId",
             "getOrgId", "getShiftId", "getGroupId", "getDictTypeId", "getDictDataId",
             "getPlanId", "getEventId", "getMaterialId", "getTransferId", "getReportId", "getDocId",
-            "getTemplateId", "getMoveId", "getCheckId", "getId");
+            "getTemplateId", "getMoveId", "getCheckId", "getId", "id");
+
+    /** 资源台账审核类型对应的对象类型 */
+    private static final java.util.Map<String, String> RESOURCE_AUDIT_TYPES = java.util.Map.of(
+            "org", "应急机构", "team", "救援队伍", "staff", "应急人员", "expert", "应急专家",
+            "company", "运输企业", "vehicle", "运输车辆", "driver", "驾驶员");
 
     private final SysOperationLogService operationLogService;
     private final OperationLogRouteResolver routeResolver;
@@ -135,12 +142,37 @@ public class OperationLogAspect {
         Object[] args = joinPoint.getArgs();
         String action = routeResolver.actionOf(httpMethod, uri);
         String objectType = routeResolver.objectTypeOf(uri);
+        String cleanUri = uri.endsWith("/") && uri.length() > 1 ? uri.substring(0, uri.length() - 1) : uri;
+        if ("/emgResourceLedger/audit".equals(cleanUri)) {
+            Object auditRequest = findAuditRequest(args);
+            if (auditRequest != null) {
+                Object typeValue = invokeGetter(auditRequest, "type");
+                if (typeValue instanceof String type && StringUtils.hasText(type)
+                        && RESOURCE_AUDIT_TYPES.containsKey(type)) {
+                    objectType = RESOURCE_AUDIT_TYPES.get(type);
+                }
+                Object approvedValue = invokeGetter(auditRequest, "approved");
+                if (approvedValue instanceof Boolean approved) {
+                    action = approved ? "审核通过" : "审核退回";
+                }
+            }
+        }
         entry.setModule(routeResolver.moduleOf(uri));
         entry.setAction(action);
         entry.setObjectType(objectType);
         String objectId = uri.replaceFirst("^.*?/(\\d+)(?:/.*)?$", "$1");
-        entry.setObjectId(objectId.matches("[0-9]{1,19}") ? objectId
-                : routeResolver.isAccess(httpMethod, uri) ? null : findObjectId(args));
+        if (objectId.matches("[0-9]{1,19}")) {
+            entry.setObjectId(objectId);
+        } else if (routeResolver.isAccess(httpMethod, uri)) {
+            entry.setObjectId(null);
+        } else {
+            String foundId = findObjectId(args);
+            if (foundId == null && !"导入".equals(action)
+                    && result instanceof ApiResult<?> api && api.getData() instanceof Long createdId) {
+                foundId = String.valueOf(createdId);
+            }
+            entry.setObjectId(foundId);
+        }
         entry.setSummary(buildSummary(action, objectType));
 
         boolean ok = ex == null && (!(result instanceof ApiResult<?> api) || "200".equals(api.getStatus()));
@@ -149,6 +181,28 @@ public class OperationLogAspect {
         entry.setDurationMs((int) (System.currentTimeMillis() - start));
         OperationLogSupport.fillRequestInfo(entry);
         return entry;
+    }
+
+    /**
+     * 查找资源台账审核请求对象（具备 type() 与 approved() 访问器）。
+     *
+     * @param args 方法参数
+     * @return 审核请求对象，未找到返回 null
+     */
+    private Object findAuditRequest(Object[] args) {
+        for (Object arg : args) {
+            if (arg == null) {
+                continue;
+            }
+            try {
+                arg.getClass().getMethod("type");
+                arg.getClass().getMethod("approved");
+                return arg;
+            } catch (NoSuchMethodException ignored) {
+                // 非审核请求参数，继续查找
+            }
+        }
+        return null;
     }
 
     /**

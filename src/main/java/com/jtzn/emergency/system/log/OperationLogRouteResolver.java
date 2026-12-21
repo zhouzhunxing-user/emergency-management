@@ -60,6 +60,16 @@ public class OperationLogRouteResolver {
         ROUTES.put("/emgApproval", new String[]{"审批管理", "审批记录"});
         // 应急资源 6 个入口
         ROUTES.put("/emgResourceLedger", new String[]{"应急资源", "资源台账"});
+        ROUTES.put("/emgResourceLedger/orgs", new String[]{"应急资源", "应急机构"});
+        ROUTES.put("/emgResourceLedger/org-links", new String[]{"应急资源", "机构协同"});
+        ROUTES.put("/emgResourceLedger/teams", new String[]{"应急资源", "救援队伍"});
+        ROUTES.put("/emgResourceLedger/staff", new String[]{"应急资源", "应急人员"});
+        ROUTES.put("/emgResourceLedger/certs", new String[]{"应急资源", "人员资质"});
+        ROUTES.put("/emgResourceLedger/tasks", new String[]{"应急资源", "人员任务"});
+        ROUTES.put("/emgResourceLedger/experts", new String[]{"应急资源", "应急专家"});
+        ROUTES.put("/emgResourceLedger/companies", new String[]{"应急资源", "运输企业"});
+        ROUTES.put("/emgResourceLedger/vehicles", new String[]{"应急资源", "运输车辆"});
+        ROUTES.put("/emgResourceLedger/drivers", new String[]{"应急资源", "驾驶员"});
         ROUTES.put("/emgResourceMaterial", new String[]{"应急资源", "应急物资"});
         ROUTES.put("/emgResourceKnowledge", new String[]{"应急资源", "知识共享"});
         ROUTES.put("/emgResourceOverview", new String[]{"应急资源", "资源总览"});
