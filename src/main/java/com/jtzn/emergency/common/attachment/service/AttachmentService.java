@@ -23,9 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Path;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -166,16 +164,10 @@ public class AttachmentService {
         } else if (!bizScope.readableOrgIds().contains(attachment.getOrgId())) {
             throw new AccessDeniedException("附件不存在或不在当前范围");
         }
-        Path file = fileStorageService.load(attachment.getFilePath());
-        try {
-            InputStream inputStream = java.nio.file.Files.newInputStream(file);
-            // 不再透传数据库里的客户端 contentType：按扩展名映射安全类型 + 防嗅探头
-            return AttachmentSecurityPolicy.applyDownloadHeaders(ResponseEntity.ok(), attachment.getFileName())
-                    .body(new InputStreamResource(inputStream));
-        } catch (IOException ex) {
-            log.error("附件读取失败：id={}", attachmentId, ex);
-            throw new ServiceException("附件读取失败");
-        }
+        InputStream inputStream = fileStorageService.openStream(attachment.getFilePath());
+        // 不再透传数据库里的客户端 contentType：按扩展名映射安全类型 + 防嗅探头
+        return AttachmentSecurityPolicy.applyDownloadHeaders(ResponseEntity.ok(), attachment.getFileName())
+                .body(new InputStreamResource(inputStream));
     }
 
     /**

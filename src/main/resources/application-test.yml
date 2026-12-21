@@ -1,0 +1,63 @@
+server:
+  port: 8080
+
+spring:
+  flyway:
+    # 测试库为全新库，首次启动由 Flyway 按版本顺序建表并写入演示数据
+    enabled: true
+  datasource:
+    dynamic:
+      datasource:
+        master:
+          url: ${EMERGENCY_DB_URL:jdbc:mysql://192.168.21.65:3306/emergency?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
+          username: ${EMERGENCY_DB_USERNAME:root}
+          password: ${EMERGENCY_DB_PASSWORD:Zbsk@135}
+          driver-class-name: com.mysql.cj.jdbc.Driver
+  data:
+    redis:
+      host: ${EMERGENCY_REDIS_HOST:192.168.21.65}
+      port: ${EMERGENCY_REDIS_PORT:6379}
+      password: ${EMERGENCY_REDIS_PASSWORD:Zbsk@135}
+      database: ${EMERGENCY_REDIS_DATABASE:0}
+      timeout: 3s
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 40MB
+
+logging:
+  level:
+    com.jtzn.emergency: info
+
+emergency:
+  duty:
+    demo-enabled: ${EMERGENCY_DUTY_DEMO_ENABLED:true}
+  attendance:
+    push-token: ${EMERGENCY_ATTENDANCE_TOKEN:test-attendance-token}
+  integration:
+    # 外部平台推送签名：HMAC-SHA256(secret, app + timestamp + body)，时间戳允许偏差 5 分钟
+    signature-skew-minutes: 5
+    apps:
+      demo-platform:
+        secret: ${EMERGENCY_INTEGRATION_SECRET:test-integration-secret}
+        org-id: ${EMERGENCY_INTEGRATION_ORG_ID:4}
+        capabilities:
+          - ATTENDANCE
+          - EVENT_PUSH
+          - WAREHOUSE_IOT
+    # 出站能力模式：MOCK 为模拟并写日志，LIVE 表示已接入真实系统（未实现时调用会报“尚未接入”）
+    modes:
+      SMS_EMAIL: MOCK
+      DISPATCH_PUSH: MOCK
+      E_SIGN: MOCK
+      CROSS_PROVINCE_SHARE: MOCK
+  file:
+    # 附件写入 MinIO（Silo），数据库只存 objectKey
+    storage-type: minio
+    upload-dir: ${EMERGENCY_UPLOAD_DIR:/data/emergency/uploads}
+    minio:
+      endpoint: ${EMERGENCY_MINIO_ENDPOINT:http://192.168.21.65:9000}
+      access-key: ${EMERGENCY_MINIO_ACCESS_KEY:minioadmin}
+      secret-key: ${EMERGENCY_MINIO_SECRET_KEY:Zbsk@135}
+      bucket: ${EMERGENCY_MINIO_BUCKET:emergency}
+      region: ${EMERGENCY_MINIO_REGION:us-east-1}

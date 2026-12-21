@@ -58,12 +58,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -572,15 +569,10 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
             throw new ServiceException("附件不存在");
         }
         requireTask(attachment.getTaskId());
-        Path file = fileStorageService.load("duty-assurance/" + attachment.getStoredName());
-        try {
-            InputStream inputStream = Files.newInputStream(file);
-            // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType
-            return AttachmentSecurityPolicy.applyDownloadHeaders(ResponseEntity.ok(), attachment.getFileName())
-                    .body(new InputStreamResource(inputStream));
-        } catch (IOException e) {
-            throw new ServiceException("附件读取失败");
-        }
+        InputStream inputStream = fileStorageService.openStream("duty-assurance/" + attachment.getStoredName());
+        // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType
+        return AttachmentSecurityPolicy.applyDownloadHeaders(ResponseEntity.ok(), attachment.getFileName())
+                .body(new InputStreamResource(inputStream));
     }
 
     /** 保障任务建单时同步生成信息记录总账本镜像（source = ASSURANCE，sourceRefId = taskId）。 */

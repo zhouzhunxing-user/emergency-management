@@ -654,16 +654,11 @@ public class DutyDocumentService {
         } catch (org.springframework.dao.EmptyResultDataAccessException e) {
             throw new ServiceException("附件不存在或不在当前范围");
         }
-        java.nio.file.Path file = fileStorageService.load("duty-document/" + row.get("storedName"));
-        try {
-            java.io.InputStream inputStream = java.nio.file.Files.newInputStream(file);
-            // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType
-            return AttachmentSecurityPolicy
-                    .applyDownloadHeaders(org.springframework.http.ResponseEntity.ok(), String.valueOf(row.get("fileName")))
-                    .body(new org.springframework.core.io.InputStreamResource(inputStream));
-        } catch (java.io.IOException e) {
-            throw new ServiceException("附件读取失败");
-        }
+        java.io.InputStream inputStream = fileStorageService.openStream("duty-document/" + row.get("storedName"));
+        // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType
+        return AttachmentSecurityPolicy
+                .applyDownloadHeaders(org.springframework.http.ResponseEntity.ok(), String.valueOf(row.get("fileName")))
+                .body(new org.springframework.core.io.InputStreamResource(inputStream));
     }
 
     private java.nio.file.Path attachmentRoot() {

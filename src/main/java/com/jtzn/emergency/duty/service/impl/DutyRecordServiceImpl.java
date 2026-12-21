@@ -70,12 +70,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -652,15 +649,10 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
             throw new ServiceException("附件不存在");
         }
         assertReadableRecord(getRequired(attachment.getRecordId()));
-        Path file = fileStorageService.load("duty-record/" + attachment.getStoredName());
-        try {
-            InputStream inputStream = Files.newInputStream(file);
-            // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType（可能是 text/html）
-            return AttachmentSecurityPolicy.applyDownloadHeaders(ResponseEntity.ok(), attachment.getFileName())
-                    .body(new InputStreamResource(inputStream));
-        } catch (IOException e) {
-            throw new ServiceException("附件读取失败");
-        }
+        InputStream inputStream = fileStorageService.openStream("duty-record/" + attachment.getStoredName());
+        // 统一按扩展名映射安全媒体类型，不信任库里存的历史 contentType（可能是 text/html）
+        return AttachmentSecurityPolicy.applyDownloadHeaders(ResponseEntity.ok(), attachment.getFileName())
+                .body(new InputStreamResource(inputStream));
     }
 
     @Override

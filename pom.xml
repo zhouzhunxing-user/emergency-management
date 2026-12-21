@@ -24,6 +24,7 @@
         <dynamic-datasource.version>4.3.1</dynamic-datasource.version>
         <hutool.version>5.8.32</hutool.version>
         <lombok.version>1.18.34</lombok.version>
+        <minio.version>8.5.12</minio.version>
     </properties>
 
     <dependencies>
@@ -39,6 +40,11 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-security</artifactId>
+        </dependency>
+        <!-- Redis：作为缓存与会话共享的基础设施接入，业务暂未强依赖 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
         </dependency>
         <dependency>
             <groupId>io.jsonwebtoken</groupId>
@@ -109,6 +115,19 @@
             <artifactId>lombok</artifactId>
             <version>${lombok.version}</version>
             <scope>provided</scope>
+        </dependency>
+
+        <!-- 对象存储（MinIO / Silo，S3 兼容），附件按配置在本地磁盘与对象存储之间切换 -->
+        <dependency>
+            <groupId>io.minio</groupId>
+            <artifactId>minio</artifactId>
+            <version>${minio.version}</version>
+        </dependency>
+        <!-- 锁定 OkHttp 版本，避免与 MinIO SDK 传递依赖冲突 -->
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>okhttp</artifactId>
+            <version>4.12.0</version>
         </dependency>
 
         <!-- 数据库迁移 -->

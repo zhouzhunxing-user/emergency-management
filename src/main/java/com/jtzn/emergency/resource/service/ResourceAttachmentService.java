@@ -27,12 +27,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -155,15 +152,10 @@ public class ResourceAttachmentService {
             throw new ServiceException("附件不存在");
         }
         assertReadableBiz(attachment.getBizType(), attachment.getBizId());
-        Path file = fileStorageService.load("resource-attachments/" + attachment.getStoredName());
-        try {
-            InputStream inputStream = Files.newInputStream(file);
-            // 不再透传数据库里的客户端 contentType：按扩展名映射安全类型 + 防嗅探头
-            return AttachmentSecurityPolicy.applyDownloadHeaders(ResponseEntity.ok(), attachment.getFileName())
-                    .body(new InputStreamResource(inputStream));
-        } catch (IOException ex) {
-            throw new ServiceException("附件读取失败");
-        }
+        InputStream inputStream = fileStorageService.openStream("resource-attachments/" + attachment.getStoredName());
+        // 不再透传数据库里的客户端 contentType：按扩展名映射安全类型 + 防嗅探头
+        return AttachmentSecurityPolicy.applyDownloadHeaders(ResponseEntity.ok(), attachment.getFileName())
+                .body(new InputStreamResource(inputStream));
     }
 
     private void assertReadableBiz(String bizType, Long bizId) {

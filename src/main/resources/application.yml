@@ -7,7 +7,8 @@ spring:
   application:
     name: emergency-management
   profiles:
-    active: dev
+    # 默认本地开发；测试环境通过启动参数 SPRING_PROFILES_ACTIVE=test 切换
+    active: ${SPRING_PROFILES_ACTIVE:dev}
   jackson:
     time-zone: GMT+8
     date-format: yyyy-MM-dd HH:mm:ss
@@ -21,6 +22,14 @@ spring:
           username: ${EMERGENCY_DB_USERNAME:root}
           password: ${EMERGENCY_DB_PASSWORD:1qws!QWS}
           driver-class-name: com.mysql.cj.jdbc.Driver
+  # Redis 为预留基础设施，连接惰性建立，本机未启动 Redis 不影响 dev 启动
+  data:
+    redis:
+      host: ${EMERGENCY_REDIS_HOST:127.0.0.1}
+      port: ${EMERGENCY_REDIS_PORT:6379}
+      password: ${EMERGENCY_REDIS_PASSWORD:}
+      database: ${EMERGENCY_REDIS_DATABASE:0}
+      timeout: 3s
   flyway:
     enabled: true
     locations: classpath:db/migration
@@ -47,6 +56,9 @@ emergency:
     archive:
       enabled: ${EMERGENCY_AUDIT_ARCHIVE_ENABLED:true}
       keep-days: ${EMERGENCY_AUDIT_ARCHIVE_KEEP_DAYS:90}
+  # 附件存储：local 本地磁盘，minio 对象存储；测试环境在 application-test.yml 切到 minio
+  file:
+    storage-type: ${EMERGENCY_FILE_STORAGE:local}
   jwt:
     secret: ${EMERGENCY_JWT_SECRET:emg-jwt-secret-change-in-production-please-use-at-least-32-bytes}
     expiration: ${EMERGENCY_JWT_EXPIRATION:86400000}

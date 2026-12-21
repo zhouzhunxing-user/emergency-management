@@ -2,6 +2,14 @@ spring:
   flyway:
     # 本地库已到 V91，补做 V90 事件中心时允许乱序执行；生产库按版本顺序执行
     out-of-order: true
+  # 本地 Redis：连接开发机本机 6379，无密码
+  data:
+    redis:
+      host: ${EMERGENCY_REDIS_HOST:127.0.0.1}
+      port: ${EMERGENCY_REDIS_PORT:6379}
+      password: ${EMERGENCY_REDIS_PASSWORD:}
+      database: ${EMERGENCY_REDIS_DATABASE:0}
+      timeout: 3s
   datasource:
     dynamic:
       datasource:
@@ -38,4 +46,12 @@ emergency:
       E_SIGN: MOCK
       CROSS_PROVINCE_SHARE: MOCK
   file:
+    # dev 附件写入测试环境 MinIO 的独立桶 emergency-dev，与 test 的 emergency 桶隔离
+    storage-type: ${EMERGENCY_FILE_STORAGE:minio}
     upload-dir: ${EMERGENCY_UPLOAD_DIR:./uploads}
+    minio:
+      endpoint: ${EMERGENCY_MINIO_ENDPOINT:http://192.168.21.65:9000}
+      access-key: ${EMERGENCY_MINIO_ACCESS_KEY:minioadmin}
+      secret-key: ${EMERGENCY_MINIO_SECRET_KEY:Zbsk@135}
+      bucket: ${EMERGENCY_MINIO_BUCKET:emergency-dev}
+      region: ${EMERGENCY_MINIO_REGION:us-east-1}
