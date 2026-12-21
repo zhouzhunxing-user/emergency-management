@@ -175,19 +175,94 @@ public class SysOrgServiceImpl implements SysOrgService {
      */
     private void assertNoBusinessData(Long orgId) {
         List<String> tables = jdbc.queryForList(ORG_BIZ_TABLES_SQL, Map.of(), String.class);
-        if (tables == null) {
+        if (tables == null || tables.isEmpty()) {
             return;
         }
+        boolean hasUnmappedData = false;
         for (String table : tables) {
             Long count = jdbc.queryForObject(
                     "SELECT COUNT(*) FROM `" + table + "` WHERE org_id = :orgId AND deleted = 0",
                     new MapSqlParameterSource("orgId", orgId),
                     Long.class);
             if (count != null && count > 0) {
-                throw new ServiceException("该机构下存在业务数据（" + table + "），不能删除");
+                String label = BIZ_TABLE_LABELS.get(table);
+                if (label != null) {
+                    throw new ServiceException("该机构下存在" + label + "，不能删除");
+                }
+                hasUnmappedData = true;
             }
         }
+        if (hasUnmappedData) {
+            throw new ServiceException("该机构下存在相关业务数据，不能删除");
+        }
     }
+
+    /** 常用应急业务表到中文提示名的映射（按真实 Flyway 表名维护，避免向用户暴露内部表名） */
+    private static final Map<String, String> BIZ_TABLE_LABELS = Map.ofEntries(
+            Map.entry("emg_plan_doc", "应急预案"),
+            Map.entry("emg_plan_event", "应急事件"),
+            Map.entry("emg_plan_template", "预案模板"),
+            Map.entry("emg_plan_case", "历史案例"),
+            Map.entry("emg_plan_drill", "演练培训记录"),
+            Map.entry("emg_plan_basis_doc", "编制依据文档"),
+            Map.entry("emg_plan_disposal", "事件处置记录"),
+            Map.entry("emg_plan_attachment", "预案附件"),
+            Map.entry("emg_resource_warehouse", "物资仓库"),
+            Map.entry("emg_resource_material", "应急物资"),
+            Map.entry("emg_resource_category", "物资分类"),
+            Map.entry("emg_rescue_team", "应急队伍"),
+            Map.entry("emg_rescue_staff", "救援人员"),
+            Map.entry("emg_rescue_task", "救援任务"),
+            Map.entry("emg_staff_cert", "人员资质证书"),
+            Map.entry("emg_expert", "应急专家"),
+            Map.entry("emg_emergency_org", "应急联动单位"),
+            Map.entry("emg_transport_company", "运输企业"),
+            Map.entry("emg_transport_vehicle", "运输车辆"),
+            Map.entry("emg_transport_driver", "运输驾驶员"),
+            Map.entry("emg_knowledge_doc", "知识文献"),
+            Map.entry("emg_resource_stock_move", "出入库单"),
+            Map.entry("emg_resource_stock_check", "库存盘点单"),
+            Map.entry("emg_resource_transfer", "物资调拨单"),
+            Map.entry("emg_resource_share_record", "资源共享记录"),
+            Map.entry("emg_resource_share_rule", "资源共享规则"),
+            Map.entry("emg_resource_share_target", "资源共享单位"),
+            Map.entry("emg_resource_attachment", "资源附件"),
+            Map.entry("emg_eval_task", "评估任务"),
+            Map.entry("emg_eval_indicator_system", "评估指标体系"),
+            Map.entry("emg_eval_indicator", "评估指标"),
+            Map.entry("emg_eval_cost_item", "评估成本记录"),
+            Map.entry("emg_eval_loss_item", "灾害损失记录"),
+            Map.entry("emg_eval_reward", "评估奖惩建议"),
+            Map.entry("emg_eval_replay", "事件复盘记录"),
+            Map.entry("emg_eval_strategy", "策略评估方案"),
+            Map.entry("emg_eval_improvement", "评估改进单"),
+            Map.entry("emg_report", "专题报告"),
+            Map.entry("emg_duty_document", "收发文记录"),
+            Map.entry("emg_duty_patrol_plan", "巡查计划"),
+            Map.entry("emg_duty_patrol_task", "巡查任务"),
+            Map.entry("emg_duty_patrol_camera", "视频巡查点位"),
+            Map.entry("emg_duty_assurance_task", "保障任务"),
+            Map.entry("emg_duty_schedule", "值班排班"),
+            Map.entry("emg_duty_shift", "值班班次"),
+            Map.entry("emg_duty_group", "值班组"),
+            Map.entry("emg_duty_special_date", "特殊日期配置"),
+            Map.entry("emg_duty_attendance", "考勤记录"),
+            Map.entry("emg_duty_attendance_application", "考勤请假加班申请"),
+            Map.entry("emg_duty_attendance_device", "考勤设备"),
+            Map.entry("emg_duty_attendance_rule", "考勤规则"),
+            Map.entry("emg_duty_call", "值班通话记录"),
+            Map.entry("emg_duty_contact", "应急通讯录"),
+            Map.entry("emg_duty_handover", "交接班记录"),
+            Map.entry("emg_duty_complaint", "投诉建议"),
+            Map.entry("emg_duty_transfer_task", "转办交办任务"),
+            Map.entry("emg_duty_notice", "站内通知"),
+            Map.entry("emg_approval_instance", "审批单据"),
+            Map.entry("emg_approval_record", "审批记录"),
+            Map.entry("emg_approval_flow_def", "审批流程配置"),
+            Map.entry("emg_attachment", "通用附件"),
+            Map.entry("emg_template", "文档模板"),
+            Map.entry("emg_visual_region", "区域坐标配置")
+    );
 
     /** 查询所有带机构归属与逻辑删除字段的应急业务表 */
     private static final String ORG_BIZ_TABLES_SQL =

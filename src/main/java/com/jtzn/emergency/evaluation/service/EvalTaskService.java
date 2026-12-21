@@ -1641,13 +1641,10 @@ public class EvalTaskService {
 
     private String nextTaskNo(String type) {
         // 统一号段发号：task_no 全局唯一，按全局号段原子递增。
-        // 每次发号前先把号段下限与任务表本月已占用的最大序号对齐，避免预置/导入数据存在时从 001 重新撞号。
+        // 每次发号前先把号段下限与任务表本月已占用的最大序号（含已逻辑删除记录）对齐，避免撞号。
         String prefix = TYPE_PREFIX.get(type);
         String period = LocalDate.now(BUSINESS_ZONE).format(MONTH);
-        Integer existingMax = jdbc.queryForObject(
-                "SELECT COALESCE(MAX(CAST(SUBSTRING_INDEX(task_no, '-', -1) AS UNSIGNED)), 0) "
-                        + "FROM emg_eval_task WHERE task_no LIKE :pattern",
-                Map.of("pattern", prefix + "-" + period + "-%"), Integer.class);
+        Integer existingMax = taskMapper.selectMaxMonthlySeq(prefix + "-" + period + "-%");
         if (existingMax != null && existingMax > 0) {
             bizNoGenerator.raiseMonthlyFloor(prefix, 0L, existingMax);
         }

@@ -793,9 +793,10 @@ public class ApprovalEngineService {
         Long currentUserId = bizScope.userId();
         Set<String> userRoleCodes = loadCurrentUserRoleCodes();
 
-        // 计算全局待办红点数：含下级只读视图直接清零，本级视图只统计我可审批的 PENDING 实例
+        // 计算全局待办红点数：含下级监管或切换到下级单位只读视图直接清零，归属机构本级视图只统计我可审批的 PENDING 实例
         long todoCount = 0;
-        if (!bizScope.includeChildren()) {
+        boolean readOnly = isReadOnlyView();
+        if (!readOnly) {
             List<ApprovalInstance> localPending = instanceMapper.selectList(new LambdaQueryWrapper<ApprovalInstance>()
                     .eq(ApprovalInstance::getOrgId, currentOrgId)
                     .eq(ApprovalInstance::getStatus, STATUS_PENDING)
@@ -810,6 +811,9 @@ public class ApprovalEngineService {
                 .orderByDesc(ApprovalInstance::getInstanceId);
 
         if ("TODO".equals(normalizedScope)) {
+            if (readOnly) {
+                return emptyPage(safePage, safeSize, 0L, true);
+            }
             wrapper.eq(ApprovalInstance::getOrgId, currentOrgId)
                     .eq(ApprovalInstance::getStatus, STATUS_PENDING);
         } else if ("MINE".equals(normalizedScope)) {
@@ -824,7 +828,7 @@ public class ApprovalEngineService {
                             "AND action IN ('APPROVE', 'REJECT')",
                     Map.of("uid", currentUserId), Long.class);
             if (handledInstanceIds.isEmpty()) {
-                return emptyPage(safePage, safeSize, todoCount);
+                return emptyPage(safePage, safeSize, todoCount, readOnly);
             }
             wrapper.in(ApprovalInstance::getOrgId, readableOrgIds)
                     .in(ApprovalInstance::getInstanceId, handledInstanceIds);
@@ -864,7 +868,7 @@ public class ApprovalEngineService {
         Map<Long, String> orgNameMap = batchOrgNames(pageSlice);
         List<Map<String, Object>> rows = new ArrayList<>();
         for (ApprovalInstance inst : pageSlice) {
-            rows.add(toInstanceListRow(inst, currentUserId, userRoleCodes, orgNameMap));
+            rows.add(toInstanceListRow(inst, currentUserId, userRoleCodes, orgNameMap, readOnly));
         }
 
         Map<String, Object> res = new LinkedHashMap<>();
@@ -873,16 +877,16 @@ public class ApprovalEngineService {
         res.put("page", safePage);
         res.put("size", safeSize);
         res.put("todoCount", todoCount);
-        res.put("readOnly", bizScope.includeChildren());
+        res.put("readOnly", readOnly);
         return res;
     }
 
     /**
-     * 查询当前用户在本级机构的待审批数量（供侧边栏角标轻量轮询/刷新）。
-     * 上级监管含下级只读视角下不显示可办红点，返回 0。
+     * 查询当前用户在归属机构本级视图下的待审批数量（供侧边栏角标轻量轮询/刷新）。
+     * 含下级监管或切换到下级单位只读视角下不显示可办红点，返回 0。
      */
     public Map<String, Object> todoCount() {
-        boolean readOnly = bizScope.includeChildren();
+        boolean readOnly = isReadOnlyView();
         if (readOnly) {
             return Map.of("count", 0L, "readOnly", true);
         }
@@ -946,7 +950,7 @@ public class ApprovalEngineService {
             empty.put("rejectOpinionRequired", true);
             empty.put("isFinalStep", true);
             empty.put("summaryFields", List.of());
-            empty.put("readOnly", bizScope.includeChildren());
+            empty.put("readOnly", isReadOnlyView());
             return empty;
         }
         assertInstanceReadable(latest);
@@ -965,7 +969,7 @@ public class ApprovalEngineService {
         Map<String, String> labelCache = buildApproverLabelCache(instance.getOrgId());
         Long currentUserId = bizScope.userId();
         Set<String> userRoleCodes = loadCurrentUserRoleCodes();
-        boolean readOnly = bizScope.includeChildren();
+        boolean readOnly = isReadOnlyView();
         boolean isPending = STATUS_PENDING.equals(instance.getStatus());
         boolean canApprove = !readOnly && isPending && canApproveWithRoles(instance, currentUserId, userRoleCodes);
         boolean allowWithdraw = flow == null || Objects.equals(flow.getAllowWithdraw(), 1);
@@ -1023,7 +1027,7 @@ public class ApprovalEngineService {
         }
 
         Map<Long, String> orgNameMap = batchOrgNames(List.of(instance));
-        Map<String, Object> instView = toInstanceListRow(instance, currentUserId, userRoleCodes, orgNameMap);
+        Map<String, Object> instView = toInstanceListRow(instance, currentUserId, userRoleCodes, orgNameMap, readOnly);
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("instance", instView);
         if (flow == null) {
@@ -1085,7 +1089,7 @@ public class ApprovalEngineService {
     }
 
     private Map<String, Object> toInstanceListRow(ApprovalInstance inst, Long currentUserId, Set<String> roleCodes,
-                                                  Map<Long, String> orgNameMap) {
+                                                  Map<Long, String> orgNameMap, boolean readOnly) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("instanceId", inst.getInstanceId());
         row.put("orgId", inst.getOrgId());
@@ -1106,7 +1110,7 @@ public class ApprovalEngineService {
         row.put("createTime", inst.getCreateTime());
         row.put("updateTime", inst.getUpdateTime());
         row.put("finishedAt", inst.getFinishedAt());
-        boolean canHandle = !bizScope.includeChildren()
+        boolean canHandle = !readOnly
                 && STATUS_PENDING.equals(inst.getStatus())
                 && canApproveWithRoles(inst, currentUserId, roleCodes);
         row.put("canApprove", canHandle);
@@ -1460,15 +1464,20 @@ public class ApprovalEngineService {
         log.debug("未找到业务类型 {} 对应的 ApprovalLifecycleCallback，跳过业务状态回写", bizType);
     }
 
-    private Map<String, Object> emptyPage(int page, int size, long todoCount) {
+    private Map<String, Object> emptyPage(int page, int size, long todoCount, boolean readOnly) {
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("records", List.of());
         res.put("total", 0);
         res.put("page", page);
         res.put("size", size);
         res.put("todoCount", todoCount);
-        res.put("readOnly", bizScope.includeChildren());
+        res.put("readOnly", readOnly);
         return res;
+    }
+
+    /** 审批写操作仅允许在归属机构本级视图执行：含下级汇总或切换到下级单位均为只读。 */
+    private boolean isReadOnlyView() {
+        return bizScope.includeChildren() || !bizScope.isViewingHomeOrg();
     }
 
     private String normalizeBizType(String bizType) {

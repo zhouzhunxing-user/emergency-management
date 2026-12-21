@@ -67,11 +67,20 @@ public class ResourceAttachmentService {
 
     public List<Map<String, Object>> list(String bizType, Long bizId) {
         assertReadableBiz(bizType, bizId);
-        return attachmentMapper.selectList(new LambdaQueryWrapper<ResourceAttachment>()
-                        .eq(ResourceAttachment::getBizType, bizType)
-                        .eq(ResourceAttachment::getBizId, bizId)
-                        .orderByDesc(ResourceAttachment::getAttachmentId)).stream()
-                .map(this::toVO).toList();
+        List<ResourceAttachment> rows = attachmentMapper.selectList(new LambdaQueryWrapper<ResourceAttachment>()
+                .eq(ResourceAttachment::getBizType, bizType)
+                .eq(ResourceAttachment::getBizId, bizId)
+                .orderByDesc(ResourceAttachment::getAttachmentId));
+        java.util.Set<Long> uploaderIds = rows.stream()
+                .map(ResourceAttachment::getUploadedBy)
+                .filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet());
+        Map<Long, String> uploaderNames = uploaderIds.isEmpty()
+                ? java.util.Collections.emptyMap()
+                : userMapper.selectBatchIds(uploaderIds).stream()
+                        .collect(java.util.stream.Collectors.toMap(SysUser::getUserId,
+                                u -> u.getNickName() == null ? "" : u.getNickName(), (a, b) -> a));
+        return rows.stream().map(item -> toVO(item, uploaderNames)).toList();
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -258,7 +267,7 @@ public class ResourceAttachmentService {
         }
     }
 
-    private Map<String, Object> toVO(ResourceAttachment attachment) {
+    private Map<String, Object> toVO(ResourceAttachment attachment, Map<Long, String> uploaderNames) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("attachmentId", attachment.getAttachmentId());
         row.put("bizType", attachment.getBizType());
@@ -269,8 +278,8 @@ public class ResourceAttachmentService {
         row.put("createTime", attachment.getCreateTime() == null ? null
                 : attachment.getCreateTime().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
         if (attachment.getUploadedBy() != null) {
-            SysUser user = userMapper.selectById(attachment.getUploadedBy());
-            row.put("uploaderName", user == null ? null : user.getNickName());
+            String name = uploaderNames.get(attachment.getUploadedBy());
+            row.put("uploaderName", StringUtils.hasText(name) ? name : null);
         }
         row.put("canDelete", canDelete(attachment));
         return row;
