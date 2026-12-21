@@ -27,7 +27,6 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.InputStream;
-import java.nio.file.Paths;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -88,14 +87,6 @@ public class PlanAttachmentService {
         if (file.getSize() > maxBytes) {
             throw new ServiceException("单个附件不能超过 " + (maxBytes / 1024 / 1024) + "MB");
         }
-        String originalName = StringUtils.hasText(file.getOriginalFilename())
-                ? Paths.get(file.getOriginalFilename()).getFileName().toString() : "附件";
-        originalName = originalName.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
-        if (originalName.length() > 120) {
-            originalName = originalName.substring(originalName.length() - 120);
-        }
-        // 白名单与高危 MIME 校验必须在落盘之前，避免危险文件先写入磁盘再被拒绝
-        AttachmentSecurityPolicy.validateUpload(originalName, file.getContentType());
         FileStorageService.StoredFile stored = fileStorageService.store(file, "plan-attachments");
         String storedName = stored.storedName();
         PlanAttachment attachment = new PlanAttachment();
@@ -103,10 +94,10 @@ public class PlanAttachmentService {
         attachment.setBizType(bizType);
         attachment.setBizId(bizId);
         attachment.setCategory(StringUtils.hasText(category) ? category : "其他");
-        attachment.setFileName(originalName);
+        attachment.setFileName(stored.originalName());
         attachment.setStoredName(storedName);
-        attachment.setFileSize(file.getSize());
-        attachment.setContentType(file.getContentType());
+        attachment.setFileSize(stored.size());
+        attachment.setContentType(stored.contentType());
         attachment.setUploadedBy(support.userId());
         try {
             attachmentMapper.insert(attachment);

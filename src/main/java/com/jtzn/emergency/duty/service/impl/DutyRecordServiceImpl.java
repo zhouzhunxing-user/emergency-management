@@ -610,26 +610,13 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
         if (file.getSize() > maxAttachmentBytes) {
             throw new ServiceException("单个附件不能超过 " + (maxAttachmentBytes / 1024 / 1024) + "MB");
         }
-        String originalName = StringUtils.hasText(file.getOriginalFilename())
-                ? Paths.get(file.getOriginalFilename()).getFileName().toString() : "附件";
-        originalName = originalName.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
-        if (originalName.length() > 120) {
-            originalName = originalName.substring(originalName.length() - 120);
-        }
-        // 扩展名白名单 + 高危 MIME 拦截必须在落盘之前完成，避免绕过校验后留下危险文件
-        AttachmentSecurityPolicy.validateUpload(originalName, file.getContentType());
-        String suffix = "";
-        int dot = originalName.lastIndexOf('.');
-        if (dot >= 0) {
-            suffix = originalName.substring(dot);
-        }
         FileStorageService.StoredFile stored = fileStorageService.store(file, "duty-record");
         String storedName = stored.storedName();
         DutyRecordAttachment attachment = new DutyRecordAttachment();
-        attachment.setFileName(originalName);
+        attachment.setFileName(stored.originalName());
         attachment.setStoredName(storedName);
-        attachment.setFileSize(file.getSize());
-        attachment.setContentType(file.getContentType());
+        attachment.setFileSize(stored.size());
+        attachment.setContentType(stored.contentType());
         attachment.setUploadedBy(requireUserId());
         attachment.setCreateTime(LocalDateTime.now(BUSINESS_ZONE));
         try {

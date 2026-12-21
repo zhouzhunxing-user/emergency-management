@@ -64,6 +64,29 @@ public class FileStorageService {
      * @return 存储信息
      */
     public StoredFile store(MultipartFile file, String dir) {
+        return store(file, dir, false);
+    }
+
+    /**
+     * 保存图片到指定子目录：在通用校验之外追加图片扩展名与 MIME 双白名单（巡查现场照片等）。
+     *
+     * @param file 上传文件
+     * @param dir  子目录
+     * @return 存储信息
+     */
+    public StoredFile storeImage(MultipartFile file, String dir) {
+        return store(file, dir, true);
+    }
+
+    /**
+     * 统一入库前校验与写入：空文件、大小、文件名清洗、类型白名单只在这里维护一份。
+     *
+     * @param file      上传文件
+     * @param dir       子目录
+     * @param imageOnly 是否只允许图片
+     * @return 存储信息
+     */
+    private StoredFile store(MultipartFile file, String dir, boolean imageOnly) {
         if (file == null || file.isEmpty()) {
             throw new ServiceException("请选择要上传的文件");
         }
@@ -72,7 +95,11 @@ public class FileStorageService {
         }
         String originalName = sanitizeName(file.getOriginalFilename());
         // 白名单与高危 MIME 校验必须在写入存储之前，避免危险文件先落盘再被拒绝
-        AttachmentSecurityPolicy.validateUpload(originalName, file.getContentType());
+        if (imageOnly) {
+            AttachmentSecurityPolicy.validateImageUpload(originalName, file.getContentType());
+        } else {
+            AttachmentSecurityPolicy.validateUpload(originalName, file.getContentType());
+        }
         String storedName = UUID.randomUUID().toString().replace("-", "") + suffixOf(originalName);
         String relativePath = dir + "/" + storedName;
         // 落库与写入对象存储的 contentType 都用安全映射值，避免客户端上报的脏 MIME

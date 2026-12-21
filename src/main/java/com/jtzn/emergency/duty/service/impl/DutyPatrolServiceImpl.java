@@ -507,37 +507,21 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         if (file.getSize() > 5 * 1024 * 1024L) {
             throw new ServiceException("单张照片不能超过 5MB");
         }
-        String contentType = file.getContentType() == null ? "" : file.getContentType().toLowerCase();
-        if (!Set.of("image/jpeg", "image/png", "image/webp").contains(contentType)) {
-            throw new ServiceException("仅支持 JPG、PNG、WEBP 图片");
-        }
         long count = attachmentMapper.selectCount(new LambdaQueryWrapper<DutyPatrolAttachment>()
                 .eq(DutyPatrolAttachment::getTaskId, taskId));
         if (count >= 6) {
             throw new ServiceException("每个巡查任务最多上传 6 张照片");
         }
-        String originalName = StringUtils.hasText(file.getOriginalFilename())
-                ? Paths.get(file.getOriginalFilename()).getFileName().toString() : "现场照片";
-        originalName = originalName.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
-        if (originalName.length() > 120) {
-            originalName = originalName.substring(originalName.length() - 120);
-        }
-        // 双保险：MIME 白名单之外再校验扩展名，堵死「evil.html + 请求头伪造 image/png」绕过
-        AttachmentSecurityPolicy.validateImageUpload(originalName, file.getContentType());
-        String suffix = "";
-        int dot = originalName.lastIndexOf('.');
-        if (dot >= 0) {
-            suffix = originalName.substring(dot);
-        }
-        FileStorageService.StoredFile stored = fileStorageService.store(file, "duty-patrol");
+        // 图片扩展名与 MIME 双白名单统一在存储层校验，堵死「evil.html + 伪造 image/png」绕过
+        FileStorageService.StoredFile stored = fileStorageService.storeImage(file, "duty-patrol");
         String storedName = stored.storedName();
         DutyPatrolAttachment attachment = new DutyPatrolAttachment();
         attachment.setOrgId(task.getOrgId());
         attachment.setTaskId(taskId);
-        attachment.setFileName(originalName);
+        attachment.setFileName(stored.originalName());
         attachment.setStoredName(storedName);
-        attachment.setFileSize(file.getSize());
-        attachment.setContentType(contentType);
+        attachment.setFileSize(stored.size());
+        attachment.setContentType(stored.contentType());
         attachment.setUploadedBy(userId);
         try {
             attachmentMapper.insert(attachment);

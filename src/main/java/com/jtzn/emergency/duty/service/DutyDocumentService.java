@@ -595,23 +595,14 @@ public class DutyDocumentService {
         if (file.getSize() > maxAttachmentBytes) {
             throw new ServiceException("单个附件不能超过 " + (maxAttachmentBytes / 1024 / 1024) + "MB");
         }
-        String originalName = StringUtils.hasText(file.getOriginalFilename())
-                ? java.nio.file.Paths.get(file.getOriginalFilename()).getFileName().toString() : "附件";
-        originalName = originalName.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
-        if (originalName.length() > 120) originalName = originalName.substring(originalName.length() - 120);
-        // 扩展名白名单 + 高危 MIME 拦截必须在落盘之前完成
-        AttachmentSecurityPolicy.validateUpload(originalName, file.getContentType());
-        String suffix = "";
-        int dot = originalName.lastIndexOf('.');
-        if (dot >= 0) suffix = originalName.substring(dot);
         FileStorageService.StoredFile stored = fileStorageService.store(file, "duty-document");
         String storedName = stored.storedName();
         try {
             jdbc.update("INSERT INTO emg_duty_document_attachment(org_id,document_id,file_name,stored_name,file_size,content_type,uploaded_by,create_by,update_by)"
                             + " VALUES(:org,:doc,:name,:stored,:size,:type,:uid,:uid,:uid)",
                     new MapSqlParameterSource().addValue("org", p.orgId()).addValue("doc", id)
-                            .addValue("name", originalName).addValue("stored", storedName)
-                            .addValue("size", file.getSize()).addValue("type", file.getContentType())
+                            .addValue("name", stored.originalName()).addValue("stored", storedName)
+                            .addValue("size", stored.size()).addValue("type", stored.contentType())
                             .addValue("uid", p.userId()));
         } catch (RuntimeException ex) {
             // 附件表登记失败必须清理已落盘文件，避免孤儿文件堆积
