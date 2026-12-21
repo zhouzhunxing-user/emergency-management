@@ -116,8 +116,20 @@ public class ApprovalEngineService {
             effective.add(overrideMap.getOrDefault(def.getBizType(), def));
         }
 
-        List<Long> flowIds = effective.stream().map(ApprovalFlowDef::getFlowId).toList();
-        Map<Long, List<ApprovalFlowNode>> nodeMap = loadNodesByFlowIds(flowIds);
+        List<Long> allFlowIds = java.util.stream.Stream.concat(
+                        defaults.stream().map(ApprovalFlowDef::getFlowId),
+                        effective.stream().map(ApprovalFlowDef::getFlowId))
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        Map<Long, List<ApprovalFlowNode>> nodeMap = loadNodesByFlowIds(allFlowIds);
+        Map<String, String> defaultPermissionMap = new HashMap<>();
+        for (ApprovalFlowDef def : defaults) {
+            String defaultPerm = extractDefaultPermission(nodeMap.getOrDefault(def.getFlowId(), List.of()));
+            if (defaultPerm != null) {
+                defaultPermissionMap.put(def.getBizType(), defaultPerm);
+            }
+        }
         Map<String, String> approverLabelCache = buildApproverLabelCache(orgId);
 
         List<Map<String, Object>> result = new ArrayList<>();
@@ -132,6 +144,7 @@ public class ApprovalEngineService {
             row.put("enabled", flow.getEnabled());
             row.put("allowWithdraw", flow.getAllowWithdraw());
             row.put("remark", flow.getRemark());
+            row.put("defaultPermission", defaultPermissionMap.get(flow.getBizType()));
             row.put("customized", !Objects.equals(flow.getOrgId(), PLATFORM_DEFAULT_ORG_ID));
             row.put("updateTime", flow.getUpdateTime());
             row.put("nodes", nodes.stream().map(n -> toNodeView(n, approverLabelCache)).toList());
@@ -209,7 +222,10 @@ public class ApprovalEngineService {
             existing.setFlowName(StringUtils.hasText(req.getFlowName()) ? truncate(req.getFlowName(), 100) : baseDef.getFlowName());
             existing.setEnabled(enabled);
             existing.setAllowWithdraw(allowWithdraw);
-            existing.setRemark(truncate(req.getRemark(), 300));
+            String resolvedRemark = req.getRemark() != null
+                    ? truncate(req.getRemark(), 300)
+                    : (StringUtils.hasText(existing.getRemark()) ? existing.getRemark() : baseDef.getRemark());
+            existing.setRemark(resolvedRemark);
             existing.setUpdateBy(bizScope.userId());
             existing.setUpdateTime(now);
             flowDefMapper.updateById(existing);
@@ -227,7 +243,7 @@ public class ApprovalEngineService {
             created.setModuleName(baseDef.getModuleName());
             created.setEnabled(enabled);
             created.setAllowWithdraw(allowWithdraw);
-            created.setRemark(truncate(req.getRemark(), 300));
+            created.setRemark(req.getRemark() != null ? truncate(req.getRemark(), 300) : baseDef.getRemark());
             created.setCreateBy(bizScope.userId());
             created.setCreateTime(now);
             created.setUpdateBy(bizScope.userId());
@@ -261,6 +277,7 @@ public class ApprovalEngineService {
         syncPendingInstances(orgId, normalizedType, target.getFlowId(), target.getFlowId(), savedNodes, now);
 
         Map<String, String> labelCache = buildApproverLabelCache(orgId);
+        String defaultPermission = extractDefaultPermission(loadNodes(baseDef.getFlowId()));
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("flowId", target.getFlowId());
         result.put("orgId", target.getOrgId());
@@ -270,6 +287,7 @@ public class ApprovalEngineService {
         result.put("enabled", target.getEnabled());
         result.put("allowWithdraw", target.getAllowWithdraw());
         result.put("remark", target.getRemark());
+        result.put("defaultPermission", defaultPermission);
         result.put("customized", true);
         result.put("updateTime", target.getUpdateTime());
         result.put("nodes", savedNodes.stream().map(n -> toNodeView(n, labelCache)).toList());
@@ -1146,9 +1164,22 @@ public class ApprovalEngineService {
                 "SELECT perms, MIN(menu_name) AS menu_name FROM sys_menu " +
                         "WHERE deleted = 0 AND perms IS NOT NULL AND perms <> '' GROUP BY perms",
                 Map.of())) {
-            cache.put("PERMISSION:" + p.get("perms"), p.get("menu_name") + " (" + p.get("perms") + ")");
+            String perms = p.get("perms") == null ? "" : String.valueOf(p.get("perms"));
+            String menuName = p.get("menu_name") == null ? "" : String.valueOf(p.get("menu_name")).strip();
+            cache.put("PERMISSION:" + perms, StringUtils.hasText(menuName) ? menuName : perms);
         }
         return cache;
+    }
+
+    private String extractDefaultPermission(List<ApprovalFlowNode> nodes) {
+        if (nodes == null || nodes.isEmpty()) {
+            return null;
+        }
+        return nodes.stream()
+                .filter(n -> "PERMISSION".equalsIgnoreCase(n.getApproverType()) && StringUtils.hasText(n.getApproverValue()))
+                .map(n -> n.getApproverValue().strip())
+                .findFirst()
+                .orElse(null);
     }
 
     private boolean canCurrentUserApprove(ApprovalInstance instance) {
