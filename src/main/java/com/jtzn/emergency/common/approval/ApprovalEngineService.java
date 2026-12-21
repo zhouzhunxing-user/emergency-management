@@ -208,6 +208,10 @@ public class ApprovalEngineService {
                 }
                 if ("USER".equals(type)) {
                     validateOrgUser(orgId, n.getApproverValue().trim(), i + 1);
+                } else if ("ROLE".equals(type)) {
+                    validateOrgRole(orgId, n.getApproverValue().trim(), i + 1);
+                } else if ("PERMISSION".equals(type)) {
+                    validateOrgPermission(orgId, n.getApproverValue().trim(), i + 1);
                 }
             }
         }
@@ -326,7 +330,7 @@ public class ApprovalEngineService {
     }
 
     /**
-     * 审批节点设计器下拉候选项：角色、本机构人员、常见审批权限码。
+     * 审批节点设计器下拉候选项：严格限定本单位启用角色、本单位人员及本单位已授权审批权限。
      *
      * @return 候选项字典
      */
@@ -334,23 +338,33 @@ public class ApprovalEngineService {
         Long orgId = bizScope.currentOrgId();
         List<Map<String, Object>> roles = jdbc.queryForList(
                 "SELECT role_code AS value, role_name AS label FROM sys_role " +
-                        "WHERE deleted = 0 AND status = 1 ORDER BY role_id",
-                Map.of());
+                        "WHERE org_id = :orgId AND deleted = 0 AND status = 1 ORDER BY role_id",
+                Map.of("orgId", orgId));
         List<Map<String, Object>> users = jdbc.queryForList(
                 "SELECT CAST(user_id AS CHAR) AS value, nick_name AS label, username " +
                         "FROM sys_user WHERE org_id = :orgId AND deleted = 0 AND status = 1 ORDER BY user_id",
                 Map.of("orgId", orgId));
         List<Map<String, Object>> permissions = jdbc.queryForList(
                 "SELECT m.perms AS value, " +
-                        "CONCAT(MIN(CASE WHEN p.menu_name IS NOT NULL AND p.menu_name <> '' " +
-                        "THEN CONCAT(p.menu_name, ' / ', m.menu_name) ELSE m.menu_name END), ' (', m.perms, ')') AS label " +
+                        "MIN(CASE WHEN COALESCE(po.menu_name, p.menu_name) IS NOT NULL " +
+                        "AND COALESCE(po.menu_name, p.menu_name) <> '' " +
+                        "THEN CONCAT(COALESCE(po.menu_name, p.menu_name), ' / ', COALESCE(o.menu_name, m.menu_name)) " +
+                        "ELSE COALESCE(o.menu_name, m.menu_name) END) AS label " +
                         "FROM sys_menu m " +
+                        "LEFT JOIN sys_org_menu_override o ON o.menu_id = m.menu_id AND o.org_id = :orgId " +
                         "LEFT JOIN sys_menu p ON p.menu_id = m.parent_id AND p.deleted = 0 " +
-                        "WHERE m.deleted = 0 AND m.perms IS NOT NULL AND m.perms <> '' " +
+                        "LEFT JOIN sys_org_menu_override po ON po.menu_id = p.menu_id AND po.org_id = :orgId " +
+                        "WHERE m.deleted = 0 AND COALESCE(o.status, m.status) = 1 " +
+                        "AND m.perms IS NOT NULL AND m.perms <> '' " +
                         "AND (m.perms LIKE '%approve%' OR m.perms LIKE '%review%' OR m.perms LIKE '%accept%' " +
                         "OR m.perms LIKE '%confirm%' OR m.perms LIKE '%audit%') " +
+                        "AND EXISTS (" +
+                        "    SELECT 1 FROM sys_role_menu rm " +
+                        "    JOIN sys_role r ON r.role_id = rm.role_id AND r.deleted = 0 AND r.status = 1 " +
+                        "    WHERE rm.menu_id = m.menu_id AND r.org_id = :orgId" +
+                        ") " +
                         "GROUP BY m.perms ORDER BY m.perms",
-                Map.of());
+                Map.of("orgId", orgId));
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("roles", roles);
         res.put("users", users);
@@ -1152,7 +1166,8 @@ public class ApprovalEngineService {
     private Map<String, String> buildApproverLabelCache(Long orgId) {
         Map<String, String> cache = new HashMap<>();
         for (Map<String, Object> r : jdbc.queryForList(
-                "SELECT role_code, role_name FROM sys_role WHERE deleted = 0", Map.of())) {
+                "SELECT role_code, role_name FROM sys_role WHERE org_id = :orgId AND deleted = 0",
+                Map.of("orgId", orgId))) {
             cache.put("ROLE:" + r.get("role_code"), String.valueOf(r.get("role_name")));
         }
         for (Map<String, Object> u : jdbc.queryForList(
@@ -1161,9 +1176,10 @@ public class ApprovalEngineService {
             cache.put("USER:" + u.get("user_id"), String.valueOf(u.get("nick_name")));
         }
         for (Map<String, Object> p : jdbc.queryForList(
-                "SELECT perms, MIN(menu_name) AS menu_name FROM sys_menu " +
-                        "WHERE deleted = 0 AND perms IS NOT NULL AND perms <> '' GROUP BY perms",
-                Map.of())) {
+                "SELECT m.perms, MIN(COALESCE(o.menu_name, m.menu_name)) AS menu_name FROM sys_menu m " +
+                        "LEFT JOIN sys_org_menu_override o ON o.menu_id = m.menu_id AND o.org_id = :orgId " +
+                        "WHERE m.deleted = 0 AND m.perms IS NOT NULL AND m.perms <> '' GROUP BY m.perms",
+                Map.of("orgId", orgId))) {
             String perms = p.get("perms") == null ? "" : String.valueOf(p.get("perms"));
             String menuName = p.get("menu_name") == null ? "" : String.valueOf(p.get("menu_name")).strip();
             cache.put("PERMISSION:" + perms, StringUtils.hasText(menuName) ? menuName : perms);
@@ -1304,6 +1320,26 @@ public class ApprovalEngineService {
         }
     }
 
+    private void validateOrgRole(Long orgId, String roleCode, int stepNo) {
+        Integer cnt = jdbc.queryForObject(
+                "SELECT COUNT(1) FROM sys_role WHERE org_id = :orgId AND role_code = :roleCode AND deleted = 0 AND status = 1",
+                Map.of("orgId", orgId, "roleCode", roleCode), Integer.class);
+        if (cnt == null || cnt <= 0) {
+            throw new ServiceException("第 " + stepNo + " 步指定的审批角色不存在或不属于当前机构");
+        }
+    }
+
+    private void validateOrgPermission(Long orgId, String perms, int stepNo) {
+        Integer cnt = jdbc.queryForObject(
+                "SELECT COUNT(1) FROM sys_menu m " +
+                        "LEFT JOIN sys_org_menu_override o ON o.menu_id = m.menu_id AND o.org_id = :orgId " +
+                        "WHERE m.deleted = 0 AND COALESCE(o.status, m.status) = 1 AND m.perms = :perms",
+                Map.of("orgId", orgId, "perms", perms), Integer.class);
+        if (cnt == null || cnt <= 0) {
+            throw new ServiceException("第 " + stepNo + " 步指定的审批权限不存在或在当前机构已停用");
+        }
+    }
+
     /**
      * 流程编辑或恢复默认时同步在途 PENDING 实例，避免删除旧节点后出现步骤条空白、总步数错位或孤立 flowId。
      */
@@ -1389,7 +1425,7 @@ public class ApprovalEngineService {
             case "ROLE" -> jdbc.queryForList(
                     "SELECT DISTINCT u.user_id FROM sys_user u " +
                             "JOIN sys_user_role ur ON ur.user_id = u.user_id " +
-                            "JOIN sys_role r ON r.role_id = ur.role_id AND r.deleted = 0 AND r.status = 1 " +
+                            "JOIN sys_role r ON r.role_id = ur.role_id AND r.org_id = :orgId AND r.deleted = 0 AND r.status = 1 " +
                             "WHERE u.org_id = :orgId AND u.deleted = 0 AND u.status = 1 AND r.role_code = :roleCode",
                     Map.of("orgId", orgId, "roleCode", approverValue.trim()), Long.class);
             case "USER" -> {

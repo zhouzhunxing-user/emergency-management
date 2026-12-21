@@ -45,10 +45,12 @@ public interface DutyNoticeMapper extends BaseMapper<DutyNotice> {
     @Select("""
             SELECT DISTINCT u.user_id FROM sys_user u
             JOIN sys_user_role ur ON ur.user_id = u.user_id
-            JOIN sys_role r ON r.role_id = ur.role_id AND r.status = 1 AND r.deleted = 0
+            JOIN sys_role r ON r.role_id = ur.role_id AND r.org_id = #{orgId} AND r.status = 1 AND r.deleted = 0
             JOIN sys_role_menu rm ON rm.role_id = ur.role_id
-            JOIN sys_menu m ON m.menu_id = rm.menu_id AND m.status = 1 AND m.deleted = 0
-            WHERE u.org_id = #{orgId} AND u.status = 1 AND u.deleted = 0 AND m.perms = #{perms}
+            JOIN sys_menu m ON m.menu_id = rm.menu_id AND m.deleted = 0
+            LEFT JOIN sys_org_menu_override o ON o.menu_id = m.menu_id AND o.org_id = #{orgId}
+            WHERE u.org_id = #{orgId} AND u.status = 1 AND u.deleted = 0
+              AND COALESCE(o.status, m.status) = 1 AND m.perms = #{perms}
             """)
     List<Long> selectUserIdsByPermission(@Param("orgId") Long orgId, @Param("perms") String perms);
 
