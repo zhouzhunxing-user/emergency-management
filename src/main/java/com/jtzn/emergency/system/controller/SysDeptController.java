@@ -37,9 +37,9 @@ public class SysDeptController {
         return ApiResult.ok(deptService.tree(orgId));
     }
 
-    /** 部门选项 */
+    /** 部门选项：普通业务角色读取本机构范围内部门下拉，不要求系统管理菜单权限 */
     @GetMapping("/options")
-    @PreAuthorize("hasAnyAuthority('sys:dept:list', 'sys:user:list')")
+    @PreAuthorize("isAuthenticated()")
     public ApiResult<List<DeptOption>> options(@RequestParam Long orgId) {
         return ApiResult.ok(deptService.options(orgId));
     }

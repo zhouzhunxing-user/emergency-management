@@ -116,8 +116,8 @@ public class EvalLossService {
     public record ActionRequest(String note) {
     }
 
-    public record RewardRequest(String kind, String targetType, String targetName, String deed, String basis,
-                                String measure) {
+    public record RewardRequest(String kind, String targetType, Long targetId, String targetName, String deed,
+                                String basis, String measure) {
     }
 
     public record RewardAdjustRequest(String measure, String basis, String note) {
@@ -798,6 +798,7 @@ public class EvalLossService {
         reward.setOrgId(task.getOrgId());
         reward.setKind(request.kind());
         reward.setTargetType(request.targetType());
+        reward.setTargetId(request.targetId());
         reward.setTargetName(request.targetName().strip());
         reward.setDeed(request.deed().strip());
         reward.setBasis(trim(request.basis(), 500, true));
@@ -818,6 +819,7 @@ public class EvalLossService {
         validateReward(request.kind(), request.targetType(), request.targetName(), request.deed());
         reward.setKind(request.kind());
         reward.setTargetType(request.targetType());
+        reward.setTargetId(request.targetId());
         reward.setTargetName(request.targetName().strip());
         reward.setDeed(request.deed().strip());
         reward.setBasis(trim(request.basis(), 500, true));

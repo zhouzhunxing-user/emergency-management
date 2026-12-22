@@ -80,6 +80,26 @@ public class SysOrgServiceImpl implements SysOrgService {
     }
 
     @Override
+    public List<Map<String, Object>> options() {
+        List<SysOrg> orgs = orgMapper.selectList(new LambdaQueryWrapper<SysOrg>()
+                .eq(SysOrg::getStatus, 1)
+                .orderByAsc(SysOrg::getSortOrder)
+                .orderByAsc(SysOrg::getOrgId));
+        List<Long> readable = orgDataScope.readableOrgIds();
+        if (readable != null) {
+            Set<Long> allowed = new HashSet<>(readable);
+            orgs = orgs.stream().filter(org -> allowed.contains(org.getOrgId())).toList();
+        }
+        return orgs.stream().map(org -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("orgId", org.getOrgId());
+            row.put("orgName", org.getOrgName());
+            row.put("parentId", org.getParentId());
+            return row;
+        }).toList();
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public void add(SysOrgRequest request) {
         throw new ServiceException("机构由系统统一维护，不支持手工创建");

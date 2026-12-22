@@ -358,7 +358,22 @@ public class EvalTaskService {
     }
 
     public List<Map<String, Object>> objects(String evalType, String keyword) {
+        return objects(evalType, keyword, false);
+    }
+
+    /**
+     * 评估对象候选：事件类对象可在服务端直接排除本机构已评估（非取消）事件，
+     * 避免前端在分页列表里过滤导致漏选或重复选。
+     *
+     * @param evalType         评估类型
+     * @param keyword          关键词
+     * @param excludeEvaluated 是否排除本机构已评估事件
+     * @return 对象候选
+     */
+    public List<Map<String, Object>> objects(String evalType, String keyword, Boolean excludeEvaluated) {
         String key = keyword == null ? "" : keyword.strip();
+        boolean skipEvaluated = EVENT_TYPES.contains(evalType) && Boolean.TRUE.equals(excludeEvaluated);
+        Set<Long> evaluatedEventIds = skipEvaluated ? evaluatedEventIds(evalType) : Set.of();
         List<Map<String, Object>> rows = new ArrayList<>();
         if ("SYSTEM".equals(evalType) || "CAPABILITY".equals(evalType)) {
             orgMapper.selectList(new LambdaQueryWrapper<SysOrg>()
@@ -381,11 +396,29 @@ public class EvalTaskService {
                             .eq(PlanEvent::getStatus, "CLOSED")
                             .eq(PlanEvent::getIsHistory, 0)
                             .orderByDesc(PlanEvent::getClosedAt)).stream()
+                    .filter(item -> evaluatedEventIds.isEmpty() || !evaluatedEventIds.contains(item.getEventId()))
                     .filter(item -> key.isEmpty() || contains(item.getTitle(), key)
                             || contains(item.getEventNo(), key))
                     .forEach(item -> rows.add(object("EVENT", item.getEventId(), item.getTitle(), item.getEventNo())));
         }
         return rows;
+    }
+
+    /**
+     * 本机构指定评估类型下已建任务的已评估事件ID（取消任务不计入，可重新发起）。
+     *
+     * @param evalType 评估类型
+     * @return 事件ID集合
+     */
+    private Set<Long> evaluatedEventIds(String evalType) {
+        return taskMapper.selectList(new LambdaQueryWrapper<EvalTask>()
+                        .eq(EvalTask::getOrgId, bizScope.currentOrgId())
+                        .eq(EvalTask::getEvalType, evalType)
+                        .ne(EvalTask::getStatus, "CANCELLED")
+                        .isNotNull(EvalTask::getEventId)).stream()
+                .map(EvalTask::getEventId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
     }
 
     public Map<String, Object> detail(Long taskId) {

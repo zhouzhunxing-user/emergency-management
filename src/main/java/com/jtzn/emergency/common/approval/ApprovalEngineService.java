@@ -72,7 +72,7 @@ public class ApprovalEngineService {
             Map.entry("KNOWLEDGE_DOC", "知识文献审核"),
             Map.entry("STOCK_MOVE", "物资出入库审批"),
             Map.entry("STOCK_CHECK", "物资盘点审批"),
-            Map.entry("STOCK_TRANSFER", "物资跨机构调拨审批"),
+            Map.entry("STOCK_TRANSFER", "物资调拨审批"),
             Map.entry("EVAL_REPORT", "评估报告审核")
     );
 

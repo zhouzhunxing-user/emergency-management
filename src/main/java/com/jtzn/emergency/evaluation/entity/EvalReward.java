@@ -31,6 +31,9 @@ public class EvalReward extends BaseEntity {
     private String kind;
     /** UNIT/PERSON */
     private String targetType;
+    /** 关联机构/部门/人员ID（手工录入为NULL） */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long targetId;
     private String targetName;
     private String deed;
     @TableField(updateStrategy = FieldStrategy.ALWAYS)

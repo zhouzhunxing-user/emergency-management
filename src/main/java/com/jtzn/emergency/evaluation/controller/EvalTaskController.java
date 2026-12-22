@@ -57,8 +57,9 @@ public class EvalTaskController {
     @GetMapping("/objects")
     @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<List<Map<String, Object>>> objects(@RequestParam String evalType,
-                                                        @RequestParam(required = false) String keyword) {
-        return ApiResult.ok(taskService.objects(evalType, keyword));
+                                                        @RequestParam(required = false) String keyword,
+                                                        @RequestParam(required = false) Boolean excludeEvaluated) {
+        return ApiResult.ok(taskService.objects(evalType, keyword, excludeEvaluated));
     }
 
     @PostMapping

@@ -858,7 +858,7 @@ public class ResourceMaterialService {
                     .fromStatus("DRAFT")
                     .applicantId(request.getApplicantId())
                     .applicantName(request.getOperator())
-                    .routePath("/resource/materials?tab=move")
+                    .routePath("/resource/materials?tab=move&moveId=" + request.getMoveId())
                     .remark(request.getNote())
                     .build());
             autoApproved = inst != null && ApprovalEngineService.STATUS_APPROVED.equals(inst.getStatus());
@@ -1416,11 +1416,12 @@ public class ResourceMaterialService {
                     .bizType("STOCK_TRANSFER")
                     .bizId(request.getTransferId())
                     .bizNo(request.getTransferNo())
-                    .bizTitle("物资调拨 · " + material.getMaterialName())
+                    .bizTitle((Objects.equals(fromOrg, toOrg) ? "本机构内调拨 · " : "跨机构调拨 · ")
+                            + material.getMaterialName())
                     .fromStatus("DRAFT")
                     .applicantId(request.getApplicantId())
                     .applicantName(request.getApplicant())
-                    .routePath("/resource/materials?tab=transfer")
+                    .routePath("/resource/materials?tab=transfer&transferId=" + request.getTransferId())
                     .remark(request.getReason())
                     .build());
             autoApproved = inst != null && ApprovalEngineService.STATUS_APPROVED.equals(inst.getStatus());
@@ -2076,7 +2077,7 @@ public class ResourceMaterialService {
                     .fromStatus("DRAFT")
                     .applicantId(support.userId())
                     .applicantName(support.userName())
-                    .routePath("/resource/materials?tab=check")
+                    .routePath("/resource/materials?tab=check&checkId=" + check.getCheckId())
                     .remark(check.getNote())
                     .build());
             autoApproved = inst != null && ApprovalEngineService.STATUS_APPROVED.equals(inst.getStatus());
@@ -2353,7 +2354,8 @@ public class ResourceMaterialService {
                 .bizType("STOCK_TRANSFER")
                 .bizId(transfer.getTransferId())
                 .bizNo(transfer.getTransferNo())
-                .bizTitle("跨机构调拨 " + transfer.getQuantity() + " 件")
+                .bizTitle((Objects.equals(transfer.getFromOrgId(), transfer.getToOrgId())
+                        ? "本机构内调拨 " : "跨机构调拨 ") + transfer.getQuantity() + " 件")
                 .fromStatus(fromStatus)
                 .toStatus(toStatus)
                 .operatorId(support.userId())

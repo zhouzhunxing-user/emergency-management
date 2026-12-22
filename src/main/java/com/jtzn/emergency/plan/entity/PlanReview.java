@@ -30,6 +30,8 @@ public class PlanReview extends BaseEntity {
     private String reviewType;
     private Long eventId;
     private Long disposalId;
+    /** 关联应急专家库ID：从专家库选择时写入，手工录入专家姓名时为空 */
+    private Long expertId;
     private String expertName;
     private String expertField;
     /** 指导人所在上级机构ID */

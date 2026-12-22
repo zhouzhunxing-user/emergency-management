@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 机构管理接口。
@@ -27,6 +28,13 @@ public class SysOrgController {
 
     @Resource
     private SysOrgService orgService;
+
+    /** 机构只读脱敏选项：供普通业务角色渲染机构下拉，仅返回基础字段 */
+    @GetMapping("/options")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<List<Map<String, Object>>> options() {
+        return ApiResult.ok(orgService.options());
+    }
 
     /** 机构树 */
     @GetMapping("/tree")

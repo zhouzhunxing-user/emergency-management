@@ -24,6 +24,7 @@ import com.jtzn.emergency.resource.entity.RescueStaff;
 import com.jtzn.emergency.resource.entity.RescueTask;
 import com.jtzn.emergency.resource.entity.RescueTeam;
 import com.jtzn.emergency.resource.entity.ResourceMaterial;
+import com.jtzn.emergency.resource.entity.ResourceWarehouse;
 import com.jtzn.emergency.resource.mapper.RescueStaffMapper;
 import com.jtzn.emergency.resource.mapper.RescueTeamMapper;
 import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
@@ -59,6 +60,8 @@ public class PlanTemplateService {
     private final com.jtzn.emergency.resource.mapper.RescueTaskMapper taskMapper;
     private final PlanSupport support;
     private final com.jtzn.emergency.system.mapper.SysOrgMapper orgMapper;
+    private final com.jtzn.emergency.resource.mapper.ResourceWarehouseMapper warehouseMapper;
+    private final com.jtzn.emergency.system.mapper.SysDeptMapper deptMapper;
 
     public List<PlanTemplate> list(String keyword, String eventType, String status) {
         String key = keyword == null ? "" : keyword.strip();
@@ -108,6 +111,11 @@ public class PlanTemplateService {
      */
     public Map<String, Object> linkOptions() {
         Long orgId = support.currentOrgId();
+        // 仓库名一次批量装载，物资下拉直接带「仓库名 + 实时库存」，避免同名多仓分不清且零 N+1
+        Map<Long, String> warehouseNames = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
+                        .eq(ResourceWarehouse::getOrgId, orgId)).stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        ResourceWarehouse::getWarehouseId, ResourceWarehouse::getWarehouseName, (a, b) -> a));
         List<Map<String, Object>> materials = materialMapper.selectList(new LambdaQueryWrapper<ResourceMaterial>()
                         .eq(ResourceMaterial::getOrgId, orgId)
                         .eq(ResourceMaterial::getStatus, 1)).stream()
@@ -116,6 +124,10 @@ public class PlanTemplateService {
                     row.put("materialId", item.getMaterialId());
                     row.put("materialName", item.getMaterialName());
                     row.put("unit", item.getUnit());
+                    row.put("warehouseId", item.getWarehouseId());
+                    row.put("warehouseName", item.getWarehouseId() == null ? null
+                            : warehouseNames.get(item.getWarehouseId()));
+                    row.put("quantity", item.getQuantity());
                     return row;
                 }).toList();
         List<RescueTeam> teams = teamMapper.selectList(new LambdaQueryWrapper<RescueTeam>()
@@ -154,6 +166,13 @@ public class PlanTemplateService {
         result.put("materials", materials);
         result.put("staff", staff);
         result.put("teams", teamRows);
+        // 任务「责任单位」下拉同时需要机构内设部门与应急队伍
+        result.put("departments", deptMapper.selectOptionsByOrgId(orgId).stream().map(item -> {
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("deptId", item.getDeptId());
+            row.put("deptName", item.getDeptName());
+            return row;
+        }).toList());
         return result;
     }
 

@@ -99,6 +99,7 @@ public class PlanEventService {
     private final ResourceLedgerService resourceLedgerService;
     private final PlanSupport support;
     private final EventOutcomeMapper outcomeMapper;
+    private final com.jtzn.emergency.resource.mapper.EmergencyExpertMapper expertMapper;
     private final com.jtzn.emergency.system.mapper.SysOrgMapper orgMapper;
     private final EmergencyOrgLinkMapper orgLinkMapper;
     private final DutyRecordMapper dutyRecordMapper;
@@ -243,11 +244,18 @@ public class PlanEventService {
         entity.setTitle(request.getTitle().strip());
         entity.setCategory(request.getCategory().strip());
         entity.setEventType(request.getEventType());
-        if (StringUtils.hasText(request.getLevel()) && !Objects.equals(request.getLevel(), entity.getLevel())) {
+        // 事件级别与影响程度允许清空：显式传空白串表示取消已确认级别，来源同步置空
+        if (request.getLevel() != null && request.getLevel().isBlank()) {
+            entity.setLevel(null);
+            entity.setLevelSource(null);
+        } else if (StringUtils.hasText(request.getLevel()) && !Objects.equals(request.getLevel(), entity.getLevel())) {
             entity.setLevel(request.getLevel());
             entity.setLevelSource("人工确认");
         }
-        if (StringUtils.hasText(request.getImpactDegree())
+        if (request.getImpactDegree() != null && request.getImpactDegree().isBlank()) {
+            entity.setImpactDegree(null);
+            entity.setImpactSource(null);
+        } else if (StringUtils.hasText(request.getImpactDegree())
                 && !Objects.equals(request.getImpactDegree(), entity.getImpactDegree())) {
             entity.setImpactDegree(request.getImpactDegree());
             entity.setImpactSource("人工确认");
@@ -1193,6 +1201,7 @@ public class PlanEventService {
         review.setEventId(event.getEventId());
         PlanDisposal disposal = disposalByEvent(event.getEventId());
         review.setDisposalId(disposal == null ? null : disposal.getDisposalId());
+        review.setExpertId(resolveExpertId(event.getOrgId(), request.getExpertId()));
         review.setExpertName(request.getExpertName());
         review.setExpertField(request.getExpertField());
         review.setScore(request.getScore());
@@ -1203,6 +1212,24 @@ public class PlanEventService {
                 request.getExpertName() + " 评价 " + (request.getScore() == null ? "" : request.getScore() + " 分：")
                         + request.getOpinion(), request.getExpertName());
         return review.getReviewId();
+    }
+
+    /**
+     * 校验专家库关联：有值时必须是本机构存在的专家，手工录入姓名时返回 null。
+     *
+     * @param orgId    事件归属机构
+     * @param expertId 专家库ID
+     * @return 可持久化的专家库ID
+     */
+    private Long resolveExpertId(Long orgId, Long expertId) {
+        if (expertId == null) {
+            return null;
+        }
+        var expert = expertMapper.selectById(expertId);
+        if (expert == null || !Objects.equals(expert.getOrgId(), orgId)) {
+            throw new ServiceException("所选专家不在本机构专家库中");
+        }
+        return expertId;
     }
 
     /**

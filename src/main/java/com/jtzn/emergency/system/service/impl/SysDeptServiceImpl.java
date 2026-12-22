@@ -62,6 +62,7 @@ public class SysDeptServiceImpl implements SysDeptService {
 
     @Override
     public List<DeptOption> options(Long orgId) {
+        // 机构可读范围校验：越界机构直接拒绝，避免普通业务角色探测其他机构部门
         checkOrg(orgId);
         return deptMapper.selectOptionsByOrgId(orgId);
     }

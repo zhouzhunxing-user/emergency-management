@@ -78,9 +78,12 @@ public class DutyDocumentService {
             + " AND (:type IS NULL OR d.document_type=:type) AND (:status IS NULL OR d.status=:status)"
             + " AND (:keyword IS NULL OR d.document_no LIKE :keyword OR d.title LIKE :keyword OR d.content LIKE :keyword OR d.counterparty_unit LIKE :keyword)";
 
-    private static final String ACK_CLAUSE = " AND d.status='DISTRIBUTED' AND EXISTS ("
+    private static final String ACK_CLAUSE = " AND ("
+            + "(d.status='DISTRIBUTED' AND EXISTS ("
             + "SELECT 1 FROM emg_duty_document_recipient r2 WHERE r2.document_id=d.document_id"
-            + " AND r2.user_id=:uid AND r2.received_at IS NULL AND r2.deleted=0)";
+            + " AND r2.user_id=:uid AND r2.received_at IS NULL AND r2.deleted=0))"
+            + " OR EXISTS (SELECT 1 FROM emg_duty_document_org_dispatch o2 WHERE o2.target_document_id=d.document_id"
+            + " AND o2.to_org_id=d.org_id AND o2.status='SENT' AND o2.deleted=0))";
 
     /**
      * 批量查询收发文当前状态，供交接单事项回显使用。
@@ -166,7 +169,13 @@ public class DutyDocumentService {
         doc.put("versions", jdbc.queryForList("SELECT version_id versionId,version,status,title,change_name changeName,create_time createTime FROM emg_duty_document_version WHERE document_id=:id AND org_id=:orgId AND deleted=0 ORDER BY version_id DESC", params));
         doc.put("timeline", jdbc.queryForList("SELECT action,actor_name actorName,remark,from_status fromStatus,to_status toStatus,create_time createTime FROM emg_duty_document_log WHERE document_id=:id AND org_id=:orgId AND deleted=0 ORDER BY log_id", params));
         // 发文视角：跨机构下发清单与各机构签收进度
-        doc.put("orgDispatches", jdbc.queryForList("SELECT dispatch_id dispatchId,to_org_id toOrgId,to_org_name toOrgName,target_document_id targetDocumentId,status,ack_by_name ackByName,ack_at ackAt,ack_remark ackRemark FROM emg_duty_document_org_dispatch WHERE document_id=:id AND deleted=0 ORDER BY dispatch_id", params));
+        List<Map<String, Object>> orgDispatches = jdbc.queryForList("SELECT dispatch_id dispatchId,to_org_id toOrgId,to_org_name toOrgName,target_document_id targetDocumentId,status,ack_by_name ackByName,ack_at ackAt,ack_remark ackRemark FROM emg_duty_document_org_dispatch WHERE document_id=:id AND deleted=0 ORDER BY dispatch_id", params);
+        doc.put("orgDispatches", orgDispatches);
+        // 详情抽屉标题用「已签收数/总数」：与列表口径一致，按跨机构下发清单回填
+        doc.put("orgDispatchCount", orgDispatches.size());
+        doc.put("orgAckCount", orgDispatches.stream()
+                .filter(item -> "ACKNOWLEDGED".equals(item.get("status")))
+                .count());
         // 收文视角：本收文对应的跨机构下发回执
         Object sourceDocumentId = doc.get("sourceDocumentId");
         if (sourceDocumentId instanceof Number) {
@@ -575,8 +584,9 @@ public class DutyDocumentService {
      * @return 目标机构可用文号
      */
     private String uniqueTargetDocumentNo(Long toOrgId, String sourceNo, long sourceDocId) {
+        // 唯一键 uk_duty_document_no (org_id, document_no) 不含 deleted，查重必须包含已逻辑删除行
         Long exists = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM emg_duty_document WHERE org_id=:orgId AND document_no=:no AND deleted=0",
+                "SELECT COUNT(*) FROM emg_duty_document WHERE org_id=:orgId AND document_no=:no",
                 new MapSqlParameterSource().addValue("orgId", toOrgId).addValue("no", sourceNo), Long.class);
         if (exists == null || exists == 0) {
             return sourceNo;
@@ -617,7 +627,9 @@ public class DutyDocumentService {
             throw new ServiceException("该跨机构来文已签收或无需跨机构回执");
         }
         String ackRemark = safeRemark == null ? "确认跨机构签收" : safeRemark;
-        logByOperator(p.orgId(), id, p.userId(), actorName, "ACKNOWLEDGE_ORG", "APPROVED", "APPROVED", ackRemark);
+        // 跨机构签收只改下发回执状态，收文本体状态保持不变，日志须记录真实当前状态
+        String currentStatus = String.valueOf(doc.get("status"));
+        logByOperator(p.orgId(), id, p.userId(), actorName, "ACKNOWLEDGE_ORG", currentStatus, currentStatus, ackRemark);
         long sourceDocId = ((Number) sourceIdValue).longValue();
         Object sourceOrgValue = doc.get("sourceOrgId");
         Long sourceOrgId = sourceOrgValue instanceof Number sn ? sn.longValue() : null;
