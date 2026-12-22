@@ -5,7 +5,7 @@ import com.jtzn.emergency.duty.entity.DutyPatrolAttachment;
 import org.apache.ibatis.annotations.Mapper;
 
 /**
- * 巡查现场照片附件数据访问
+ * 巡查截图/佐证图片附件数据访问
  */
 @Mapper
 public interface DutyPatrolAttachmentMapper extends BaseMapper<DutyPatrolAttachment> {

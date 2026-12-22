@@ -80,7 +80,7 @@ public class FileStorageService {
     }
 
     /**
-     * 保存图片到指定子目录：在通用校验之外追加图片扩展名与 MIME 双白名单（巡查现场照片等）。
+     * 保存图片到指定子目录：在通用校验之外追加图片扩展名与 MIME 双白名单（巡查截图/佐证图片等）。
      *
      * @param file 上传文件
      * @param dir  子目录

@@ -60,30 +60,6 @@ public interface DutyPatrolService {
     List<DutyPatrolCameraVO> cameras();
 
     /**
-     * 可读机构范围内的现场巡查标准点位。
-     *
-     * @return 标准点位列表
-     */
-    List<com.jtzn.emergency.duty.entity.DutyPatrolPoint> points();
-
-    /**
-     * 新增或修改本机构标准巡查点位。
-     *
-     * @param pointId 点位ID，新增为空
-     * @param request 点位信息
-     * @return 保存后的点位
-     */
-    com.jtzn.emergency.duty.entity.DutyPatrolPoint savePoint(
-            Long pointId, com.jtzn.emergency.duty.entity.DutyPatrolPoint request);
-
-    /**
-     * 逻辑删除本机构标准巡查点位。
-     *
-     * @param pointId 点位ID
-     */
-    void deletePoint(Long pointId);
-
-    /**
      * 新增或修改本机构视频巡查点位。
      *
      * @param cameraId 视频点位ID，新增为空
@@ -114,7 +90,7 @@ public interface DutyPatrolService {
     DutyPatrolTaskVO complete(Long taskId, DutyPatrolCompleteRequest request);
 
     /**
-     * 查询巡查任务现场照片。
+     * 查询巡查任务巡查截图/佐证图片。
      *
      * @param taskId 巡查任务ID
      * @return 照片列表
@@ -122,7 +98,7 @@ public interface DutyPatrolService {
     List<DutyPatrolAttachmentVO> attachments(Long taskId);
 
     /**
-     * 上传巡查现场照片。
+     * 上传巡查截图/佐证图片。
      *
      * @param taskId 巡查任务ID
      * @param file   图片文件
@@ -131,7 +107,7 @@ public interface DutyPatrolService {
     Long uploadAttachment(Long taskId, MultipartFile file);
 
     /**
-     * 下载巡查现场照片。
+     * 下载巡查截图/佐证图片。
      *
      * @param attachmentId 附件ID
      * @return 文件流

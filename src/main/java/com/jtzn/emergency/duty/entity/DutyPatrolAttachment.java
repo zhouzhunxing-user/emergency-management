@@ -9,7 +9,7 @@ import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
 
 /**
- * 巡查任务现场照片附件，对应表 emg_duty_patrol_attachment
+ * 巡查任务巡查截图/佐证图片附件，对应表 emg_duty_patrol_attachment
  */
 @TableName("emg_duty_patrol_attachment")
 @Data

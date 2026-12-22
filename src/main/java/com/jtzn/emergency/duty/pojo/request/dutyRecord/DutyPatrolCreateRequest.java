@@ -13,12 +13,9 @@ import java.time.LocalDateTime;
 @Data
 public class DutyPatrolCreateRequest {
 
-    /** 巡查点位：选择标准点位时可不填，临时地点必填 */
+    /** 巡查点位：由所选视频点位自动带出，无需前端传入 */
     @Size(max = 200)
     private String pointName;
-
-    /** 标准巡查点位ID；现场巡查选择标准点位时传入 */
-    private Long pointId;
 
     /** 巡查内容 */
     @Size(max = 300)
@@ -29,7 +26,8 @@ public class DutyPatrolCreateRequest {
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime planTime;
 
-    /** 视频任务可选择本级摄像机；空值为普通巡查。 */
+    /** 本级视频点位（摄像点位）：必选，巡查点位名称由该点位自动带出。 */
+    @NotNull(message = "请选择视频点位")
     private Long cameraId;
 
     /** 责任人ID（可选，留空时由当班值班员认领执行） */

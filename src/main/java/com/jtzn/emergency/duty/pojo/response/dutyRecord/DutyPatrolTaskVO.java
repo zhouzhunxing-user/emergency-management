@@ -18,9 +18,6 @@ public class DutyPatrolTaskVO {
     /** 巡查点位 */
     private String pointName;
 
-    /** 关联标准巡查点位ID */
-    private Long pointId;
-
     /** 所属班次ID */
     private Long shiftId;
 

@@ -44,6 +44,7 @@ public class OperationLogRouteResolver {
         ROUTES.put("/emgDutyDocument", new String[]{"信息记录", "收发文"});
         ROUTES.put("/emgDutyDirectory", new String[]{"通信受理", "通讯录"});
         ROUTES.put("/emgDutyComplaint", new String[]{"通信受理", "投诉工单"});
+        ROUTES.put("/emgDutyPatrol/cameras", new String[]{"日常巡查", "视频点位"});
         ROUTES.put("/emgDutyPatrol", new String[]{"日常巡查", "巡查任务"});
         ROUTES.put("/emgDutyAttendance/registry/people", new String[]{"考勤管理", "人员台账"});
         ROUTES.put("/emgDutyAttendance/registry/devices", new String[]{"考勤管理", "设备台账"});

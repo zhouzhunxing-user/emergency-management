@@ -16,8 +16,7 @@ import java.time.LocalTime;
 public record DutyPatrolPlanRequest(
         @NotBlank @Size(max = 100) String planName,
         @Size(max = 200) String pointName,
-        Long pointId,
-        @Positive Long cameraId,
+        @NotNull(message = "请选择视频点位") @Positive Long cameraId,
         @NotBlank @Size(max = 2000) String checklist,
         @NotNull Long ownerId,
         @NotBlank @Pattern(regexp = "DAILY|WEEKLY") String frequency,

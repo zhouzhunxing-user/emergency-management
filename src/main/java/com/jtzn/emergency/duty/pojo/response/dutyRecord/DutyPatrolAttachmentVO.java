@@ -6,7 +6,7 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 /**
- * 巡查任务现场照片附件响应
+ * 巡查任务巡查截图/佐证图片附件响应
  */
 @Data
 public class DutyPatrolAttachmentVO {

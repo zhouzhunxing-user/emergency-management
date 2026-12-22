@@ -120,39 +120,6 @@ public class DutyPatrolController {
         return ApiResult.ok(dutyPatrolService.cameras());
     }
 
-    /**
-     * 标准巡查点位列表：本级可写，含下级时只读可见。
-     *
-     * @return 标准点位列表
-     */
-    @GetMapping("/points")
-    @PreAuthorize("hasAnyAuthority('emg:duty:patrol:list', 'emg:duty:patrol:create', "
-            + "'emg:config:duty:patrol:edit')")
-    public ApiResult<List<com.jtzn.emergency.duty.entity.DutyPatrolPoint>> points() {
-        return ApiResult.ok(dutyPatrolService.points());
-    }
-
-    @PostMapping("/points")
-    @PreAuthorize("hasAnyAuthority('emg:duty:patrol:create', 'emg:config:duty:patrol:edit')")
-    public ApiResult<com.jtzn.emergency.duty.entity.DutyPatrolPoint> createPoint(
-            @RequestBody com.jtzn.emergency.duty.entity.DutyPatrolPoint request) {
-        return ApiResult.ok(dutyPatrolService.savePoint(null, request));
-    }
-
-    @PutMapping("/points/{id}")
-    @PreAuthorize("hasAnyAuthority('emg:duty:patrol:create', 'emg:config:duty:patrol:edit')")
-    public ApiResult<com.jtzn.emergency.duty.entity.DutyPatrolPoint> updatePoint(
-            @PathVariable Long id, @RequestBody com.jtzn.emergency.duty.entity.DutyPatrolPoint request) {
-        return ApiResult.ok(dutyPatrolService.savePoint(id, request));
-    }
-
-    @DeleteMapping("/points/{id}")
-    @PreAuthorize("hasAnyAuthority('emg:duty:patrol:create', 'emg:config:duty:patrol:edit')")
-    public ApiResult<Void> deletePoint(@PathVariable Long id) {
-        dutyPatrolService.deletePoint(id);
-        return ApiResult.ok();
-    }
-
     @PostMapping("/cameras")
     @PreAuthorize("hasAnyAuthority('emg:duty:patrol:create', 'emg:config:duty:patrol:edit')")
     public ApiResult<com.jtzn.emergency.duty.entity.DutyPatrolCamera> createCamera(
@@ -194,7 +161,7 @@ public class DutyPatrolController {
     }
 
     /**
-     * 查询巡查任务现场照片
+     * 查询巡查任务巡查截图/佐证图片
      *
      * @param taskId 巡查任务ID
      * @return 照片列表
@@ -206,7 +173,7 @@ public class DutyPatrolController {
     }
 
     /**
-     * 上传巡查现场照片
+     * 上传巡查截图/佐证图片
      *
      * @param taskId 巡查任务ID
      * @param file   图片文件
@@ -219,7 +186,7 @@ public class DutyPatrolController {
     }
 
     /**
-     * 下载巡查现场照片
+     * 下载巡查截图/佐证图片
      *
      * @param attachmentId 附件ID
      * @return 文件流
