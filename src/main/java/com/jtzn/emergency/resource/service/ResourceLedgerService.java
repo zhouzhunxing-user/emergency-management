@@ -27,6 +27,7 @@ import com.jtzn.emergency.resource.entity.EmergencyOrgLink;
 import com.jtzn.emergency.resource.entity.RescueStaff;
 import com.jtzn.emergency.resource.entity.RescueTask;
 import com.jtzn.emergency.resource.entity.RescueTeam;
+import com.jtzn.emergency.resource.entity.ResourceWarehouse;
 import com.jtzn.emergency.resource.entity.StaffCert;
 import com.jtzn.emergency.resource.entity.TransportCompany;
 import com.jtzn.emergency.resource.entity.TransportDriver;
@@ -82,11 +83,11 @@ public class ResourceLedgerService {
 
     private static final Set<String> AUDIT_TYPES = Set.of("org", "team", "staff", "expert", "company", "vehicle", "driver");
     private static final List<String> ORG_IMPORT_HEADER = List.of("机构名称", "机构类型", "统一社会信用代码", "地址",
-            "联系电话", "负责人", "负责人职务", "核心职能", "覆盖范围", "事件类型", "人员规模");
+            "联系电话", "负责人", "负责人职务", "核心职能", "覆盖范围", "事件类型", "人员规模", "挂载仓库");
     private static final List<String> STAFF_HEADER = List.of("姓名", "性别", "出生年月", "联系电话", "岗位",
             "人员状态", "所属队伍", "身份证号");
     private static final List<String> VEHICLE_HEADER = List.of("车牌号", "车辆类型", "载重能力", "所属企业", "驾驶员",
-            "车辆状态", "当前位置", "保险到期", "年检到期");
+            "车辆状态", "当前位置", "保险到期", "年检到期", "挂载仓库");
     private static final int MAX_IMPORT_ROWS = 200;
     /** 业务时区：台账可用性判定与导出日期统一按东八区 */
     private static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Shanghai");
@@ -200,7 +201,7 @@ public class ResourceLedgerService {
         String key = keyword == null ? "" : keyword.strip();
         return key.isEmpty() ? list : list.stream()
                 .filter(item -> contains(item.getTeamName(), key) || contains(item.getLeader(), key)
-                        || contains(item.getWarehouseName(), key)).toList();
+                        || contains(item.getLocation(), key) || contains(item.getWarehouseName(), key)).toList();
     }
 
     public List<Map<String, Object>> listStaff(Long teamId, String keyword, String certState) {
@@ -1371,6 +1372,9 @@ public class ResourceLedgerService {
             request.setOrgId(support.currentOrgId());
             request.setAuditStatus(auditStatusOnCreate("company"));
             request.setAuditNote(null);
+            // 经纬度已收敛到仓库锚点，不再写入废弃坐标列
+            request.setLongitude(null);
+            request.setLatitude(null);
             companyMapper.insert(request);
             afterCreateAudit("company", request.getCompanyId(), request.getAuditStatus(), request.getCompanyName());
             return request.getCompanyId();
@@ -1385,8 +1389,6 @@ public class ResourceLedgerService {
                 .set(TransportCompany::getContact, request.getContact())
                 .set(TransportCompany::getPhone, request.getPhone())
                 .set(TransportCompany::getAddress, request.getAddress())
-                .set(TransportCompany::getLongitude, request.getLongitude())
-                .set(TransportCompany::getLatitude, request.getLatitude())
                 .set(TransportCompany::getVehicleCount, request.getVehicleCount())
                 .set(TransportCompany::getDriverCount, request.getDriverCount())
                 .set(TransportCompany::getAuditStatus, auditStatusOnEdit("company", entity.getAuditStatus()))
@@ -1922,7 +1924,8 @@ public class ResourceLedgerService {
                 csv.writeLine(safe(item.getOrgName()), safe(item.getOrgType()), safe(item.getCreditCode()),
                         safe(item.getAddress()), safe(item.getPhone()), safe(item.getLeader()),
                         safe(item.getLeaderTitle()), safe(item.getDuties()), safe(item.getCoverage()),
-                        safe(item.getEventTypes()), String.valueOf(item.getStaffCount() == null ? 0 : item.getStaffCount()));
+                        safe(item.getEventTypes()), String.valueOf(item.getStaffCount() == null ? 0 : item.getStaffCount()),
+                        csvText(item.getWarehouseName()));
             }
         }
         return "\uFEFF" + output;
@@ -1961,16 +1964,22 @@ public class ResourceLedgerService {
             }
             var reader = CsvUtil.getReader(CsvReadConfig.defaultConfig().setSkipEmptyRows(true));
             var data = reader.read(new StringReader(text));
-            if (data.getRowCount() == 0
-                    || !ORG_IMPORT_HEADER.equals(data.getRow(0).getRawList().stream().map(String::strip).toList())) {
+            if (data.getRowCount() == 0) {
+                throw new ServiceException("机构导入表头不正确，请先下载模板");
+            }
+            List<String> headerCells = data.getRow(0).getRawList().stream().map(String::strip).toList();
+            boolean withWarehouse = ORG_IMPORT_HEADER.equals(headerCells);
+            boolean legacy = ORG_IMPORT_HEADER.subList(0, ORG_IMPORT_HEADER.size() - 1).equals(headerCells);
+            if (!withWarehouse && !legacy) {
                 throw new ServiceException("机构导入表头不正确，请先下载模板");
             }
             if (data.getRowCount() < 2 || data.getRowCount() > MAX_IMPORT_ROWS + 1) {
                 throw new ServiceException("每次导入须含 1 至 200 个机构");
             }
+            Map<String, Long> enabledWarehouseIds = withWarehouse ? enabledWarehouseNameMap() : Map.of();
             for (int i = 1; i < data.getRowCount(); i++) {
                 CsvRow row = data.getRow(i);
-                if (row.size() != ORG_IMPORT_HEADER.size()) {
+                if (row.size() != headerCells.size()) {
                     throw new ServiceException("第 " + (i + 1) + " 行：列数不正确");
                 }
                 List<String> cells = row.getRawList().stream().map(String::strip).toList();
@@ -1992,6 +2001,16 @@ public class ResourceLedgerService {
                     entity.setStaffCount(cells.get(10).isEmpty() ? 0 : Integer.valueOf(cells.get(10)));
                 } catch (NumberFormatException ex) {
                     throw new ServiceException("第 " + (i + 1) + " 行：人员规模须填数字");
+                }
+                if (withWarehouse) {
+                    String warehouseName = cells.size() > 11 ? cells.get(11) : "";
+                    if (!warehouseName.isEmpty()) {
+                        Long warehouseId = enabledWarehouseIds.get(warehouseName);
+                        if (warehouseId == null) {
+                            throw new ServiceException("第 " + (i + 1) + " 行：挂载仓库不存在或已停用");
+                        }
+                        entity.setWarehouseId(warehouseId);
+                    }
                 }
                 entity.setOrgId(support.currentOrgId());
                 entity.setAuditStatus("PENDING");
@@ -2122,7 +2141,8 @@ public class ResourceLedgerService {
                         safe(companies.getOrDefault(item.getCompanyId(), "")), safe(item.getDriver()),
                         vehicleStatusText(item.getVehicleStatus()), safe(item.getLocation()),
                         item.getInsuranceExpire() == null ? "" : item.getInsuranceExpire().toString(),
-                        item.getInspectionExpire() == null ? "" : item.getInspectionExpire().toString());
+                        item.getInspectionExpire() == null ? "" : item.getInspectionExpire().toString(),
+                        csvText(item.getWarehouseName()));
             }
         }
         return "\uFEFF" + output;
@@ -2145,10 +2165,13 @@ public class ResourceLedgerService {
     @Transactional(rollbackFor = Exception.class)
     public int importVehicles(MultipartFile file) {
         support.assertLocalWrite();
-        List<CsvRow> rows = readCsv(file, VEHICLE_HEADER, "车辆");
+        CsvTable table = readCsvWithOptionalTail(file, VEHICLE_HEADER, "车辆");
+        List<CsvRow> rows = table.rows();
+        boolean withWarehouse = table.withTail();
         Map<String, Long> companyIds = companyMapper.selectList(new LambdaQueryWrapper<TransportCompany>()
                         .eq(TransportCompany::getOrgId, support.currentOrgId())).stream()
                 .collect(Collectors.toMap(TransportCompany::getCompanyName, TransportCompany::getCompanyId, (a, b) -> a));
+        Map<String, Long> enabledWarehouseIds = withWarehouse ? enabledWarehouseNameMap() : Map.of();
         int count = 0;
         for (CsvRow row : rows) {
             long line = row.getOriginalLineNumber() + 1;
@@ -2171,8 +2194,19 @@ public class ResourceLedgerService {
                     throw new ServiceException("第 " + line + " 行：所属企业不存在");
                 }
             }
+            Long warehouseId = null;
+            if (withWarehouse) {
+                String warehouseName = cells.size() > 9 ? cells.get(9) : "";
+                if (!warehouseName.isEmpty()) {
+                    warehouseId = enabledWarehouseIds.get(warehouseName);
+                    if (warehouseId == null) {
+                        throw new ServiceException("第 " + line + " 行：挂载仓库不存在或已停用");
+                    }
+                }
+            }
             TransportVehicle vehicle = new TransportVehicle();
             vehicle.setOrgId(support.currentOrgId());
+            vehicle.setWarehouseId(warehouseId);
             vehicle.setPlate(plate);
             vehicle.setVehicleType(type);
             vehicle.setCapacity(cells.get(2));
@@ -2187,6 +2221,69 @@ public class ResourceLedgerService {
             count++;
         }
         return count;
+    }
+
+    /**
+     * 读取 CSV 并兼容末尾追加可选列的旧模板（旧表头为完整表头去掉最后一列）。
+     *
+     * @param file   CSV 文件
+     * @param header 新表头（末尾为可选列）
+     * @param label  业务名称
+     * @return 解析结果（是否带可选列）
+     */
+    private CsvTable readCsvWithOptionalTail(MultipartFile file, List<String> header, String label) {
+        if (file == null || file.isEmpty() || file.getSize() > 512 * 1024) {
+            throw new ServiceException("请选择不超过 512KB 的 CSV 文件");
+        }
+        try {
+            String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(file.getBytes())).toString();
+            if (text.startsWith("\uFEFF")) {
+                text = text.substring(1);
+            }
+            var reader = CsvUtil.getReader(CsvReadConfig.defaultConfig().setSkipEmptyRows(true));
+            var data = reader.read(new StringReader(text));
+            if (data.getRowCount() == 0) {
+                throw new ServiceException(label + "导入表头不正确，请先下载模板");
+            }
+            List<String> headerCells = data.getRow(0).getRawList().stream().map(String::strip).toList();
+            boolean withTail = header.equals(headerCells);
+            boolean legacy = header.subList(0, header.size() - 1).equals(headerCells);
+            if (!withTail && !legacy) {
+                throw new ServiceException(label + "导入表头不正确，请先下载模板");
+            }
+            if (data.getRowCount() < 2 || data.getRowCount() > MAX_IMPORT_ROWS + 1) {
+                throw new ServiceException("每次导入须含 1 至 200 条" + label);
+            }
+            List<CsvRow> rows = new ArrayList<>();
+            for (int i = 1; i < data.getRowCount(); i++) {
+                CsvRow row = data.getRow(i);
+                if (row.size() != headerCells.size()) {
+                    throw new ServiceException("第 " + (i + 1) + " 行：列数不正确");
+                }
+                rows.add(row);
+            }
+            return new CsvTable(rows, withTail);
+        } catch (IOException | IORuntimeException ex) {
+            throw new ServiceException("无法读取文件，请使用 UTF-8 编码的 CSV 模板");
+        }
+    }
+
+    /** CSV 解析结果：是否包含末尾可选列。 */
+    private record CsvTable(List<CsvRow> rows, boolean withTail) {
+    }
+
+    /**
+     * 本机构启用仓库名称映射：导入台账挂载仓库时按名称精确匹配，零 N+1。
+     *
+     * @return 仓库名称 -> 仓库ID
+     */
+    private Map<String, Long> enabledWarehouseNameMap() {
+        return warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
+                        .eq(ResourceWarehouse::getOrgId, support.currentOrgId())
+                        .eq(ResourceWarehouse::getStatus, 1)).stream()
+                .filter(item -> item.getWarehouseName() != null)
+                .collect(Collectors.toMap(ResourceWarehouse::getWarehouseName,
+                        ResourceWarehouse::getWarehouseId, (a, b) -> a));
     }
 
     private List<CsvRow> readCsv(MultipartFile file, List<String> header, String label) {

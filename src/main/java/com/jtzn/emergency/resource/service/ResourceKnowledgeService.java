@@ -2,6 +2,7 @@ package com.jtzn.emergency.resource.service;
 
 import cn.hutool.core.text.csv.CsvUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jtzn.emergency.common.attachment.AttachmentBizType;
 import com.jtzn.emergency.common.approval.ApprovalCommand;
 import com.jtzn.emergency.common.approval.ApprovalEngineService;
@@ -60,6 +61,8 @@ public class ResourceKnowledgeService {
     private static final int SCOPE_MAX = 950;
     /** 共享台账 target 列长度上限。 */
     private static final int TARGET_MAX = 200;
+    /** 共享物资ID列表列长度上限。 */
+    private static final int MATERIAL_IDS_MAX = 500;
 
     private final KnowledgeDocMapper docMapper;
     private final KnowledgeVersionMapper versionMapper;
@@ -494,9 +497,74 @@ public class ResourceKnowledgeService {
     }
 
     public List<ResourceShareRecord> listShareRecords() {
-        return shareRecordMapper.selectList(new LambdaQueryWrapper<ResourceShareRecord>()
-                .in(ResourceShareRecord::getOrgId, support.readableOrgIds())
-                .orderByDesc(ResourceShareRecord::getCreateTime));
+        return listShareRecords("ALL");
+    }
+
+    /**
+     * 共享记录查询：按视角区分我发出的与我收到的，并批量回填发起机构名称。
+     *
+     * @param direction OUTBOUND-我发出的 / INBOUND-我收到的 / ALL-两者并集
+     * @return 共享记录列表
+     */
+    public List<ResourceShareRecord> listShareRecords(String direction) {
+        Set<Long> readable = support.readableOrgIds();
+        String dir = direction == null ? "" : direction.strip().toUpperCase();
+        LambdaQueryWrapper<ResourceShareRecord> wrapper = new LambdaQueryWrapper<>();
+        if ("OUTBOUND".equals(dir)) {
+            wrapper.in(ResourceShareRecord::getOrgId, readable);
+        } else if ("INBOUND".equals(dir)) {
+            wrapper.in(ResourceShareRecord::getTargetOrgId, readable);
+        } else {
+            wrapper.and(w -> w.in(ResourceShareRecord::getOrgId, readable)
+                    .or().in(ResourceShareRecord::getTargetOrgId, readable));
+        }
+        wrapper.orderByDesc(ResourceShareRecord::getCreateTime);
+        List<ResourceShareRecord> records = shareRecordMapper.selectList(wrapper);
+        Set<Long> orgIds = records.stream().map(ResourceShareRecord::getOrgId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toCollection(java.util.LinkedHashSet::new));
+        if (!orgIds.isEmpty()) {
+            List<SysOrg> orgs = sysOrgMapper.selectBatchIds(orgIds);
+            if (orgs != null) {
+                Map<Long, String> names = orgs.stream()
+                        .collect(Collectors.toMap(SysOrg::getOrgId, SysOrg::getOrgName, (a, b) -> a));
+                for (ResourceShareRecord record : records) {
+                    record.setOrgName(names.get(record.getOrgId()));
+                }
+            }
+        }
+        return records;
+    }
+
+    /**
+     * 接收机构确认接收平台内共享记录：仅目标机构本级可确认，且只允许从 SENT 抢占到 RECEIVED。
+     *
+     * @param recordId 共享记录ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void ackShareRecord(Long recordId) {
+        support.assertLocalWrite();
+        ResourceShareRecord record = recordId == null ? null : shareRecordMapper.selectById(recordId);
+        if (record == null) {
+            throw new ServiceException("共享记录不存在");
+        }
+        if (!Objects.equals(record.getTargetOrgId(), support.currentOrgId())) {
+            throw new ServiceException("仅接收机构可确认接收该共享记录");
+        }
+        if ("RECEIVED".equals(record.getRecordStatus())) {
+            throw new ServiceException("该共享记录已确认接收");
+        }
+        if (!"SENT".equals(record.getRecordStatus())) {
+            throw new ServiceException("仅已送达的平台内共享可确认接收");
+        }
+        int claimed = shareRecordMapper.update(null, new LambdaUpdateWrapper<ResourceShareRecord>()
+                .eq(ResourceShareRecord::getRecordId, recordId)
+                .eq(ResourceShareRecord::getRecordStatus, "SENT")
+                .set(ResourceShareRecord::getRecordStatus, "RECEIVED")
+                .set(ResourceShareRecord::getAckTime, LocalDateTime.now(BUSINESS_ZONE)));
+        if (claimed != 1) {
+            throw new ServiceException("该共享记录状态已变更，请刷新后重试");
+        }
     }
 
     /**
@@ -529,10 +597,12 @@ public class ResourceKnowledgeService {
         } else {
             StringWriter output = new StringWriter();
             try (var csv = CsvUtil.getWriter(output)) {
-                csv.writeLine("资源名称", "分类", "规格型号", "数量", "单位", "存放位置", "负责人", "联系方式");
+                csv.writeLine("资源名称", "分类", "规格型号", "总库存", "可调拨数量", "单位",
+                        "存放位置（仓库/货位）", "负责人", "联系方式");
                 for (Map<String, Object> row : rows) {
                     csv.writeLine(safe(row.get("materialName")), safe(row.get("categoryName")), safe(row.get("spec")),
-                            String.valueOf(row.get("quantity")), safe(row.get("unit")), safe(row.get("location")),
+                            String.valueOf(row.get("quantity")), String.valueOf(shareQtyOf(row)),
+                            safe(row.get("unit")), safe(shareLocationOf(row)),
                             safe(row.get("ownerName")), safe(row.get("ownerPhone")));
                 }
             }
@@ -720,9 +790,11 @@ public class ResourceKnowledgeService {
             ResourceShareRecord record = new ResourceShareRecord();
             record.setOrgId(support.currentOrgId());
             record.setTarget(truncate(targetName, TARGET_MAX));
+            record.setTargetOrgId(target.targetOrgId());
             record.setChannel(StringUtils.hasText(channel) ? channel.strip() : "业务版移动端");
             record.setShareMode("PUSH");
             record.setScope(shareScope(rows));
+            record.setMaterialIds(materialIdsOf(rows));
             record.setFormat("TEXT");
             record.setShareTime(LocalDateTime.now(BUSINESS_ZONE));
             record.setRecordStatus("PENDING");
@@ -794,7 +866,7 @@ public class ResourceKnowledgeService {
                     .orgId(targetOrgId)
                     .bizType("RESOURCE_SHARE")
                     .bizId(record.getRecordId())
-                    .bizPath("/resource/share")
+                    .bizPath("/resource/share?tab=records&direction=INBOUND")
                     .title(title)
                     .content(templateService.content(targetOrgId, "RESOURCE_SHARE_INCOMING", vars))
                     .dedupKey("RES_SHARE_IN:" + record.getRecordId())
@@ -823,8 +895,8 @@ public class ResourceKnowledgeService {
         for (int i = 0; i < rows.size(); i++) {
             Map<String, Object> row = rows.get(i);
             text.append(i + 1).append(". ").append(plain(row.get("materialName"))).append(' ')
-                    .append(plain(row.get("spec"))).append("：").append(plain(row.get("quantity")))
-                    .append(plain(row.get("unit"))).append("，存放于 ").append(plain(row.get("location")))
+                    .append(plain(row.get("spec"))).append("：").append(plain(shareQtyOf(row)))
+                    .append(plain(row.get("unit"))).append("，存放于 ").append(shareLocationOf(row))
                     .append("，负责人 ").append(plain(row.get("ownerName"))).append(' ')
                     .append(plain(row.get("ownerPhone"))).append('\n');
         }
@@ -845,11 +917,65 @@ public class ResourceKnowledgeService {
     }
 
     /**
+     * 共享位置：仓库名与货位组合展示，均空时给出「未标注」。
+     *
+     * @param row 物资行
+     * @return 展示文本
+     */
+    private String shareLocationOf(Map<String, Object> row) {
+        String warehouse = plain(row.get("warehouseName")).strip();
+        String location = plain(row.get("location")).strip();
+        boolean hasWarehouse = !warehouse.isEmpty() && !"—".equals(warehouse);
+        boolean hasLocation = !location.isEmpty();
+        if (hasWarehouse && hasLocation) {
+            return warehouse + " · " + location;
+        }
+        if (hasWarehouse) {
+            return warehouse;
+        }
+        return hasLocation ? location : "未标注";
+    }
+
+    /**
+     * 对外可共享数量：优先取可调拨量（库存刨除本级自留），缺失时回退库存总数。
+     *
+     * @param row 物资行
+     * @return 可共享数量
+     */
+    private Object shareQtyOf(Map<String, Object> row) {
+        Object transferable = row.get("transferableQty");
+        return transferable != null ? transferable : row.get("quantity");
+    }
+
+    /**
+     * 共享物资ID列表：按行去重逗号拼接，按列宽安全截断（不截断半个ID）。
+     *
+     * @param rows 物资行
+     * @return 逗号分隔ID
+     */
+    private String materialIdsOf(List<Map<String, Object>> rows) {
+        StringBuilder joined = new StringBuilder();
+        Set<String> seen = new java.util.LinkedHashSet<>();
+        for (Map<String, Object> row : rows) {
+            Object id = row.get("materialId");
+            if (id == null || !seen.add(String.valueOf(id))) {
+                continue;
+            }
+            String next = joined.length() == 0 ? String.valueOf(id) : "," + id;
+            if (joined.length() + next.length() > MATERIAL_IDS_MAX) {
+                break;
+            }
+            joined.append(next);
+        }
+        return joined.toString();
+    }
+
+    /**
      * 共享范围摘要：写入台账前按列宽安全截断，超长时改为「…等共 N 项」。
      */
     private String shareScope(List<Map<String, Object>> rows) {
         String text = rows.stream()
-                .map(row -> plain(row.get("materialName")) + " " + plain(row.get("quantity")) + plain(row.get("unit")))
+                .map(row -> plain(row.get("materialName")) + " " + plain(shareQtyOf(row)) + plain(row.get("unit")))
                 .collect(Collectors.joining("、"));
         if (text.length() <= SCOPE_MAX) {
             return text;

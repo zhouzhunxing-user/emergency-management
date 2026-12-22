@@ -209,6 +209,16 @@ public class ResourceMaterialService {
         if (!StringUtils.hasText(request.getWarehouseName())) {
             throw new ServiceException("仓库名称不能为空");
         }
+        if (request.getArea() != null && request.getArea().compareTo(ZERO) < 0) {
+            throw new ServiceException("仓库总面积不能小于0");
+        }
+        if (request.getUsedArea() != null && request.getUsedArea().compareTo(ZERO) < 0) {
+            throw new ServiceException("已用面积不能小于0");
+        }
+        if (request.getArea() != null && request.getUsedArea() != null
+                && request.getUsedArea().compareTo(request.getArea()) > 0) {
+            throw new ServiceException("已用面积不能大于仓库总面积");
+        }
         validateWarehouseCoordinate(request.getLongitude(), request.getLatitude());
         if (request.getWarehouseId() == null) {
             request.setOrgId(support.currentOrgId());
@@ -538,9 +548,6 @@ public class ResourceMaterialService {
         if (!categoryValid) {
             throw new ServiceException("物资分类不存在");
         }
-        if (request.getWarehouseId() != null) {
-            requireWarehouse(request.getWarehouseId());
-        }
         if (request.getMaterialId() == null
                 && (request.getQuantity() == null || request.getQuantity().compareTo(ZERO) < 0)) {
             throw new ServiceException("库存数量不能小于0");
@@ -565,6 +572,9 @@ public class ResourceMaterialService {
             throw new ServiceException("计量单位不能为空");
         }
         if (request.getMaterialId() == null) {
+            if (request.getWarehouseId() != null) {
+                requireWarehouse(request.getWarehouseId());
+            }
             request.setOrgId(support.currentOrgId());
             request.setDataSource("MANUAL");
             request.setStatus(Integer.valueOf(0).equals(request.getStatus()) ? 0 : 1);
@@ -578,6 +588,14 @@ public class ResourceMaterialService {
             return request.getMaterialId();
         }
         ResourceMaterial entity = requireMaterial(request.getMaterialId());
+        // 编辑保留已绑定仓库：仅校验归属当前机构，不因仓库已停用拦截；新增或变更绑定才要求启用仓库
+        if (request.getWarehouseId() != null) {
+            if (Objects.equals(request.getWarehouseId(), entity.getWarehouseId())) {
+                requireOwnedWarehouse(request.getWarehouseId());
+            } else {
+                requireWarehouse(request.getWarehouseId());
+            }
+        }
         // 既有物资严禁直接修改库存数，库存变动一律走入出库/调拨/盘点留痕。
         // 这里只条件更新可维护的台账属性：quantity / orgId / dataSource 一律不进 UPDATE 语句，
         // 否则并发入出库审批刚写入的新库存会被表单里的旧 quantity 覆盖。
@@ -607,7 +625,8 @@ public class ResourceMaterialService {
                 .set(ResourceMaterial::getReturnable, returnable)
                 .set(ResourceMaterial::getStatus, status);
         if (request.getBatchNo() != null) {
-            wrapper.set(ResourceMaterial::getBatchNo, request.getBatchNo());
+            wrapper.set(ResourceMaterial::getBatchNo,
+                    StringUtils.hasText(request.getBatchNo()) ? request.getBatchNo().strip() : null);
         }
         materialMapper.update(null, wrapper);
         return entity.getMaterialId();
@@ -811,6 +830,11 @@ public class ResourceMaterialService {
             throw new ServiceException("库存不足，当前库存 " + material.getQuantity() + material.getUnit());
         }
         request.setOrgId(material.getOrgId());
+        // 出入库必须锁定物资当前存放仓库：请求未传则沿用，传了其他仓库直接拒绝，避免库存扣错仓
+        if (request.getWarehouseId() != null && material.getWarehouseId() != null
+                && !Objects.equals(request.getWarehouseId(), material.getWarehouseId())) {
+            throw new ServiceException("出入库仓库必须与物资当前存放仓库一致；跨仓转移请使用本机构内调拨");
+        }
         Long warehouseId = request.getWarehouseId() == null ? material.getWarehouseId() : request.getWarehouseId();
         if (warehouseId != null) {
             // 校验仓库归属本机构且存在，防止把单据挂到其他机构仓库上
@@ -1948,11 +1972,17 @@ public class ResourceMaterialService {
         if (request.checkDate() != null) {
             checkUpdate.set(ResourceStockCheck::getCheckDate, request.checkDate());
         }
-        if (StringUtils.hasText(request.assignee())) {
-            checkUpdate.set(ResourceStockCheck::getAssignee, request.assignee().strip());
+        String assignee = request.assignee() == null
+                ? check.getAssignee()
+                : (StringUtils.hasText(request.assignee()) ? request.assignee().strip() : null);
+        if (request.assignee() != null) {
+            checkUpdate.set(ResourceStockCheck::getAssignee, assignee);
         }
+        String note = request.note() == null
+                ? check.getNote()
+                : (StringUtils.hasText(request.note()) ? request.note().strip() : null);
         if (request.note() != null) {
-            checkUpdate.set(ResourceStockCheck::getNote, request.note().strip());
+            checkUpdate.set(ResourceStockCheck::getNote, note);
         }
         int claimed = checkMapper.update(null, checkUpdate);
         if (claimed != 1) {
@@ -1963,12 +1993,8 @@ public class ResourceMaterialService {
             check.setCheckDate(request.checkDate());
         }
         check.setChecker(support.userName());
-        if (StringUtils.hasText(request.assignee())) {
-            check.setAssignee(request.assignee().strip());
-        }
-        if (request.note() != null) {
-            check.setNote(request.note().strip());
-        }
+        check.setAssignee(assignee);
+        check.setNote(note);
         if (diff) {
             startStockCheckApproval(check, diffCount);
         }
@@ -3096,6 +3122,7 @@ public class ResourceMaterialService {
     private boolean isWarn(ResourceMaterial item) {
         return Integer.valueOf(1).equals(item.getStatus())
                 && item.getQuantity() != null && item.getWarnThreshold() != null
+                && item.getWarnThreshold().compareTo(ZERO) > 0
                 && item.getQuantity().compareTo(item.getWarnThreshold()) <= 0;
     }
 

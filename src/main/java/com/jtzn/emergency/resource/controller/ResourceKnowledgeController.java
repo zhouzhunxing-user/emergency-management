@@ -145,7 +145,8 @@ public class ResourceKnowledgeController {
      * @return 分组目标列表
      */
     @GetMapping("/share/targets")
-    @PreAuthorize("hasAnyAuthority('resource:share:view', 'resource:share:export', 'resource:knowledge:list')")
+    @PreAuthorize("hasAnyAuthority('resource:share:view', 'resource:share:export', 'resource:knowledge:list', "
+            + "'resource:share:rule', 'resource:setting:edit')")
     public ApiResult<Map<String, Object>> shareTargets() {
         return ApiResult.ok(knowledgeService.shareTargets());
     }
@@ -178,8 +179,22 @@ public class ResourceKnowledgeController {
     @GetMapping("/share/records")
     @PreAuthorize("hasAnyAuthority('resource:share:view', 'resource:share:export', 'resource:share:rule', "
             + "'resource:knowledge:list')")
-    public ApiResult<List<ResourceShareRecord>> shareRecords() {
-        return ApiResult.ok(knowledgeService.listShareRecords());
+    public ApiResult<List<ResourceShareRecord>> shareRecords(
+            @RequestParam(required = false) String direction) {
+        return ApiResult.ok(knowledgeService.listShareRecords(direction));
+    }
+
+    /**
+     * 接收机构确认接收平台内共享记录。
+     *
+     * @param id 共享记录ID
+     * @return 操作结果
+     */
+    @PostMapping("/share/records/{id}/ack")
+    @PreAuthorize("hasAnyAuthority('resource:share:view', 'resource:share:export', 'resource:share:rule')")
+    public ApiResult<Void> ackShareRecord(@PathVariable Long id) {
+        knowledgeService.ackShareRecord(id);
+        return ApiResult.ok();
     }
 
     @PostMapping("/share/export")

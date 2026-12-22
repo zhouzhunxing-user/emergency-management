@@ -695,6 +695,18 @@ public class DashboardServiceImpl implements DashboardService {
             }
             addTodo(vo, "resource-stock-audit", "物资出入库/调拨/盘点待审", "审批通过后才会真正变动库存",
                     count, "/resource/materials");
+            if (authorities.contains("resource:transfer:sign")) {
+                long signCount = transferMapper.selectCount(new LambdaQueryWrapper<ResourceTransfer>()
+                        .eq(ResourceTransfer::getToOrgId, orgId).eq(ResourceTransfer::getStatus, "OUTBOUND"));
+                addTodo(vo, "resource-transfer-sign", "物资调拨待签收", "跨机构或跨仓调拨已出库，请及时确认签收",
+                        signCount, "/resource/materials?tab=transfer");
+            }
+            if (authorities.contains("resource:check:create")) {
+                long draftCount = stockCheckMapper.selectCount(new LambdaQueryWrapper<ResourceStockCheck>()
+                        .eq(ResourceStockCheck::getOrgId, orgId).eq(ResourceStockCheck::getStatus, "DRAFT"));
+                addTodo(vo, "resource-check-draft", "周期盘点待填报", "已生成周期盘点草稿，请核对实盘数量并提交",
+                        draftCount, "/resource/materials?tab=check");
+            }
         }
         // 应急预案待审核 / 待发布
         if (authorities.contains("plan:doc:list")) {

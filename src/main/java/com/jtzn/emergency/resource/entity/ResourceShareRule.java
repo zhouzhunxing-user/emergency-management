@@ -1,6 +1,8 @@
 package com.jtzn.emergency.resource.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.jtzn.emergency.common.entity.BaseEntity;
@@ -21,9 +23,12 @@ public class ResourceShareRule extends BaseEntity {
     private Long ruleId;
     private Long orgId;
     private String ruleName;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String target;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String categories;
     private String shareMode;
     private Integer enabled;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String note;
 }
