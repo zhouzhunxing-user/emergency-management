@@ -96,6 +96,21 @@ public class VisualRegionService {
     }
 
     /**
+     * 区域ID到标准区域名称的映射，供事件统计按 regionId 精准归桶。
+     *
+     * @return 区域ID到名称的映射
+     */
+    public Map<Long, String> regionNameMap() {
+        Map<Long, String> result = new LinkedHashMap<>();
+        for (VisualRegion region : list()) {
+            if (region.getRegionId() != null && StringUtils.hasText(region.getRegionName())) {
+                result.put(region.getRegionId(), region.getRegionName().strip());
+            }
+        }
+        return result;
+    }
+
+    /**
      * 新增区域坐标。
      *
      * @param region 区域坐标

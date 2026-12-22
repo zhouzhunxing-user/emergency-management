@@ -21,6 +21,9 @@ public class DutyPatrolPlan extends BaseEntity {
     private Long orgId;
     private String planName;
     private String pointName;
+    /** 关联标准巡查点位ID */
+    @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
+    private Long pointId;
     @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private Long cameraId;
     private String checklist;

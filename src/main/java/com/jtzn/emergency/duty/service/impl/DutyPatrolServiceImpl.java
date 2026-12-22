@@ -14,6 +14,11 @@ import com.jtzn.emergency.duty.entity.DutyHandoverItem;
 import com.jtzn.emergency.duty.entity.DutyPatrolAttachment;
 import com.jtzn.emergency.duty.entity.DutyPatrolTask;
 import com.jtzn.emergency.duty.entity.DutyPatrolCamera;
+import com.jtzn.emergency.duty.entity.DutyPatrolPoint;
+import com.jtzn.emergency.duty.mapper.DutyPatrolPointMapper;
+import com.jtzn.emergency.duty.mapper.DutyPatrolPlanMapper;
+import com.jtzn.emergency.resource.entity.ResourceWarehouse;
+import com.jtzn.emergency.resource.mapper.ResourceWarehouseMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverItemMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolAttachmentMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolCameraMapper;
@@ -99,6 +104,9 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     private final FileStorageService fileStorageService;
     private final ApprovalPort approvalPort;
     private final DutyShiftResolver shiftResolver;
+    private final DutyPatrolPointMapper pointMapper;
+    private final DutyPatrolPlanMapper planMapper;
+    private final ResourceWarehouseMapper warehouseMapper;
 
     @Autowired(required = false)
     private ApprovalEngineService approvalEngineService;
@@ -204,7 +212,24 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
                 new LambdaQueryWrapper<DutyPatrolCamera>().eq(DutyPatrolCamera::getCameraId, request.getCameraId())
                         .eq(DutyPatrolCamera::getOrgId, orgId));
         if (request.getCameraId() != null && camera == null) throw new ServiceException("摄像机不属于当前机构");
-        task.setPointName(camera == null ? request.getPointName().trim() : camera.getPointName());
+        DutyPatrolPoint point = request.getPointId() == null ? null : requirePoint(request.getPointId(), orgId);
+        if (point != null && !Integer.valueOf(1).equals(point.getStatus())) {
+            throw new ServiceException("所选标准点位已停用");
+        }
+        if (camera != null) {
+            // 视频巡查以摄像机点位为准，强制不关联现场标准点位
+            task.setPointId(null);
+            task.setPointName(camera.getPointName());
+        } else if (point != null) {
+            task.setPointId(point.getPointId());
+            task.setPointName(point.getPointName());
+        } else {
+            if (!StringUtils.hasText(request.getPointName())) {
+                throw new ServiceException("请填写巡查点位或选择标准点位");
+            }
+            task.setPointId(null);
+            task.setPointName(request.getPointName().trim());
+        }
         task.setCameraCode(camera == null ? null : camera.getCameraCode());
         task.setCameraName(camera == null ? null : camera.getCameraName());
         task.setVideoSource(camera == null ? null : camera.getVideoSource());
@@ -228,7 +253,201 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
                 .orderByAsc(DutyPatrolCamera::getOrgId, DutyPatrolCamera::getCameraCode)).stream()
                 .map(c -> new DutyPatrolCameraVO(c.getCameraId(), c.getOrgId(), c.getCameraCode(), c.getCameraName(),
                         c.getPointName(), c.getVideoSource(), safePlaybackPath(c.getPlaybackPath()),
-                        c.getConnectionStatus(), c.getCreateTime(), c.getUpdateTime())).toList();
+                        c.getConnectionStatus(), c.getCreateTime(), c.getUpdateTime(),
+                        c.getWarehouseId(), c.getLongitude(), c.getLatitude())).toList();
+    }
+
+    @Override
+    public List<DutyPatrolPoint> points() {
+        return pointMapper.selectList(new LambdaQueryWrapper<DutyPatrolPoint>()
+                .in(DutyPatrolPoint::getOrgId, readableOrgIds())
+                .orderByAsc(DutyPatrolPoint::getOrgId)
+                .orderByAsc(DutyPatrolPoint::getPointId));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyPatrolPoint savePoint(Long pointId, DutyPatrolPoint request) {
+        assertLocalView();
+        Long orgId = requireCurrentOrgId();
+        if (request == null || !StringUtils.hasText(request.getPointName())) {
+            throw new ServiceException("请填写点位名称");
+        }
+        validateCoordinatePair(request.getLongitude(), request.getLatitude());
+        String pointType = StringUtils.hasText(request.getPointType()) ? request.getPointType().strip() : "FIELD";
+        if (!Set.of("FIELD", "FACILITY").contains(pointType)) {
+            throw new ServiceException("点位类型无效");
+        }
+        validateWarehouse(orgId, request.getWarehouseId());
+        Integer status = request.getStatus() == null ? 1 : request.getStatus();
+        if (!Set.of(0, 1).contains(status)) {
+            throw new ServiceException("点位状态无效");
+        }
+        DutyPatrolPoint entity;
+        if (pointId == null) {
+            entity = new DutyPatrolPoint();
+            entity.setOrgId(orgId);
+        } else {
+            entity = requirePoint(pointId, orgId);
+        }
+        entity.setPointName(request.getPointName().strip());
+        entity.setPointType(pointType);
+        entity.setWarehouseId(request.getWarehouseId());
+        entity.setAddress(StringUtils.hasText(request.getAddress()) ? request.getAddress().strip() : null);
+        entity.setLongitude(request.getLongitude());
+        entity.setLatitude(request.getLatitude());
+        entity.setStatus(status);
+        entity.setRemark(StringUtils.hasText(request.getRemark()) ? request.getRemark().strip() : null);
+        if (pointId == null) {
+            pointMapper.insert(entity);
+        } else {
+            pointMapper.updateById(entity);
+        }
+        return entity;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void deletePoint(Long pointId) {
+        assertLocalView();
+        Long orgId = requireCurrentOrgId();
+        requirePoint(pointId, orgId);
+        Long referenced = planMapper.selectCount(new LambdaQueryWrapper<com.jtzn.emergency.duty.entity.DutyPatrolPlan>()
+                .eq(com.jtzn.emergency.duty.entity.DutyPatrolPlan::getPointId, pointId)
+                .eq(com.jtzn.emergency.duty.entity.DutyPatrolPlan::getEnabled, true));
+        if (referenced != null && referenced > 0) {
+            throw new ServiceException("该点位已被启用中的巡查计划引用，不能删除");
+        }
+        pointMapper.deleteById(pointId);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DutyPatrolCamera saveCamera(Long cameraId, DutyPatrolCamera request) {
+        assertLocalView();
+        Long orgId = requireCurrentOrgId();
+        if (request == null || !StringUtils.hasText(request.getCameraCode())
+                || !StringUtils.hasText(request.getCameraName()) || !StringUtils.hasText(request.getPointName())) {
+            throw new ServiceException("请填写点位编号、摄像机名称与点位名称");
+        }
+        String cameraCode = request.getCameraCode().strip();
+        String videoSource = StringUtils.hasText(request.getVideoSource()) ? request.getVideoSource().strip() : "DEMO";
+        if (!Set.of("DEMO", "EXTERNAL").contains(videoSource)) {
+            throw new ServiceException("视频来源无效");
+        }
+        String connectionStatus = StringUtils.hasText(request.getConnectionStatus())
+                ? request.getConnectionStatus().strip() : "UNKNOWN";
+        if (!Set.of("ONLINE", "OFFLINE", "UNKNOWN").contains(connectionStatus)) {
+            throw new ServiceException("连接状态无效");
+        }
+        validateCoordinatePair(request.getLongitude(), request.getLatitude());
+        validateWarehouse(orgId, request.getWarehouseId());
+        // 唯一键 uk_duty_patrol_camera_code 不含 deleted，查重必须覆盖已逻辑删除行
+        long exists = cameraMapper.countByCameraCodeIncludingDeleted(orgId, cameraCode,
+                cameraId == null ? -1L : cameraId);
+        if (exists > 0) {
+            throw new ServiceException("当前机构已存在相同点位编号");
+        }
+        DutyPatrolCamera entity;
+        if (cameraId == null) {
+            entity = new DutyPatrolCamera();
+            entity.setOrgId(orgId);
+        } else {
+            entity = cameraMapper.selectOne(new LambdaQueryWrapper<DutyPatrolCamera>()
+                    .eq(DutyPatrolCamera::getCameraId, cameraId)
+                    .eq(DutyPatrolCamera::getOrgId, orgId));
+            if (entity == null) {
+                throw new ServiceException("视频点位不存在或无权维护");
+            }
+        }
+        entity.setCameraCode(cameraCode);
+        entity.setCameraName(request.getCameraName().strip());
+        entity.setPointName(request.getPointName().strip());
+        entity.setVideoSource(videoSource);
+        entity.setPlaybackPath(StringUtils.hasText(request.getPlaybackPath())
+                ? request.getPlaybackPath().strip() : null);
+        entity.setConnectionStatus(connectionStatus);
+        entity.setWarehouseId(request.getWarehouseId());
+        entity.setLongitude(request.getLongitude());
+        entity.setLatitude(request.getLatitude());
+        if (cameraId == null) {
+            cameraMapper.insert(entity);
+        } else {
+            cameraMapper.updateById(entity);
+        }
+        return entity;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteCamera(Long cameraId) {
+        assertLocalView();
+        Long orgId = requireCurrentOrgId();
+        DutyPatrolCamera camera = cameraMapper.selectOne(new LambdaQueryWrapper<DutyPatrolCamera>()
+                .eq(DutyPatrolCamera::getCameraId, cameraId)
+                .eq(DutyPatrolCamera::getOrgId, orgId));
+        if (camera == null) {
+            throw new ServiceException("视频点位不存在或无权维护");
+        }
+        // 先释放编号再逻辑删除，避免同编号重建撞唯一键
+        cameraMapper.releaseCameraCode(cameraId);
+        cameraMapper.deleteById(cameraId);
+    }
+
+    /**
+     * 取本机构点位。
+     *
+     * @param pointId 点位ID
+     * @param orgId   机构ID
+     * @return 标准点位
+     */
+    private DutyPatrolPoint requirePoint(Long pointId, Long orgId) {
+        DutyPatrolPoint point = pointId == null ? null : pointMapper.selectOne(
+                new LambdaQueryWrapper<DutyPatrolPoint>()
+                        .eq(DutyPatrolPoint::getPointId, pointId)
+                        .eq(DutyPatrolPoint::getOrgId, orgId));
+        if (point == null) {
+            throw new ServiceException("标准点位不存在或无权维护");
+        }
+        return point;
+    }
+
+    /**
+     * 可选挂载仓库必须是本机构启用仓库。
+     *
+     * @param orgId       机构ID
+     * @param warehouseId 仓库ID
+     */
+    private void validateWarehouse(Long orgId, Long warehouseId) {
+        if (warehouseId == null) {
+            return;
+        }
+        ResourceWarehouse warehouse = warehouseMapper.selectOne(new LambdaQueryWrapper<ResourceWarehouse>()
+                .eq(ResourceWarehouse::getWarehouseId, warehouseId)
+                .eq(ResourceWarehouse::getOrgId, orgId)
+                .eq(ResourceWarehouse::getStatus, 1));
+        if (warehouse == null) {
+            throw new ServiceException("挂载仓库不存在或已停用");
+        }
+    }
+
+    /**
+     * 经纬度必须成对填写且在有效范围内。
+     *
+     * @param longitude 经度
+     * @param latitude  纬度
+     */
+    private void validateCoordinatePair(java.math.BigDecimal longitude, java.math.BigDecimal latitude) {
+        if ((longitude == null) != (latitude == null)) {
+            throw new ServiceException("经纬度须成对填写");
+        }
+        if (longitude == null) {
+            return;
+        }
+        if (longitude.abs().compareTo(java.math.BigDecimal.valueOf(180)) > 0
+                || latitude.abs().compareTo(java.math.BigDecimal.valueOf(90)) > 0) {
+            throw new ServiceException("经纬度超出有效范围");
+        }
     }
 
     @Override

@@ -33,6 +33,13 @@ public class VisualRegionController {
         return ApiResult.ok(regionService.list());
     }
 
+    /** 跨模块只读标准区域选项：预案、事件、值班等业务角色登录即可读取，不再要求可视化菜单权限 */
+    @GetMapping("/options")
+    @PreAuthorize("isAuthenticated()")
+    public ApiResult<List<VisualRegion>> options() {
+        return ApiResult.ok(regionService.list());
+    }
+
     @PostMapping
     @PreAuthorize("hasAuthority('visual:region:edit')")
     public ApiResult<Long> create(@RequestBody VisualRegion region) {

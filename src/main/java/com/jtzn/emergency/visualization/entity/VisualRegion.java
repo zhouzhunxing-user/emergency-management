@@ -1,6 +1,8 @@
 package com.jtzn.emergency.visualization.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.jtzn.emergency.common.entity.BaseEntity;
@@ -23,7 +25,11 @@ public class VisualRegion extends BaseEntity {
     private Long regionId;
     private Long orgId;
     private String regionName;
+    /** 可清空：编辑时显式置空需真正落库 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String road;
+    /** 可清空：编辑时显式置空需真正落库 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String cityName;
     private BigDecimal lng;
     private BigDecimal lat;

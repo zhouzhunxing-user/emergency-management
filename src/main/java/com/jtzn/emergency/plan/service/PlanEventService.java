@@ -109,6 +109,7 @@ public class PlanEventService {
     private final IntegrationStatusService integrationStatusService;
     private final OrgScopeService orgScopeService;
     private final PlanAttachmentService attachmentService;
+    private final com.jtzn.emergency.visualization.mapper.VisualRegionMapper visualRegionMapper;
     private final NamedParameterJdbcTemplate jdbc;
 
     public List<PlanEvent> list(String status, String category, String keyword) {
@@ -218,6 +219,7 @@ public class PlanEventService {
         }
         request.setLevelSource(StringUtils.hasText(request.getLevel()) ? sourceTag : "待人工确认");
         request.setImpactSource(StringUtils.hasText(request.getImpactDegree()) ? sourceTag : "待人工确认");
+        applyRegionAndCoordinate(request);
         String operator = "SYSTEM_PUSH".equals(sourceType) ? "上游系统" : support.userName();
         eventMapper.insert(request);
         addLog(request, "REPORT", "事件上报",
@@ -264,6 +266,10 @@ public class PlanEventService {
         entity.setRoad(request.getRoad());
         entity.setDirection(request.getDirection());
         entity.setRegion(request.getRegion());
+        entity.setRegionId(request.getRegionId());
+        entity.setLongitude(request.getLongitude());
+        entity.setLatitude(request.getLatitude());
+        applyRegionAndCoordinate(entity);
         entity.setLocation(request.getLocation());
         if (request.getOccurredAt() != null) {
             EventOutcome outcome = outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
@@ -298,6 +304,9 @@ public class PlanEventService {
                 .set(PlanEvent::getRoad, entity.getRoad())
                 .set(PlanEvent::getDirection, entity.getDirection())
                 .set(PlanEvent::getRegion, entity.getRegion())
+                .set(PlanEvent::getRegionId, entity.getRegionId())
+                .set(PlanEvent::getLongitude, entity.getLongitude())
+                .set(PlanEvent::getLatitude, entity.getLatitude())
                 .set(PlanEvent::getLocation, entity.getLocation())
                 .set(PlanEvent::getOccurredAt, entity.getOccurredAt())
                 .set(PlanEvent::getSourceSystem, entity.getSourceSystem())
@@ -1212,6 +1221,44 @@ public class PlanEventService {
                 request.getExpertName() + " 评价 " + (request.getScore() == null ? "" : request.getScore() + " 分：")
                         + request.getOpinion(), request.getExpertName());
         return review.getReviewId();
+    }
+
+    /**
+     * 区域与坐标收口：经纬度必须成对且在有效范围内；命中标准区域时兜底区域名与路线。
+     *
+     * @param event 事件
+     */
+    private void applyRegionAndCoordinate(PlanEvent event) {
+        BigDecimal lng = event.getLongitude();
+        BigDecimal lat = event.getLatitude();
+        if ((lng == null) != (lat == null)) {
+            throw new ServiceException("经纬度须成对填写");
+        }
+        if (lng != null && (lng.abs().compareTo(BigDecimal.valueOf(180)) > 0
+                || lat.abs().compareTo(BigDecimal.valueOf(90)) > 0)) {
+            throw new ServiceException("经纬度超出有效范围");
+        }
+        if (event.getRegionId() == null) {
+            return;
+        }
+        var region = visualRegionMapper.selectById(event.getRegionId());
+        if (region == null || !visibleRegion(region)) {
+            throw new ServiceException("所选标准区域不存在或无权使用");
+        }
+        if (!StringUtils.hasText(event.getRegion())) {
+            event.setRegion(region.getRegionName());
+        }
+        if (!StringUtils.hasText(event.getRoad())) {
+            event.setRoad(region.getRoad());
+        }
+    }
+
+    /** 标准区域可见性：全省通用、本机构或当前可读下级机构 */
+    private boolean visibleRegion(com.jtzn.emergency.visualization.entity.VisualRegion region) {
+        if (region.getOrgId() == null || Objects.equals(region.getOrgId(), 0L)) {
+            return true;
+        }
+        return support.readableOrgIds().contains(region.getOrgId());
     }
 
     /**

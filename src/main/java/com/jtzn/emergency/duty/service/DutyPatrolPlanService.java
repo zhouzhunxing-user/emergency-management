@@ -4,8 +4,10 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.duty.entity.DutyPatrolCamera;
 import com.jtzn.emergency.duty.entity.DutyPatrolPlan;
+import com.jtzn.emergency.duty.entity.DutyPatrolPoint;
 import com.jtzn.emergency.duty.mapper.DutyPatrolCameraMapper;
 import com.jtzn.emergency.duty.mapper.DutyPatrolPlanMapper;
+import com.jtzn.emergency.duty.mapper.DutyPatrolPointMapper;
 import com.jtzn.emergency.duty.pojo.request.dutyConfig.DutyPatrolPlanRequest;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.security.SecurityUtils;
@@ -31,6 +33,7 @@ import java.util.stream.Collectors;
 public class DutyPatrolPlanService {
     private final BizScope bizScope;
     private final DutyPatrolPlanMapper planMapper;
+    private final DutyPatrolPointMapper pointMapper;
     private final SysUserMapper userMapper;
     private final SysOrgMapper orgMapper;
     private final DutyPatrolCameraMapper cameraMapper;
@@ -100,10 +103,20 @@ public class DutyPatrolPlanService {
         boolean weekly = "WEEKLY".equals(request.frequency());
         if (weekly && request.weekday() == null) throw new ServiceException("请选择每周巡查日");
         if (Boolean.TRUE.equals(request.enabled())) assertNoConflict(org, id, request, weekly);
-        String point = resolvePoint(org, plan, request);
+        // 视频巡查以摄像点位为准，强制不关联现场标准点位
+        Long pointId = request.cameraId() == null ? request.pointId() : null;
+        DutyPatrolPoint point = pointId == null ? null : pointMapper.selectOne(
+                Wrappers.<DutyPatrolPoint>lambdaQuery()
+                        .eq(DutyPatrolPoint::getPointId, pointId).eq(DutyPatrolPoint::getOrgId, org));
+        if (pointId != null && point == null) throw new ServiceException("标准点位不存在或无权维护");
+        if (point != null && !Integer.valueOf(1).equals(point.getStatus())) {
+            throw new ServiceException("所选标准点位已停用");
+        }
+        String pointName = point == null ? resolvePoint(org, plan, request) : point.getPointName();
         plan.setOrgId(org);
         plan.setPlanName(request.planName().trim());
-        plan.setPointName(point);
+        plan.setPointId(pointId);
+        plan.setPointName(pointName);
         plan.setCameraId(request.cameraId());
         plan.setChecklist(normalizeChecklist(request.checklist()));
         plan.setOwnerId(request.ownerId());

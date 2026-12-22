@@ -42,6 +42,10 @@ public class DutyPatrolTask extends BaseEntity {
     /** 巡查点位 */
     private String pointName;
 
+    /** 关联标准巡查点位ID */
+    @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
+    private Long pointId;
+
     /** 巡查内容 */
     @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private String patrolItem;

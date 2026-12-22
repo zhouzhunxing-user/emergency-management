@@ -9,6 +9,7 @@ import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
@@ -41,6 +42,12 @@ public class PlanEvent extends BaseEntity {
     private String road;
     private String direction;
     private String region;
+    /** 关联标准区域ID（emg_visual_region） */
+    private Long regionId;
+    /** 事发经度 */
+    private BigDecimal longitude;
+    /** 事发纬度 */
+    private BigDecimal latitude;
     private String location;
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime occurredAt;

@@ -16,6 +16,7 @@ import java.time.LocalTime;
 public record DutyPatrolPlanRequest(
         @NotBlank @Size(max = 100) String planName,
         @Size(max = 200) String pointName,
+        Long pointId,
         @Positive Long cameraId,
         @NotBlank @Size(max = 2000) String checklist,
         @NotNull Long ownerId,

@@ -134,17 +134,18 @@ public class EventStatService {
     public List<EventStatRegionVO> regionRisk(EventStatQuery query) {
         EventStatQuery prepared = prepare(query);
         Set<String> known = regionService.knownRegionNames();
+        Map<Long, String> regionNames = regionService.regionNameMap();
         Map<String, RegionBucket> buckets = new LinkedHashMap<>();
         for (Map<String, Object> row : statMapper.selectRegionAggregates(prepared)) {
-            String raw = stringValue(row, "regionName");
-            RegionBucket bucket = buckets.computeIfAbsent(displayRegion(raw, known), key -> new RegionBucket());
+            RegionBucket bucket = buckets.computeIfAbsent(displayRegion(row, regionNames, known),
+                    key -> new RegionBucket());
             bucket.eventCount += longValue(row, "eventCount");
             bucket.majorCount += longValue(row, "majorCount");
             bucket.directLoss = bucket.directLoss.add(decimalValue(row, "directLoss"));
         }
         for (Map<String, Object> row : statMapper.selectRegionCategoryCounts(prepared)) {
-            String raw = stringValue(row, "regionName");
-            RegionBucket bucket = buckets.computeIfAbsent(displayRegion(raw, known), key -> new RegionBucket());
+            RegionBucket bucket = buckets.computeIfAbsent(displayRegion(row, regionNames, known),
+                    key -> new RegionBucket());
             String category = stringValue(row, "category");
             if (StringUtils.hasText(category)) {
                 bucket.categoryCounts.merge(category, longValue(row, "categoryCount"), Long::sum);
@@ -325,6 +326,18 @@ public class EventStatService {
                     .divide(baseline, 1, RoundingMode.HALF_UP));
         }
         return vo;
+    }
+
+    /** 关联标准区域的事件优先按 regionId 归桶，避免区域名不一致时误落「其他」 */
+    private String displayRegion(Map<String, Object> row, Map<Long, String> regionNames, Set<String> known) {
+        Object regionId = row == null ? null : row.get("regionId");
+        if (regionId instanceof Number number) {
+            String mapped = regionNames.get(number.longValue());
+            if (StringUtils.hasText(mapped)) {
+                return mapped;
+            }
+        }
+        return displayRegion(stringValue(row, "regionName"), known);
     }
 
     private String displayRegion(String raw, Set<String> known) {

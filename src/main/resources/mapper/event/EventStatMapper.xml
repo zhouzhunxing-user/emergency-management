@@ -192,23 +192,25 @@
 
     <select id="selectRegionAggregates" resultType="java.util.LinkedHashMap">
         SELECT
+            e.region_id AS regionId,
             COALESCE(NULLIF(TRIM(e.region), ''), '') AS regionName,
             COUNT(*) AS eventCount,
             COUNT(CASE WHEN e.level IN ('Ⅰ级', 'Ⅱ级', 'Ⅲ级') THEN 1 END) AS majorCount,
             COALESCE(SUM(o.direct_loss), 0) AS directLoss
         <include refid="eventFromSimple"/>
         WHERE <include refid="eventFilter"/>
-        GROUP BY regionName
+        GROUP BY e.region_id, regionName
     </select>
 
     <select id="selectRegionCategoryCounts" resultType="java.util.LinkedHashMap">
         SELECT
+            e.region_id AS regionId,
             COALESCE(NULLIF(TRIM(e.region), ''), '') AS regionName,
             COALESCE(NULLIF(TRIM(e.category), ''), '') AS category,
             COUNT(*) AS categoryCount
         <include refid="eventFromSimple"/>
         WHERE <include refid="eventFilter"/>
-        GROUP BY regionName, e.category
+        GROUP BY e.region_id, regionName, e.category
     </select>
 
     <select id="selectEventPage" resultType="com.jtzn.emergency.event.pojo.response.EventStatRowVO">

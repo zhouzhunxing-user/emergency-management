@@ -35,6 +35,15 @@ public class DutyRecordLinkEventRequest {
     /** 区域 */
     private String region;
 
+    /** 关联标准区域ID */
+    private Long regionId;
+
+    /** 事发经度 */
+    private java.math.BigDecimal longitude;
+
+    /** 事发纬度 */
+    private java.math.BigDecimal latitude;
+
     /** 发生时间 */
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss", timezone = "GMT+8")
     private LocalDateTime occurredAt;

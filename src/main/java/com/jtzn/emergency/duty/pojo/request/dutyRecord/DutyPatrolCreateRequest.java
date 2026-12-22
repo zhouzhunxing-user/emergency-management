@@ -1,7 +1,6 @@
 package com.jtzn.emergency.duty.pojo.request.dutyRecord;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
@@ -14,10 +13,12 @@ import java.time.LocalDateTime;
 @Data
 public class DutyPatrolCreateRequest {
 
-    /** 巡查点位 */
-    @NotBlank(message = "请填写巡查点位")
+    /** 巡查点位：选择标准点位时可不填，临时地点必填 */
     @Size(max = 200)
     private String pointName;
+
+    /** 标准巡查点位ID；现场巡查选择标准点位时传入 */
+    private Long pointId;
 
     /** 巡查内容 */
     @Size(max = 300)

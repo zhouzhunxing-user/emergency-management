@@ -1069,6 +1069,9 @@ public class DutyRecordServiceImpl extends ServiceImpl<DutyRecordMapper, DutyRec
             event.setRoad(request.getRoad());
             event.setDirection(request.getDirection());
             event.setRegion(request.getRegion());
+            event.setRegionId(request.getRegionId());
+            event.setLongitude(request.getLongitude());
+            event.setLatitude(request.getLatitude());
             event.setOccurredAt(request.getOccurredAt() == null ? record.getHappenTime() : request.getOccurredAt());
             event.setLocation(StringUtils.hasText(request.getLocation()) ? request.getLocation() : record.getLocation());
             event.setDescription(StringUtils.hasText(request.getDescription())

@@ -59,6 +59,47 @@ public interface DutyPatrolService {
     /** 完成无异常巡查，不生成信息台账。 */
     List<DutyPatrolCameraVO> cameras();
 
+    /**
+     * 可读机构范围内的现场巡查标准点位。
+     *
+     * @return 标准点位列表
+     */
+    List<com.jtzn.emergency.duty.entity.DutyPatrolPoint> points();
+
+    /**
+     * 新增或修改本机构标准巡查点位。
+     *
+     * @param pointId 点位ID，新增为空
+     * @param request 点位信息
+     * @return 保存后的点位
+     */
+    com.jtzn.emergency.duty.entity.DutyPatrolPoint savePoint(
+            Long pointId, com.jtzn.emergency.duty.entity.DutyPatrolPoint request);
+
+    /**
+     * 逻辑删除本机构标准巡查点位。
+     *
+     * @param pointId 点位ID
+     */
+    void deletePoint(Long pointId);
+
+    /**
+     * 新增或修改本机构视频巡查点位。
+     *
+     * @param cameraId 视频点位ID，新增为空
+     * @param request  点位信息
+     * @return 保存后的视频点位
+     */
+    com.jtzn.emergency.duty.entity.DutyPatrolCamera saveCamera(
+            Long cameraId, com.jtzn.emergency.duty.entity.DutyPatrolCamera request);
+
+    /**
+     * 逻辑删除本机构视频巡查点位，并释放点位编号。
+     *
+     * @param cameraId 视频点位ID
+     */
+    void deleteCamera(Long cameraId);
+
     List<DutyPatrolReviewLog> reviewHistory(Long taskId);
 
     /**
