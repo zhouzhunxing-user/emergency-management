@@ -1029,6 +1029,18 @@ public class ResourceMaterialService {
     // ------------------------------------------------------------------ 调拨
 
     public List<Map<String, Object>> listTransfers(String status, String keyword) {
+        return listTransfers(status, keyword, null);
+    }
+
+    /**
+     * 调拨单查询：支持按调拨场景（本机构内 / 跨机构调出 / 跨机构调入 / 跨机构）与关键词过滤。
+     *
+     * @param status  单据状态，可空
+     * @param keyword 关键词，可空
+     * @param scope   调拨场景，可空
+     * @return 调拨单行
+     */
+    public List<Map<String, Object>> listTransfers(String status, String keyword, String scope) {
         Set<Long> orgIds = support.readableOrgIds();
         List<ResourceTransfer> list = transferMapper.selectList(new LambdaQueryWrapper<ResourceTransfer>()
                 .and(wrapper -> wrapper.in(ResourceTransfer::getOrgId, orgIds)
@@ -1042,16 +1054,47 @@ public class ResourceMaterialService {
                 : materialMapper.selectBatchIds(materialIds).stream()
                 .collect(Collectors.toMap(ResourceMaterial::getMaterialId, item -> item, (a, b) -> a));
         Map<Long, PlanEvent> events = eventMap(list.stream().map(ResourceTransfer::getEventId).toList());
-        Set<Long> receiveWarehouseIds = list.stream().map(ResourceTransfer::getReceiveWarehouseId)
-                .filter(Objects::nonNull).collect(Collectors.toSet());
-        Map<Long, String> receiveWarehouses = receiveWarehouseIds.isEmpty() ? Collections.emptyMap()
-                : warehouseMapper.selectBatchIds(receiveWarehouseIds).stream()
-                .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, ResourceWarehouse::getWarehouseName, (a, b) -> a));
+        // 调出仓库与接收仓库合并为一次批量查询，避免逐行查库
+        Set<Long> warehouseIds = new LinkedHashSet<>();
+        for (ResourceTransfer item : list) {
+            if (item.getFromWarehouseId() != null) {
+                warehouseIds.add(item.getFromWarehouseId());
+            }
+            if (item.getReceiveWarehouseId() != null) {
+                warehouseIds.add(item.getReceiveWarehouseId());
+            }
+        }
+        Map<Long, String> warehouses = warehouseIds.isEmpty() ? Collections.emptyMap()
+                : warehouseMapper.selectBatchIds(warehouseIds).stream()
+                .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId,
+                        ResourceWarehouse::getWarehouseName, (a, b) -> a));
+        Long currentOrg = support.currentOrgId();
         String key = keyword == null ? "" : keyword.strip();
+        String scopeFilter = scope == null ? "" : scope.strip().toUpperCase(java.util.Locale.ROOT);
         return list.stream().filter(item -> {
             ResourceMaterial material = materials.get(item.getMaterialId());
-            return key.isEmpty() || contains(item.getTransferNo(), key) || contains(item.getToLocation(), key)
+            String fromWarehouseName = item.getFromWarehouseId() == null
+                    ? null : warehouses.get(item.getFromWarehouseId());
+            String receiveWarehouseName = item.getReceiveWarehouseId() == null
+                    ? null : warehouses.get(item.getReceiveWarehouseId());
+            boolean keyMatched = key.isEmpty() || contains(item.getTransferNo(), key)
+                    || contains(item.getToLocation(), key) || contains(item.getFromLocation(), key)
+                    || contains(fromWarehouseName, key) || contains(receiveWarehouseName, key)
                     || (material != null && contains(material.getMaterialName(), key));
+            if (!keyMatched) {
+                return false;
+            }
+            if (scopeFilter.isEmpty()) {
+                return true;
+            }
+            String itemScope = transferScopeOf(item, currentOrg);
+            return switch (scopeFilter) {
+                case "INTERNAL" -> "INTERNAL".equals(itemScope);
+                case "CROSS_OUT" -> "CROSS_OUT".equals(itemScope);
+                case "CROSS_IN" -> "CROSS_IN".equals(itemScope);
+                case "CROSS" -> !"INTERNAL".equals(itemScope);
+                default -> true;
+            };
         }).map(item -> {
             ResourceMaterial material = materials.get(item.getMaterialId());
             Map<String, Object> row = new LinkedHashMap<>();
@@ -1061,6 +1104,7 @@ public class ResourceMaterialService {
             row.put("toOrgId", item.getToOrgId() == null ? item.getOrgId() : item.getToOrgId());
             row.put("fromOrgName", support.orgName(item.getFromOrgId() == null ? item.getOrgId() : item.getFromOrgId()));
             row.put("toOrgName", support.orgName(item.getToOrgId() == null ? item.getOrgId() : item.getToOrgId()));
+            row.put("transferScope", transferScopeOf(item, currentOrg));
             row.put("toMaterialId", item.getToMaterialId());
             row.put("eventId", item.getEventId());
             row.put("eventNo", eventNo(events.get(item.getEventId())));
@@ -1072,13 +1116,19 @@ public class ResourceMaterialService {
             row.put("returnable", material == null ? 0 : material.getReturnable());
             row.put("quantity", item.getQuantity());
             row.put("fromLocation", item.getFromLocation());
+            row.put("fromWarehouseId", item.getFromWarehouseId());
+            row.put("fromWarehouseName", item.getFromWarehouseId() == null
+                    ? null : warehouses.get(item.getFromWarehouseId()));
+            row.put("targetType", item.getTargetType());
             row.put("toLocation", item.getToLocation());
             row.put("receiveWarehouseId", item.getReceiveWarehouseId());
-            row.put("receiveWarehouseName", receiveWarehouses.get(item.getReceiveWarehouseId()));
+            row.put("receiveWarehouseName", item.getReceiveWarehouseId() == null
+                    ? null : warehouses.get(item.getReceiveWarehouseId()));
             row.put("receiveLocation", item.getReceiveLocation());
             row.put("reason", item.getReason());
             row.put("priority", item.getPriority());
             row.put("applicant", item.getApplicant());
+            row.put("applicantId", item.getApplicantId());
             row.put("approver", item.getApprover());
             row.put("status", item.getStatus());
             row.put("planTime", item.getPlanTime());
@@ -1091,6 +1141,28 @@ public class ResourceMaterialService {
             row.put("exceptionNote", item.getExceptionNote());
             return row;
         }).toList();
+    }
+
+    /**
+     * 调拨场景判定：本机构内 / 跨机构调出 / 跨机构调入 / 跨机构（上级只读视图查看下级间调拨）。
+     *
+     * @param item       调拨单
+     * @param currentOrg 当前机构
+     * @return 场景标识
+     */
+    private String transferScopeOf(ResourceTransfer item, Long currentOrg) {
+        Long fromOrg = item.getFromOrgId() == null ? item.getOrgId() : item.getFromOrgId();
+        Long toOrg = item.getToOrgId() == null ? item.getOrgId() : item.getToOrgId();
+        if (Objects.equals(fromOrg, toOrg)) {
+            return "INTERNAL";
+        }
+        if (currentOrg.equals(fromOrg)) {
+            return "CROSS_OUT";
+        }
+        if (currentOrg.equals(toOrg)) {
+            return "CROSS_IN";
+        }
+        return "CROSS";
     }
 
     /**
@@ -1108,6 +1180,33 @@ public class ResourceMaterialService {
                     row.put("orgName", org.getOrgName());
                     row.put("parentId", org.getParentId());
                     row.put("orgLevel", org.getOrgLevel());
+                    return row;
+                }).toList();
+    }
+
+    /**
+     * 调入去向可选仓库：仅返回目标机构启用仓库的脱敏基础字段，不暴露负责人电话、面积、物联状态等内部信息。
+     *
+     * @param orgId 目标机构ID，可空表示当前机构
+     * @return 仓库选项
+     */
+    public List<Map<String, Object>> listTransferTargetWarehouses(Long orgId) {
+        support.assertLocalWrite();
+        Long targetOrgId = orgId == null ? support.currentOrgId() : orgId;
+        SysOrg org = orgMapper.selectById(targetOrgId);
+        if (org == null || !Integer.valueOf(1).equals(org.getStatus())) {
+            throw new ServiceException("目标机构不存在或已停用");
+        }
+        return warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
+                        .eq(ResourceWarehouse::getOrgId, targetOrgId)
+                        .eq(ResourceWarehouse::getStatus, 1)
+                        .orderByAsc(ResourceWarehouse::getWarehouseId)).stream()
+                .map(warehouse -> {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("warehouseId", warehouse.getWarehouseId());
+                    row.put("orgId", warehouse.getOrgId());
+                    row.put("warehouseName", warehouse.getWarehouseName());
+                    row.put("warehouseType", warehouse.getWarehouseType());
                     return row;
                 }).toList();
     }
@@ -1167,6 +1266,10 @@ public class ResourceMaterialService {
             row.put("categoryName", categories.getOrDefault(material.getCategoryId(), "—"));
             row.put("unit", material.getUnit());
             row.put("location", material.getLocation());
+            row.put("warehouseId", material.getWarehouseId());
+            row.put("warehouseName", material.getWarehouseId() == null
+                    ? null : warehouses.containsKey(material.getWarehouseId())
+                    ? warehouses.get(material.getWarehouseId()).getWarehouseName() : null);
             row.put("availableQty", available);
             rows.add(row);
         }
@@ -1191,9 +1294,10 @@ public class ResourceMaterialService {
         if (!Integer.valueOf(1).equals(material.getStatus())) {
             throw new ServiceException("该物资已停用，不能发起调拨");
         }
+        ResourceWarehouse sourceWarehouse = null;
         if (material.getWarehouseId() != null) {
-            ResourceWarehouse warehouse = warehouseMapper.selectById(material.getWarehouseId());
-            if (warehouse == null || !Integer.valueOf(1).equals(warehouse.getStatus())) {
+            sourceWarehouse = warehouseMapper.selectById(material.getWarehouseId());
+            if (sourceWarehouse == null || !Integer.valueOf(1).equals(sourceWarehouse.getStatus())) {
                 throw new ServiceException("该物资所属仓库已停用，不能发起调拨");
             }
         }
@@ -1203,8 +1307,36 @@ public class ResourceMaterialService {
         if (request.getCost() != null && request.getCost().compareTo(ZERO) < 0) {
             throw new ServiceException("调拨成本不能小于0");
         }
-        if (!StringUtils.hasText(request.getToLocation())) {
-            throw new ServiceException("请填写调入位置");
+        // 去向类型归一：显式传入须合法，未传入时按是否指定接收仓库兼容历史调用
+        String targetType = normalizeTargetType(request);
+        request.setTargetType(targetType);
+        if ("WAREHOUSE".equals(targetType)) {
+            if (request.getReceiveWarehouseId() == null) {
+                throw new ServiceException("请选择调入仓库");
+            }
+            ResourceWarehouse targetWarehouse = warehouseMapper.selectById(request.getReceiveWarehouseId());
+            if (targetWarehouse == null || !Integer.valueOf(1).equals(targetWarehouse.getStatus())
+                    || !toOrg.equals(targetWarehouse.getOrgId())) {
+                throw new ServiceException("调入仓库不存在、已停用或不属于调入机构");
+            }
+            if (Objects.equals(fromOrg, toOrg) && material.getWarehouseId() != null
+                    && Objects.equals(material.getWarehouseId(), targetWarehouse.getWarehouseId())) {
+                throw new ServiceException("本机构内调拨的目标仓库不能与来源仓库相同");
+            }
+            String receiveLocation = StringUtils.hasText(request.getReceiveLocation())
+                    ? request.getReceiveLocation().strip() : null;
+            request.setReceiveLocation(receiveLocation);
+            // 展示用去向：仓库名，带目标货位时追加货位
+            request.setToLocation(StringUtils.hasText(receiveLocation)
+                    ? targetWarehouse.getWarehouseName() + " · " + receiveLocation
+                    : targetWarehouse.getWarehouseName());
+        } else {
+            request.setReceiveWarehouseId(null);
+            request.setReceiveLocation(null);
+            if (!StringUtils.hasText(request.getToLocation())) {
+                throw new ServiceException("请填写具体调入地点");
+            }
+            request.setToLocation(request.getToLocation().strip());
         }
         if (inboundRequest) {
             SysOrg fromOrgEntity = orgMapper.selectById(fromOrg);
@@ -1242,7 +1374,10 @@ public class ResourceMaterialService {
         request.setOrgId(fromOrg);
         request.setFromOrgId(fromOrg);
         request.setToOrgId(toOrg);
-        request.setFromLocation(material.getLocation());
+        request.setFromWarehouseId(material.getWarehouseId());
+        request.setFromLocation(sourceWarehouse == null ? material.getLocation()
+                : sourceWarehouse.getWarehouseName()
+                + (StringUtils.hasText(material.getLocation()) ? " · " + material.getLocation().strip() : ""));
         request.setApplicant(support.userName());
         request.setApplicantId(support.userId());
         request.setStatus("PENDING");
@@ -1270,6 +1405,23 @@ public class ResourceMaterialService {
             notifyTransferApproval(request, material);
         }
         return request.getTransferId();
+    }
+
+    /**
+     * 归一调拨去向类型：显式传入仅允许 WAREHOUSE / LOCATION，未传入按是否指定接收仓库兼容历史调用。
+     *
+     * @param request 调拨请求
+     * @return 去向类型
+     */
+    private String normalizeTargetType(ResourceTransfer request) {
+        if (StringUtils.hasText(request.getTargetType())) {
+            String normalized = request.getTargetType().strip().toUpperCase(java.util.Locale.ROOT);
+            if (!Set.of("WAREHOUSE", "LOCATION").contains(normalized)) {
+                throw new ServiceException("请选择正确的调入去向类型");
+            }
+            return normalized;
+        }
+        return request.getReceiveWarehouseId() != null ? "WAREHOUSE" : "LOCATION";
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -1494,25 +1646,45 @@ public class ResourceMaterialService {
         }
         Long fromOrg = transfer.getFromOrgId() == null ? transfer.getOrgId() : transfer.getFromOrgId();
         Long toOrg = transfer.getToOrgId() == null ? transfer.getOrgId() : transfer.getToOrgId();
+        // 去向判定：新单严格按 targetType 分流，未带 targetType 的极老历史跨机构单兼容走入库
+        boolean toWarehouse = "WAREHOUSE".equals(transfer.getTargetType())
+                || (transfer.getTargetType() == null && !Objects.equals(fromOrg, toOrg));
         // 先抢占状态，避免重复签收导致调入方库存被加两次
         claimTransferStatus(transfer, "OUTBOUND", "SIGNED");
-        if (receiveWarehouseId != null) {
-            requireWarehouse(receiveWarehouseId);
-            transfer.setReceiveWarehouseId(receiveWarehouseId);
-        }
-        if (StringUtils.hasText(receiveLocation)) {
-            transfer.setReceiveLocation(receiveLocation.strip());
-        }
-        if (!Objects.equals(fromOrg, toOrg)) {
+        String signRemark;
+        if (toWarehouse) {
+            Long effectiveWarehouseId = receiveWarehouseId != null
+                    ? receiveWarehouseId : transfer.getReceiveWarehouseId();
+            if (effectiveWarehouseId == null) {
+                throw new ServiceException("请选择接收仓库");
+            }
+            ResourceWarehouse warehouse = requireWarehouse(effectiveWarehouseId);
+            if (Objects.equals(fromOrg, toOrg)) {
+                ResourceMaterial source = materialMapper.selectById(transfer.getMaterialId());
+                if (source != null && source.getWarehouseId() != null
+                        && Objects.equals(source.getWarehouseId(), effectiveWarehouseId)) {
+                    throw new ServiceException("目标接收仓库不能与来源仓库相同");
+                }
+            }
+            transfer.setReceiveWarehouseId(effectiveWarehouseId);
+            if (StringUtils.hasText(receiveLocation)) {
+                transfer.setReceiveLocation(receiveLocation.strip());
+                transfer.setToLocation(warehouse.getWarehouseName() + " · " + transfer.getReceiveLocation());
+            } else {
+                transfer.setToLocation(warehouse.getWarehouseName());
+            }
             receiveIntoOrg(transfer, toOrg);
             // 调出端已在出库时触发；这里只对调入机构新增/累加的物资再触发一次
             autoShareService.triggerOnMaterialChanged(toOrg, transfer.getToMaterialId());
+            signRemark = "调入方签收至仓库「" + warehouse.getWarehouseName() + "」";
+        } else {
+            // 现场直供：不入仓库台账，去向保持具体地点
+            transfer.setReceiveWarehouseId(null);
+            transfer.setToMaterialId(null);
+            signRemark = "调入方现场签收（直达地点：" + transfer.getToLocation() + "）";
         }
         transfer.setSignTime(LocalDateTime.now(BUSINESS_ZONE));
         transferMapper.updateById(transfer);
-        String signRemark = transfer.getReceiveWarehouseId() == null
-                ? "调入方签收"
-                : "调入方签收至仓库「" + warehouseName(transfer.getReceiveWarehouseId()) + "」";
         appendTransferLog(transfer, "SIGN", signRemark);
     }
 
@@ -1523,7 +1695,6 @@ public class ResourceMaterialService {
         if (!"SIGNED".equals(transfer.getStatus())) {
             throw new ServiceException("只有已签收的调拨单可以归还");
         }
-        Long fromOrg = transfer.getFromOrgId() == null ? transfer.getOrgId() : transfer.getFromOrgId();
         Long toOrg = transfer.getToOrgId() == null ? transfer.getOrgId() : transfer.getToOrgId();
         ResourceMaterial source = materialMapper.selectById(transfer.getMaterialId());
         if (source == null) {
@@ -1532,14 +1703,15 @@ public class ResourceMaterialService {
         if (!Integer.valueOf(1).equals(source.getReturnable())) {
             throw new ServiceException("该物资为消耗品，不需要归还");
         }
+        if ("WAREHOUSE".equals(transfer.getTargetType()) && transfer.getToMaterialId() == null) {
+            throw new ServiceException("调入物资台账不存在，无法归还");
+        }
+        // 已入目标仓库台账（本机构内移库或跨机构入库）走双向调账；现场直供未入账则直接恢复调出方库存
         ResourceMaterial inbound = null;
-        if (!Objects.equals(fromOrg, toOrg)) {
-            if (transfer.getToMaterialId() == null) {
-                throw new ServiceException("调入物资不存在，无法归还");
-            }
+        if (transfer.getToMaterialId() != null) {
             inbound = materialMapper.selectById(transfer.getToMaterialId());
             if (inbound == null || !toOrg.equals(inbound.getOrgId())) {
-                throw new ServiceException("调入方物资不存在，无法归还");
+                throw new ServiceException("目标仓库物资不存在，无法归还");
             }
         }
         // 先抢占状态再动库存，避免重复归还把库存加回两次
@@ -1549,7 +1721,7 @@ public class ResourceMaterialService {
         } else {
             int deducted = materialMapper.deductIfEnough(inbound.getMaterialId(), transfer.getQuantity());
             if (deducted == 0) {
-                throw new ServiceException("调入方库存不足，无法归还");
+                throw new ServiceException("目标仓库库存不足，无法归还");
             }
             materialMapper.addQuantity(source.getMaterialId(), transfer.getQuantity());
             ResourceMaterial latestInbound = materialMapper.selectById(inbound.getMaterialId());
@@ -2395,13 +2567,17 @@ public class ResourceMaterialService {
         List<Map<String, Object>> rows = listTransfers(null, null);
         StringWriter output = new StringWriter();
         try (var csv = CsvUtil.getWriter(output)) {
-            csv.writeLine("调拨单", "物资", "数量", "单位", "调出机构", "调入机构", "调入位置", "关联事件", "优先级",
+            csv.writeLine("调拨单", "调拨类型", "物资", "数量", "单位", "调出机构", "调入机构",
+                    "调出位置/仓库", "去向类型", "调入位置", "关联事件", "优先级",
                     "申请人", "状态", "计划送达", "出库时间", "签收时间", "归还时间", "异常说明");
             for (Map<String, Object> row : rows) {
-                csv.writeLine(safe(row.get("transferNo")), safe(row.get("materialName")),
+                csv.writeLine(safe(row.get("transferNo")),
+                        transferScopeText(String.valueOf(row.get("transferScope"))),
+                        safe(row.get("materialName")),
                         String.valueOf(row.get("quantity")), safe(row.get("unit")),
-                        safe(row.get("fromOrgName")), safe(row.get("toOrgName")), safe(row.get("toLocation")),
-                        safe(row.get("eventNo")),
+                        safe(row.get("fromOrgName")), safe(row.get("toOrgName")),
+                        safe(row.get("fromLocation")), targetTypeText(String.valueOf(row.get("targetType"))),
+                        safe(row.get("toLocation")), safe(row.get("eventNo")),
                         priorityText(String.valueOf(row.get("priority"))), safe(row.get("applicant")),
                         transferStatusText(String.valueOf(row.get("status"))), safe(row.get("planTime")),
                         safe(row.get("outTime")), safe(row.get("signTime")), safe(row.get("returnTime")),
@@ -2409,6 +2585,31 @@ public class ResourceMaterialService {
             }
         }
         return "\uFEFF" + output;
+    }
+
+    /**
+     * 调拨场景文案。
+     *
+     * @param scope 场景标识
+     * @return 中文文案
+     */
+    private String transferScopeText(String scope) {
+        return switch (scope == null ? "" : scope) {
+            case "INTERNAL" -> "本机构内";
+            case "CROSS_OUT" -> "跨机构调出";
+            case "CROSS_IN" -> "跨机构调入";
+            default -> "跨机构";
+        };
+    }
+
+    /**
+     * 去向类型文案。
+     *
+     * @param targetType 去向类型
+     * @return 中文文案
+     */
+    private String targetTypeText(String targetType) {
+        return "WAREHOUSE".equals(targetType) ? "调入仓库" : "具体地点";
     }
 
     public Map<String, Object> checkReport(Long checkId) {

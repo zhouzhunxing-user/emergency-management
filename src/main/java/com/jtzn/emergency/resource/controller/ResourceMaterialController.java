@@ -246,8 +246,22 @@ public class ResourceMaterialController {
     @GetMapping("/transfers")
     @PreAuthorize("hasAuthority('resource:material:list')")
     public ApiResult<List<Map<String, Object>>> transfers(@RequestParam(required = false) String status,
-                                                          @RequestParam(required = false) String keyword) {
-        return ApiResult.ok(materialService.listTransfers(status, keyword));
+                                                          @RequestParam(required = false) String keyword,
+                                                          @RequestParam(required = false) String scope) {
+        return ApiResult.ok(materialService.listTransfers(status, keyword, scope));
+    }
+
+    /**
+     * 调入去向可选仓库：仅返回目标机构启用仓库的脱敏基础字段。
+     *
+     * @param orgId 目标机构ID，可空表示当前机构
+     * @return 仓库选项
+     */
+    @GetMapping("/transfers/warehouses")
+    @PreAuthorize("hasAuthority('resource:transfer:create')")
+    public ApiResult<List<Map<String, Object>>> transferWarehouses(
+            @RequestParam(required = false) Long orgId) {
+        return ApiResult.ok(materialService.listTransferTargetWarehouses(orgId));
     }
 
     @PostMapping("/transfers")
