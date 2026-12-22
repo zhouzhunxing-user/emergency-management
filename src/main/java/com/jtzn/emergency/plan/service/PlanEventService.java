@@ -169,7 +169,6 @@ public class PlanEventService {
                 .filter(item -> "DISPATCH_PUSH".equals(item.getCapability()))
                 .findFirst().orElse(null));
         result.put("stockMoves", stockMovesForEvent(event));
-        result.put("phonePlain", canViewPlainPhone());
         // 已沉淀的案例/模板ID，供前端置灰按钮而不是重复点击报错
         PlanCase depositedCase = caseMapper.selectOne(new LambdaQueryWrapper<PlanCase>()
                 .eq(PlanCase::getSourceEventId, id).last("LIMIT 1"));
@@ -438,7 +437,6 @@ public class PlanEventService {
         if (!support.readableOrgIds().contains(event.getOrgId())) {
             throw new ServiceException("事件不存在或无权查看");
         }
-        boolean plainPhone = canViewPlainPhone();
         List<Map<String, Object>> candidates = new ArrayList<>();
         int excluded = 0;
 
@@ -476,7 +474,7 @@ public class PlanEventService {
             row.put("nodes", nodes);
             row.put("tasks", tasks);
             row.put("resources", matchResources(event.getOrgId(), refs));
-            row.put("staff", matchStaff(event.getOrgId(), rules, !plainPhone, event.getEventType(), event.getCategory()));
+            row.put("staff", matchStaff(event.getOrgId(), rules, event.getEventType(), event.getCategory()));
             row.put("staffGap", staffGap(row.get("staff"), rules));
             candidates.add(row);
         }
@@ -533,7 +531,7 @@ public class PlanEventService {
             row.put("nodes", nodes);
             row.put("tasks", tasks);
             row.put("resources", matchResources(event.getOrgId(), refs));
-            row.put("staff", matchStaff(event.getOrgId(), rules, !plainPhone, event.getEventType(), event.getCategory()));
+            row.put("staff", matchStaff(event.getOrgId(), rules, event.getEventType(), event.getCategory()));
             row.put("staffGap", staffGap(row.get("staff"), rules));
             candidates.add(row);
         }
@@ -556,7 +554,6 @@ public class PlanEventService {
         result.put("candidates", candidates);
         result.put("excluded", excluded);
         result.put("plans", matchedPlans);
-        result.put("phonePlain", plainPhone);
         return result;
     }
 
@@ -644,7 +641,7 @@ public class PlanEventService {
         disposal.setNodesJson(support.toJson(toNodeMaps(nodes)));
         disposal.setTasksJson(support.toJson(toTaskMaps(tasks)));
         disposal.setResourcesJson(support.toJson(matchResources(event.getOrgId(), refs)));
-        disposal.setStaffJson(support.toJson(matchStaff(event.getOrgId(), rules, false, event.getEventType(), event.getCategory())));
+        disposal.setStaffJson(support.toJson(matchStaff(event.getOrgId(), rules, event.getEventType(), event.getCategory())));
         disposal.setAdjustmentsJson("[]");
         disposalMapper.insert(disposal);
 
@@ -1666,7 +1663,7 @@ public class PlanEventService {
         return rows;
     }
 
-    private List<Map<String, Object>> matchStaff(Long orgId, List<PlanStaffRule> rules, boolean maskPhone,
+    private List<Map<String, Object>> matchStaff(Long orgId, List<PlanStaffRule> rules,
                                                  String eventType, String category) {
         List<RescueStaff> pool = resourceLedgerService.availableStaffForOrg(orgId);
         // 必备资质按细类与标准大类取并集，避免只按 eventType 过滤时漏掉按大类配置的资质
@@ -1690,7 +1687,7 @@ public class PlanEventService {
             if (rule.getStaffId() != null) {
                 RescueStaff fixed = availableMap.get(rule.getStaffId());
                 if (fixed != null && !used.contains(fixed.getStaffId())) {
-                    rows.add(staffRow(fixed, rule, maskPhone));
+                    rows.add(staffRow(fixed, rule));
                     used.add(fixed.getStaffId());
                     matched++;
                 }
@@ -1705,7 +1702,7 @@ public class PlanEventService {
                 if (!staffMatches(staff.getPost(), rule)) {
                     continue;
                 }
-                rows.add(staffRow(staff, rule, maskPhone));
+                rows.add(staffRow(staff, rule));
                 used.add(staff.getStaffId());
                 matched++;
             }
@@ -1734,7 +1731,7 @@ public class PlanEventService {
                 event.getCategory(), event.getTitle(), staffIds);
     }
 
-    private Map<String, Object> staffRow(RescueStaff staff, PlanStaffRule rule, boolean mask) {
+    private Map<String, Object> staffRow(RescueStaff staff, PlanStaffRule rule) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("staffId", staff.getStaffId());
         row.put("teamId", staff.getTeamId());
@@ -1742,15 +1739,8 @@ public class PlanEventService {
         row.put("post", staff.getPost());
         row.put("role", rule.getRole());
         row.put("team", teamName(staff.getTeamId()));
-        row.put("phone", mask ? maskPhone(staff.getPhone()) : safe(staff.getPhone()));
+        row.put("phone", safe(staff.getPhone()));
         return row;
-    }
-
-    private boolean canViewPlainPhone() {
-        return support.hasPermission("plan:event:push")
-                || support.hasPermission("plan:event:generate")
-                || support.hasPermission("plan:event:close")
-                || support.hasPermission("resource:transport:phone");
     }
 
     private List<Map<String, Object>> stockMovesForEvent(PlanEvent event) {
@@ -1888,31 +1878,24 @@ public class PlanEventService {
         disposal.setNodes(support.parseMapList(disposal.getNodesJson()));
         disposal.setTasks(support.parseMapList(disposal.getTasksJson()));
         disposal.setResources(support.parseMapList(disposal.getResourcesJson()));
-        boolean plain = canViewPlainPhone();
         List<Map<String, Object>> staffRows = support.parseMapList(disposal.getStaffJson());
-        if (plain) {
-            // 兼容老数据中已写入的掩码手机号：若有 staffId 则回查明文
-            Set<Long> needLookup = new LinkedHashSet<>();
-            for (Map<String, Object> row : staffRows) {
-                String phone = safe(row.get("phone"));
-                Long staffId = parseLong(row.get("staffId"));
-                if (staffId != null && (phone.isEmpty() || phone.contains("****"))) {
-                    needLookup.add(staffId);
-                }
+        // 兼容老数据中已写入的掩码手机号：若有 staffId 则回查台账明文
+        Set<Long> needLookup = new LinkedHashSet<>();
+        for (Map<String, Object> row : staffRows) {
+            String phone = safe(row.get("phone"));
+            Long staffId = parseLong(row.get("staffId"));
+            if (staffId != null && (phone.isEmpty() || phone.contains("****"))) {
+                needLookup.add(staffId);
             }
-            Map<Long, String> phones = needLookup.isEmpty() ? Collections.emptyMap()
-                    : staffMapper.selectBatchIds(needLookup).stream()
-                    .collect(java.util.stream.Collectors.toMap(RescueStaff::getStaffId,
-                            s -> safe(s.getPhone()), (a, b) -> a));
-            for (Map<String, Object> row : staffRows) {
-                Long staffId = parseLong(row.get("staffId"));
-                if (staffId != null && phones.containsKey(staffId) && !phones.get(staffId).isEmpty()) {
-                    row.put("phone", phones.get(staffId));
-                }
-            }
-        } else {
-            for (Map<String, Object> row : staffRows) {
-                row.put("phone", maskPhone(safe(row.get("phone"))));
+        }
+        Map<Long, String> phones = needLookup.isEmpty() ? Collections.emptyMap()
+                : staffMapper.selectBatchIds(needLookup).stream()
+                .collect(java.util.stream.Collectors.toMap(RescueStaff::getStaffId,
+                        s -> safe(s.getPhone()), (a, b) -> a));
+        for (Map<String, Object> row : staffRows) {
+            Long staffId = parseLong(row.get("staffId"));
+            if (staffId != null && phones.containsKey(staffId) && !phones.get(staffId).isEmpty()) {
+                row.put("phone", phones.get(staffId));
             }
         }
         disposal.setStaff(staffRows);
@@ -2015,13 +1998,6 @@ public class PlanEventService {
         }
         var team = teamMapper.selectById(teamId);
         return team == null ? "" : team.getTeamName();
-    }
-
-    private String maskPhone(String phone) {
-        if (!StringUtils.hasText(phone) || phone.length() < 7) {
-            return safe(phone);
-        }
-        return phone.substring(0, 3) + "****" + phone.substring(phone.length() - 4);
     }
 
     private String duration(LocalDateTime start, LocalDateTime end) {

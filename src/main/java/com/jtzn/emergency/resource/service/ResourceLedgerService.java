@@ -605,13 +605,8 @@ public class ResourceLedgerService {
                 .eq(StringUtils.hasText(auditStatus), TransportDriver::getAuditStatus, auditStatus)
                 .orderByDesc(TransportDriver::getCreateTime));
         String key = keyword == null ? "" : keyword.strip();
-        List<TransportDriver> rows = key.isEmpty() ? list : list.stream()
+        return key.isEmpty() ? list : list.stream()
                 .filter(item -> contains(item.getDriverName(), key) || contains(item.getLicenseNo(), key)).toList();
-        if (support.hasPermission("resource:transport:phone")) {
-            return rows;
-        }
-        rows.forEach(item -> item.setPhone(maskPhone(item.getPhone())));
-        return rows;
     }
 
     // ------------------------------------------------------------------ 写入
@@ -2462,7 +2457,7 @@ public class ResourceLedgerService {
     }
 
     /**
-     * 导出驾驶员台账，电话统一脱敏。
+     * 导出驾驶员台账。
      *
      * @return CSV 内容
      */
@@ -2476,7 +2471,7 @@ public class ResourceLedgerService {
             csv.writeLine("姓名", "所属企业", "联系电话", "准驾车型", "技能分类", "驾驶证号", "驾驶证有效期", "状态", "出勤次数");
             for (TransportDriver item : rows) {
                 csv.writeLine(safe(item.getDriverName()), safe(companies.getOrDefault(item.getCompanyId(), "")),
-                        safe(maskPhone(item.getPhone())), safe(item.getLicenseType()), safe(item.getSkillType()),
+                        safe(item.getPhone()), safe(item.getLicenseType()), safe(item.getSkillType()),
                         safe(item.getLicenseNo()),
                         item.getLicenseExpire() == null ? "" : item.getLicenseExpire().toString(),
                         driverStatusText(item.getDriverStatus()),
@@ -2492,13 +2487,6 @@ public class ResourceLedgerService {
             case "LEAVE" -> "休假";
             default -> "在岗";
         };
-    }
-
-    private String maskPhone(String phone) {
-        if (phone == null || phone.length() < 7) {
-            return phone;
-        }
-        return phone.substring(0, 3) + "****" + phone.substring(phone.length() - 4);
     }
 
     private String maskIdCard(String idCard) {
