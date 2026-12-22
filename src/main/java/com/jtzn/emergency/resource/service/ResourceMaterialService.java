@@ -1667,12 +1667,14 @@ public class ResourceMaterialService {
                 }
             }
             transfer.setReceiveWarehouseId(effectiveWarehouseId);
-            if (StringUtils.hasText(receiveLocation)) {
-                transfer.setReceiveLocation(receiveLocation.strip());
-                transfer.setToLocation(warehouse.getWarehouseName() + " · " + transfer.getReceiveLocation());
-            } else {
-                transfer.setToLocation(warehouse.getWarehouseName());
+            // 货位入参为 null 时保留原货位，传空白串时显式清空，保证单据与入库台账口径一致
+            if (receiveLocation != null) {
+                transfer.setReceiveLocation(StringUtils.hasText(receiveLocation) ? receiveLocation.strip() : null);
             }
+            String finalReceiveLocation = transfer.getReceiveLocation();
+            transfer.setToLocation(StringUtils.hasText(finalReceiveLocation)
+                    ? warehouse.getWarehouseName() + " · " + finalReceiveLocation
+                    : warehouse.getWarehouseName());
             receiveIntoOrg(transfer, toOrg);
             // 调出端已在出库时触发；这里只对调入机构新增/累加的物资再触发一次
             autoShareService.triggerOnMaterialChanged(toOrg, transfer.getToMaterialId());
@@ -1783,8 +1785,8 @@ public class ResourceMaterialService {
         target.setQuantity(transfer.getQuantity());
         target.setWarnThreshold(ZERO);
         target.setWarehouseId(targetWarehouseId);
-        target.setLocation(StringUtils.hasText(transfer.getReceiveLocation())
-                ? transfer.getReceiveLocation() : "调拨接收");
+        // 入库货位与单据货位保持一致，未填货位时保持为空，避免写入占位文案造成口径不一致
+        target.setLocation(transfer.getReceiveLocation());
         target.setOwnerName(support.userName());
         target.setBatchNo(transfer.getTransferNo());
         target.setDataSource("TRANSFER");
