@@ -30,6 +30,7 @@ public class RescueTeam extends BaseEntity {
     private String leader;
     private String phone;
     private String location;
+    /** 历史坐标列，保留兼容历史脚本，资源总览不再使用 */
     private BigDecimal longitude;
     private BigDecimal latitude;
     private String eventTypes;
@@ -41,6 +42,12 @@ public class RescueTeam extends BaseEntity {
     private String auditRemark;
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long emergencyOrgId;
+    /** 挂载仓库ID：资源总览地图的唯一空间坐标锚点 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long warehouseId;
     @TableField(exist = false)
     private String emergencyOrgName;
+    /** 挂载仓库名称（列表回填，非物理列） */
+    @TableField(exist = false)
+    private String warehouseName;
 }

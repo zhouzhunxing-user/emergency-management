@@ -139,12 +139,17 @@ public class ResourceLedgerService {
                 .eq(StringUtils.hasText(orgType), EmergencyOrg::getOrgType, orgType)
                 .eq(StringUtils.hasText(auditStatus), EmergencyOrg::getAuditStatus, auditStatus)
                 .orderByDesc(EmergencyOrg::getCreateTime));
+        Map<Long, String> warehouseNames = warehouseNameMap(support.readableOrgIds());
+        for (EmergencyOrg item : list) {
+            item.setWarehouseName(warehouseNames.get(item.getWarehouseId()));
+        }
         String key = keyword == null ? "" : keyword.strip();
         if (key.isEmpty()) {
             return list;
         }
         return list.stream().filter(item -> contains(item.getOrgName(), key)
-                || contains(item.getDuties(), key) || contains(item.getLeader(), key)).toList();
+                || contains(item.getDuties(), key) || contains(item.getLeader(), key)
+                || contains(item.getWarehouseName(), key)).toList();
     }
 
     public List<Map<String, Object>> listOrgLinks() {
@@ -186,9 +191,14 @@ public class ResourceLedgerService {
             team.setEmergencyOrgName(team.getEmergencyOrgId() == null
                     ? null : orgNames.get(team.getEmergencyOrgId()));
         }
+        Map<Long, String> warehouseNames = warehouseNameMap(support.readableOrgIds());
+        for (RescueTeam team : list) {
+            team.setWarehouseName(warehouseNames.get(team.getWarehouseId()));
+        }
         String key = keyword == null ? "" : keyword.strip();
         return key.isEmpty() ? list : list.stream()
-                .filter(item -> contains(item.getTeamName(), key) || contains(item.getLeader(), key)).toList();
+                .filter(item -> contains(item.getTeamName(), key) || contains(item.getLeader(), key)
+                        || contains(item.getWarehouseName(), key)).toList();
     }
 
     public List<Map<String, Object>> listStaff(Long teamId, String keyword, String certState) {
@@ -535,6 +545,7 @@ public class ResourceLedgerService {
                 .eq(StringUtils.hasText(field), EmergencyExpert::getField, field)
                 .eq(StringUtils.hasText(auditStatus), EmergencyExpert::getAuditStatus, auditStatus)
                 .orderByDesc(EmergencyExpert::getCreateTime));
+        fillExpertWarehouseName(list);
         String key = keyword == null ? "" : keyword.strip();
         return key.isEmpty() ? list : list.stream().filter(item -> contains(item.getExpertName(), key)
                 || contains(item.getUnit(), key) || contains(item.getField(), key)
@@ -565,6 +576,7 @@ public class ResourceLedgerService {
                                 .or().like(EmergencyExpert::getField, key)
                                 .or().like(EmergencyExpert::getSpecialties, key))
                         .orderByDesc(EmergencyExpert::getCreateTime));
+        fillExpertWarehouseName(page.getRecords());
         return PageResult.of(page);
     }
 
@@ -594,9 +606,14 @@ public class ResourceLedgerService {
                 .in(TransportVehicle::getOrgId, support.readableOrgIds())
                 .eq(StringUtils.hasText(auditStatus), TransportVehicle::getAuditStatus, auditStatus)
                 .orderByDesc(TransportVehicle::getCreateTime));
+        Map<Long, String> warehouseNames = warehouseNameMap(support.readableOrgIds());
+        for (TransportVehicle item : list) {
+            item.setWarehouseName(warehouseNames.get(item.getWarehouseId()));
+        }
         String key = keyword == null ? "" : keyword.strip();
         return key.isEmpty() ? list : list.stream().filter(item -> contains(item.getPlate(), key)
-                || contains(item.getVehicleType(), key) || contains(item.getDriver(), key)).toList();
+                || contains(item.getVehicleType(), key) || contains(item.getDriver(), key)
+                || contains(item.getWarehouseName(), key)).toList();
     }
 
     public List<TransportDriver> listDrivers(String keyword, String auditStatus) {
@@ -622,6 +639,7 @@ public class ResourceLedgerService {
         }
         EmergencyOrg entity;
         if (request.getEmergencyOrgId() == null) {
+            validateMountWarehouse(request.getWarehouseId(), null);
             entity = request;
             entity.setOrgId(support.currentOrgId());
             entity.setAuditStatus(auditStatusOnCreate("org"));
@@ -633,15 +651,16 @@ public class ResourceLedgerService {
             return entity.getEmergencyOrgId();
         }
         entity = requireOrg(request.getEmergencyOrgId());
-        // 显式 set 全量可空字段：updateById 会忽略 null，导致经纬度/地址等清不掉
+        validateMountWarehouse(request.getWarehouseId(), entity.getWarehouseId());
+        // 显式 set 全量可空字段：updateById 会忽略 null，导致挂载仓库/地址等清不掉；
+        // 经纬度已收敛到仓库锚点，编辑不再覆盖历史坐标列
         orgMapper.update(null, new LambdaUpdateWrapper<EmergencyOrg>()
                 .eq(EmergencyOrg::getEmergencyOrgId, entity.getEmergencyOrgId())
+                .set(EmergencyOrg::getWarehouseId, request.getWarehouseId())
                 .set(EmergencyOrg::getOrgName, request.getOrgName())
                 .set(EmergencyOrg::getOrgType, request.getOrgType())
                 .set(EmergencyOrg::getCreditCode, request.getCreditCode())
                 .set(EmergencyOrg::getAddress, request.getAddress())
-                .set(EmergencyOrg::getLongitude, request.getLongitude())
-                .set(EmergencyOrg::getLatitude, request.getLatitude())
                 .set(EmergencyOrg::getPhone, request.getPhone())
                 .set(EmergencyOrg::getLeader, request.getLeader())
                 .set(EmergencyOrg::getLeaderTitle, request.getLeaderTitle())
@@ -718,6 +737,7 @@ public class ResourceLedgerService {
             requireOrg(request.getEmergencyOrgId());
         }
         if (request.getTeamId() == null) {
+            validateMountWarehouse(request.getWarehouseId(), null);
             request.setOrgId(support.currentOrgId());
             request.setAuditStatus(auditStatusOnCreate("team"));
             request.setAuditRemark(null);
@@ -726,16 +746,16 @@ public class ResourceLedgerService {
             return request.getTeamId();
         }
         RescueTeam entity = requireTeam(request.getTeamId());
+        validateMountWarehouse(request.getWarehouseId(), entity.getWarehouseId());
         teamMapper.update(null, new LambdaUpdateWrapper<RescueTeam>()
                 .eq(RescueTeam::getTeamId, entity.getTeamId())
+                .set(RescueTeam::getWarehouseId, request.getWarehouseId())
                 .set(RescueTeam::getTeamName, request.getTeamName())
                 .set(RescueTeam::getTeamType, request.getTeamType())
                 .set(RescueTeam::getPeopleCount, request.getPeopleCount())
                 .set(RescueTeam::getLeader, request.getLeader())
                 .set(RescueTeam::getPhone, request.getPhone())
                 .set(RescueTeam::getLocation, request.getLocation())
-                .set(RescueTeam::getLongitude, request.getLongitude())
-                .set(RescueTeam::getLatitude, request.getLatitude())
                 .set(RescueTeam::getEventTypes, request.getEventTypes())
                 .set(RescueTeam::getEquipment, request.getEquipment())
                 .set(RescueTeam::getExpertNames, request.getExpertNames())
@@ -1301,6 +1321,7 @@ public class ResourceLedgerService {
             throw new ServiceException("专家姓名不能为空");
         }
         if (request.getExpertId() == null) {
+            validateMountWarehouse(request.getWarehouseId(), null);
             request.setOrgId(support.currentOrgId());
             request.setAuditStatus(auditStatusOnCreate("expert"));
             request.setAuditRemark(null);
@@ -1310,8 +1331,10 @@ public class ResourceLedgerService {
             return request.getExpertId();
         }
         EmergencyExpert entity = requireExpert(request.getExpertId());
+        validateMountWarehouse(request.getWarehouseId(), entity.getWarehouseId());
         expertMapper.update(null, new LambdaUpdateWrapper<EmergencyExpert>()
                 .eq(EmergencyExpert::getExpertId, entity.getExpertId())
+                .set(EmergencyExpert::getWarehouseId, request.getWarehouseId())
                 .set(EmergencyExpert::getExpertName, request.getExpertName())
                 .set(EmergencyExpert::getUnit, request.getUnit())
                 .set(EmergencyExpert::getBirthMonth, request.getBirthMonth())
@@ -1403,6 +1426,7 @@ public class ResourceLedgerService {
             throw new ServiceException("车牌号已存在，请核对后重试");
         }
         if (entity == null) {
+            validateMountWarehouse(request.getWarehouseId(), null);
             request.setOrgId(support.currentOrgId());
             request.setPlate(request.getPlate().strip());
             request.setAuditStatus(auditStatusOnCreate("vehicle"));
@@ -1411,8 +1435,10 @@ public class ResourceLedgerService {
             afterCreateAudit("vehicle", request.getVehicleId(), request.getAuditStatus(), request.getPlate());
             return request.getVehicleId();
         }
+        validateMountWarehouse(request.getWarehouseId(), entity.getWarehouseId());
         vehicleMapper.update(null, new LambdaUpdateWrapper<TransportVehicle>()
                 .eq(TransportVehicle::getVehicleId, entity.getVehicleId())
+                .set(TransportVehicle::getWarehouseId, request.getWarehouseId())
                 .set(TransportVehicle::getPlate, request.getPlate().strip())
                 .set(TransportVehicle::getVehicleType, request.getVehicleType())
                 .set(TransportVehicle::getCapacity, request.getCapacity())
@@ -1420,8 +1446,6 @@ public class ResourceLedgerService {
                 .set(TransportVehicle::getDriver, request.getDriver())
                 .set(TransportVehicle::getVehicleStatus, request.getVehicleStatus())
                 .set(TransportVehicle::getLocation, request.getLocation())
-                .set(TransportVehicle::getLongitude, request.getLongitude())
-                .set(TransportVehicle::getLatitude, request.getLatitude())
                 .set(TransportVehicle::getMileage, request.getMileage())
                 .set(TransportVehicle::getInsuranceExpire, request.getInsuranceExpire())
                 .set(TransportVehicle::getInspectionExpire, request.getInspectionExpire())
@@ -1885,112 +1909,6 @@ public class ResourceLedgerService {
         return result;
     }
 
-    /**
-     * 资源一张图点位：机构、队伍、车辆，专家按所属机构聚合。
-     *
-     * @return 点位列表
-     */
-    public List<Map<String, Object>> distribution() {
-        Set<Long> orgIds = support.readableOrgIds();
-        List<Map<String, Object>> rows = new ArrayList<>();
-        // 一张图同样只展示已审有效资源，避免未审点位污染地图
-        List<EmergencyOrg> orgs = orgMapper.selectList(new LambdaQueryWrapper<EmergencyOrg>()
-                .in(EmergencyOrg::getOrgId, orgIds).eq(EmergencyOrg::getAuditStatus, "APPROVED"));
-        for (EmergencyOrg org : orgs) {
-            if (org.getLongitude() != null && org.getLatitude() != null) {
-                rows.add(point("org", org.getEmergencyOrgId(), org.getOrgName(),
-                        org.getOrgType() + " · " + support.orgName(org.getOrgId()),
-                        org.getLongitude(), org.getLatitude(), null, false));
-            }
-        }
-        List<RescueTeam> teams = teamMapper.selectList(new LambdaQueryWrapper<RescueTeam>()
-                .in(RescueTeam::getOrgId, orgIds).eq(RescueTeam::getAuditStatus, "APPROVED"));
-        for (RescueTeam team : teams) {
-            if (team.getLongitude() != null && team.getLatitude() != null) {
-                rows.add(point("team", team.getTeamId(), team.getTeamName(),
-                        team.getTeamType() + " · " + (team.getPeopleCount() == null ? 0 : team.getPeopleCount()) + "人",
-                        team.getLongitude(), team.getLatitude(), team.getPeopleCount(), false));
-            }
-        }
-        List<TransportVehicle> vehicles = vehicleMapper.selectList(new LambdaQueryWrapper<TransportVehicle>()
-                .in(TransportVehicle::getOrgId, orgIds).eq(TransportVehicle::getAuditStatus, "APPROVED")
-                .ne(TransportVehicle::getVehicleStatus, "DISABLED"));
-        for (TransportVehicle vehicle : vehicles) {
-            if (vehicle.getLongitude() != null && vehicle.getLatitude() != null) {
-                rows.add(point("vehicle", vehicle.getVehicleId(), vehicle.getPlate(),
-                        vehicle.getVehicleType() + " · " + (vehicle.getLocation() == null ? "位置未标注" : vehicle.getLocation()),
-                        vehicle.getLongitude(), vehicle.getLatitude(), null, false));
-            }
-        }
-        Map<Long, Long> expertCounts = expertMapper.selectList(new LambdaQueryWrapper<EmergencyExpert>()
-                        .in(EmergencyExpert::getOrgId, orgIds)
-                        .eq(EmergencyExpert::getAuditStatus, "APPROVED")).stream()
-                .collect(Collectors.groupingBy(EmergencyExpert::getOrgId, Collectors.counting()));
-        // 专家点位坐标兜底顺序：本机构已审应急机构 → 本机构启用仓库 → 本机构已审救援队伍
-        Map<Long, java.math.BigDecimal[]> orgPoints = new HashMap<>();
-        for (EmergencyOrg org : orgs) {
-            if (org.getLongitude() != null && org.getLatitude() != null) {
-                orgPoints.putIfAbsent(org.getOrgId(),
-                        new java.math.BigDecimal[]{org.getLongitude(), org.getLatitude()});
-            }
-        }
-        Set<Long> missingOrgIds = expertCounts.keySet().stream()
-                .filter(orgId -> !orgPoints.containsKey(orgId)).collect(Collectors.toSet());
-        if (!missingOrgIds.isEmpty()) {
-            warehouseMapper.selectList(new LambdaQueryWrapper<com.jtzn.emergency.resource.entity.ResourceWarehouse>()
-                            .in(com.jtzn.emergency.resource.entity.ResourceWarehouse::getOrgId, missingOrgIds)
-                            .and(wrapper -> wrapper.isNull(
-                                            com.jtzn.emergency.resource.entity.ResourceWarehouse::getStatus)
-                                    .or().eq(com.jtzn.emergency.resource.entity.ResourceWarehouse::getStatus, 1))
-                            .orderByAsc(com.jtzn.emergency.resource.entity.ResourceWarehouse::getWarehouseId))
-                    .forEach(warehouse -> {
-                        if (warehouse.getLongitude() == null || warehouse.getLatitude() == null) {
-                            return;
-                        }
-                        orgPoints.putIfAbsent(warehouse.getOrgId(),
-                                new java.math.BigDecimal[]{warehouse.getLongitude(), warehouse.getLatitude()});
-                    });
-            teamMapper.selectList(new LambdaQueryWrapper<RescueTeam>()
-                            .in(RescueTeam::getOrgId, missingOrgIds)
-                            .eq(RescueTeam::getAuditStatus, "APPROVED")
-                            .orderByAsc(RescueTeam::getTeamId))
-                    .forEach(team -> {
-                        if (team.getLongitude() == null || team.getLatitude() == null) {
-                            return;
-                        }
-                        orgPoints.putIfAbsent(team.getOrgId(),
-                                new java.math.BigDecimal[]{team.getLongitude(), team.getLatitude()});
-                    });
-        }
-        for (Map.Entry<Long, Long> entry : expertCounts.entrySet()) {
-            java.math.BigDecimal[] base = orgPoints.get(entry.getKey());
-            if (base == null || entry.getValue() <= 0) {
-                continue;
-            }
-            // 极小偏移，避免专家点位与机构图标完全重叠而点不到
-            rows.add(point("expert", entry.getKey(), support.orgName(entry.getKey()) + " 专家",
-                    "已审核专家 " + entry.getValue() + " 人",
-                    base[0].add(new java.math.BigDecimal("0.0012")),
-                    base[1].add(new java.math.BigDecimal("0.0012")), entry.getValue().intValue(), false));
-        }
-        return rows;
-    }
-
-    private Map<String, Object> point(String layer, Long id, String name, String sub,
-                                      java.math.BigDecimal lng, java.math.BigDecimal lat,
-                                      Integer count, boolean warn) {
-        Map<String, Object> row = new LinkedHashMap<>();
-        row.put("layer", layer);
-        row.put("id", id);
-        row.put("name", name);
-        row.put("sub", sub);
-        row.put("lng", lng);
-        row.put("lat", lat);
-        row.put("count", count);
-        row.put("warn", warn);
-        return row;
-    }
-
     // ------------------------------------------------------------------ 导出/导入
     public String exportOrgsCsv() {
         List<EmergencyOrg> list = listOrgs(null, null, null);
@@ -2420,6 +2338,58 @@ public class ResourceLedgerService {
         return orgMapper.selectList(new LambdaQueryWrapper<EmergencyOrg>()
                         .in(EmergencyOrg::getOrgId, support.readableOrgIds())).stream()
                 .collect(Collectors.toMap(EmergencyOrg::getEmergencyOrgId, EmergencyOrg::getOrgName, (a, b) -> a));
+    }
+
+    /**
+     * 批量取仓库名称，供台账列表回填挂载仓库名称，避免逐行查库。
+     *
+     * @param orgIds 机构范围
+     * @return 仓库ID与名称映射
+     */
+    private Map<Long, String> warehouseNameMap(Set<Long> orgIds) {
+        if (orgIds == null || orgIds.isEmpty()) {
+            return Map.of();
+        }
+        return warehouseMapper.selectList(new LambdaQueryWrapper<com.jtzn.emergency.resource.entity.ResourceWarehouse>()
+                        .in(com.jtzn.emergency.resource.entity.ResourceWarehouse::getOrgId, orgIds)).stream()
+                .collect(Collectors.toMap(
+                        com.jtzn.emergency.resource.entity.ResourceWarehouse::getWarehouseId,
+                        com.jtzn.emergency.resource.entity.ResourceWarehouse::getWarehouseName, (a, b) -> a));
+    }
+
+    /**
+     * 批量回填专家挂载仓库名称。
+     *
+     * @param rows 专家行
+     */
+    private void fillExpertWarehouseName(List<EmergencyExpert> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        Map<Long, String> warehouseNames = warehouseNameMap(support.readableOrgIds());
+        for (EmergencyExpert item : rows) {
+            item.setWarehouseName(warehouseNames.get(item.getWarehouseId()));
+        }
+    }
+
+    /**
+     * 校验台账挂载仓库：必须属于当前机构；已停用仓库仅允许编辑原绑定记录时原样保留。
+     *
+     * @param requestWarehouseId  请求挂载的仓库ID，可空
+     * @param existingWarehouseId 记录原挂载仓库ID，新增时为空
+     */
+    private void validateMountWarehouse(Long requestWarehouseId, Long existingWarehouseId) {
+        if (requestWarehouseId == null) {
+            return;
+        }
+        var warehouse = warehouseMapper.selectById(requestWarehouseId);
+        if (warehouse == null || !support.currentOrgId().equals(warehouse.getOrgId())) {
+            throw new ServiceException("所属仓库不存在或不属于当前机构");
+        }
+        if (!Integer.valueOf(1).equals(warehouse.getStatus())
+                && !requestWarehouseId.equals(existingWarehouseId)) {
+            throw new ServiceException("该仓库已停用，请选择其他启用仓库");
+        }
     }
 
     private Set<String> requiredCerts(String eventType) {

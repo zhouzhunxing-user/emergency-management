@@ -17,6 +17,8 @@ import com.jtzn.emergency.common.notice.NoticeMessage;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanEvent;
 import com.jtzn.emergency.plan.mapper.PlanEventMapper;
+import com.jtzn.emergency.resource.entity.EmergencyExpert;
+import com.jtzn.emergency.resource.entity.EmergencyOrg;
 import com.jtzn.emergency.resource.entity.ResourceCategory;
 import com.jtzn.emergency.resource.entity.ResourceMaterial;
 import com.jtzn.emergency.resource.entity.ResourceStockCheck;
@@ -25,7 +27,11 @@ import com.jtzn.emergency.resource.entity.ResourceStockMove;
 import com.jtzn.emergency.resource.entity.ResourceTransfer;
 import com.jtzn.emergency.resource.entity.ResourceTransferLog;
 import com.jtzn.emergency.resource.entity.ResourceWarehouse;
+import com.jtzn.emergency.resource.entity.RescueTeam;
+import com.jtzn.emergency.resource.entity.TransportVehicle;
 import com.jtzn.emergency.resource.integration.WarehouseIotRecord;
+import com.jtzn.emergency.resource.mapper.EmergencyExpertMapper;
+import com.jtzn.emergency.resource.mapper.EmergencyOrgMapper;
 import com.jtzn.emergency.resource.mapper.ResourceCategoryMapper;
 import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
 import com.jtzn.emergency.resource.mapper.ResourceStockCheckItemMapper;
@@ -34,6 +40,8 @@ import com.jtzn.emergency.resource.mapper.ResourceStockMoveMapper;
 import com.jtzn.emergency.resource.mapper.ResourceTransferLogMapper;
 import com.jtzn.emergency.resource.mapper.ResourceTransferMapper;
 import com.jtzn.emergency.resource.mapper.ResourceWarehouseMapper;
+import com.jtzn.emergency.resource.mapper.RescueTeamMapper;
+import com.jtzn.emergency.resource.mapper.TransportVehicleMapper;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysOrg;
 import com.jtzn.emergency.system.mapper.SysOrgMapper;
@@ -106,6 +114,19 @@ public class ResourceMaterialService {
     /** 统一审批引擎（可选注入，兼容历史单测构造函数） */
     @Autowired(required = false)
     private ApprovalEngineService approvalEngineService;
+
+    /** 台账挂载引用校验（可选注入，兼容历史单测构造函数） */
+    @Autowired(required = false)
+    private EmergencyOrgMapper emergencyOrgMapper;
+
+    @Autowired(required = false)
+    private RescueTeamMapper rescueTeamMapper;
+
+    @Autowired(required = false)
+    private TransportVehicleMapper transportVehicleMapper;
+
+    @Autowired(required = false)
+    private EmergencyExpertMapper emergencyExpertMapper;
 
     public record CheckItem(Long materialId, BigDecimal realQty) {
     }
@@ -188,6 +209,7 @@ public class ResourceMaterialService {
         if (!StringUtils.hasText(request.getWarehouseName())) {
             throw new ServiceException("仓库名称不能为空");
         }
+        validateWarehouseCoordinate(request.getLongitude(), request.getLatitude());
         if (request.getWarehouseId() == null) {
             request.setOrgId(support.currentOrgId());
             request.setIotStatus("UNKNOWN");
@@ -227,7 +249,43 @@ public class ResourceMaterialService {
         if (checks > 0) {
             throw new ServiceException("仓库已有盘点记录，不能删除");
         }
+        // 仓库已成为机构、队伍、车辆、专家的统一空间锚点，仍挂载引用时禁止删除，避免产生悬挂归属
+        if (emergencyOrgMapper != null && emergencyOrgMapper.selectCount(new LambdaQueryWrapper<EmergencyOrg>()
+                .eq(EmergencyOrg::getWarehouseId, id)) > 0) {
+            throw new ServiceException("该仓库下仍挂载有应急机构，请先调整归属后再删除");
+        }
+        if (rescueTeamMapper != null && rescueTeamMapper.selectCount(new LambdaQueryWrapper<RescueTeam>()
+                .eq(RescueTeam::getWarehouseId, id)) > 0) {
+            throw new ServiceException("该仓库下仍挂载有救援队伍，请先调整归属后再删除");
+        }
+        if (transportVehicleMapper != null && transportVehicleMapper.selectCount(new LambdaQueryWrapper<TransportVehicle>()
+                .eq(TransportVehicle::getWarehouseId, id)) > 0) {
+            throw new ServiceException("该仓库下仍挂载有运输车辆，请先调整归属后再删除");
+        }
+        if (emergencyExpertMapper != null && emergencyExpertMapper.selectCount(new LambdaQueryWrapper<EmergencyExpert>()
+                .eq(EmergencyExpert::getWarehouseId, id)) > 0) {
+            throw new ServiceException("该仓库下仍挂载有应急专家，请先调整归属后再删除");
+        }
         warehouseMapper.deleteById(id);
+    }
+
+    /**
+     * 仓库坐标校验：经纬度要么同时为空，要么同时非空且在合法范围内。
+     *
+     * @param longitude 经度
+     * @param latitude  纬度
+     */
+    private void validateWarehouseCoordinate(BigDecimal longitude, BigDecimal latitude) {
+        if (longitude == null && latitude == null) {
+            return;
+        }
+        if (longitude == null || latitude == null
+                || longitude.compareTo(new BigDecimal("-180")) < 0
+                || longitude.compareTo(new BigDecimal("180")) > 0
+                || latitude.compareTo(new BigDecimal("-90")) < 0
+                || latitude.compareTo(new BigDecimal("90")) > 0) {
+            throw new ServiceException("经纬度须成对填写且在合法范围内");
+        }
     }
 
     /**
@@ -2525,61 +2583,6 @@ public class ResourceMaterialService {
         result.put("categories", categories);
         result.put("warehouses", warehouseRows);
         return result;
-    }
-
-    /**
-     * 仓库与物资点位：物资按仓库聚合，避免同一仓库重复打点。
-     *
-     * @return 点位列表
-     */
-    public List<Map<String, Object>> distribution() {
-        Set<Long> orgIds = support.readableOrgIds();
-        List<ResourceWarehouse> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
-                .in(ResourceWarehouse::getOrgId, orgIds)
-                .and(wrapper -> wrapper.isNull(ResourceWarehouse::getStatus)
-                        .or().eq(ResourceWarehouse::getStatus, 1)));
-        Map<Long, ResourceWarehouse> warehouseMap = warehouses.stream()
-                .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, item -> item, (a, b) -> a));
-        Map<Long, List<ResourceMaterial>> materials = materialMapper.selectList(
-                        new LambdaQueryWrapper<ResourceMaterial>().in(ResourceMaterial::getOrgId, orgIds)
-                                .eq(ResourceMaterial::getStatus, 1)).stream()
-                .filter(item -> item.getWarehouseId() != null)
-                .collect(Collectors.groupingBy(ResourceMaterial::getWarehouseId));
-        List<Map<String, Object>> rows = new ArrayList<>();
-        for (ResourceWarehouse warehouse : warehouses) {
-            if (warehouse.getLongitude() == null || warehouse.getLatitude() == null) {
-                continue;
-            }
-            rows.add(point("warehouse", warehouse.getWarehouseId(), warehouse.getWarehouseName(),
-                    (warehouse.getWarehouseType() == null ? "仓库" : warehouse.getWarehouseType())
-                            + " · " + support.orgName(warehouse.getOrgId()),
-                    warehouse.getLongitude(), warehouse.getLatitude(), null, "ALARM".equals(warehouse.getIotStatus())));
-        }
-        for (Map.Entry<Long, List<ResourceMaterial>> entry : materials.entrySet()) {
-            ResourceWarehouse warehouse = warehouseMap.get(entry.getKey());
-            if (warehouse == null || warehouse.getLongitude() == null || warehouse.getLatitude() == null) {
-                continue;
-            }
-            long warn = entry.getValue().stream().filter(this::isWarn).count();
-            rows.add(point("material", warehouse.getWarehouseId(), warehouse.getWarehouseName() + " 物资",
-                    "台账 " + entry.getValue().size() + " 条" + (warn > 0 ? " · 预警 " + warn + " 项" : ""),
-                    warehouse.getLongitude(), warehouse.getLatitude(), entry.getValue().size(), warn > 0));
-        }
-        return rows;
-    }
-
-    private Map<String, Object> point(String layer, Long id, String name, String sub,
-                                      BigDecimal lng, BigDecimal lat, Integer count, boolean warn) {
-        Map<String, Object> row = new LinkedHashMap<>();
-        row.put("layer", layer);
-        row.put("id", id);
-        row.put("name", name);
-        row.put("sub", sub);
-        row.put("lng", lng);
-        row.put("lat", lat);
-        row.put("count", count);
-        row.put("warn", warn);
-        return row;
     }
 
     // ------------------------------------------------------------------ 内部

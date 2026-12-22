@@ -3,6 +3,7 @@ package com.jtzn.emergency.resource.controller;
 import com.jtzn.emergency.common.ApiResult;
 import com.jtzn.emergency.resource.service.ResourceLedgerService;
 import com.jtzn.emergency.resource.service.ResourceMaterialService;
+import com.jtzn.emergency.resource.service.ResourceOverviewService;
 import jakarta.annotation.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -13,9 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -30,6 +29,9 @@ public class ResourceOverviewController {
 
     @Resource
     private ResourceMaterialService materialService;
+
+    @Resource
+    private ResourceOverviewService overviewService;
 
     /**
      * 资源总览指标、待办、分类统计与仓库状态。
@@ -62,16 +64,14 @@ public class ResourceOverviewController {
     }
 
     /**
-     * 资源一张图点位。
+     * 资源总览地图聚合：仓库锚点、每仓资源明细、图层合计与未上图统计。
      *
-     * @return 机构、队伍、运力、专家、仓库、物资点位
+     * @return 聚合数据
      */
     @GetMapping("/distribution")
     @PreAuthorize("hasAuthority('resource:overview:view')")
-    public ApiResult<List<Map<String, Object>>> distribution() {
-        List<Map<String, Object>> rows = new ArrayList<>(ledgerService.distribution());
-        rows.addAll(materialService.distribution());
-        return ApiResult.ok(rows);
+    public ApiResult<Map<String, Object>> distribution() {
+        return ApiResult.ok(overviewService.distribution());
     }
 
     /**

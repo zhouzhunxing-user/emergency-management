@@ -84,7 +84,8 @@ public class ResourceMaterialController {
     }
 
     @GetMapping("/warehouses")
-    @PreAuthorize("hasAnyAuthority('resource:material:list', 'resource:warehouse:edit', 'resource:setting:edit')")
+    @PreAuthorize("hasAnyAuthority('resource:material:list', 'resource:warehouse:edit', 'resource:setting:edit', "
+            + "'resource:ledger:view', 'resource:overview:view')")
     public ApiResult<List<ResourceWarehouse>> warehouses() {
         return ApiResult.ok(materialService.listWarehouses());
     }
