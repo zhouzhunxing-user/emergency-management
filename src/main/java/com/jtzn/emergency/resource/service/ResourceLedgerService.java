@@ -141,7 +141,8 @@ public class ResourceLedgerService {
                 .orderByDesc(EmergencyOrg::getCreateTime));
         Map<Long, String> warehouseNames = warehouseNameMap(support.readableOrgIds());
         for (EmergencyOrg item : list) {
-            item.setWarehouseName(warehouseNames.get(item.getWarehouseId()));
+            item.setWarehouseName(item.getWarehouseId() == null
+                    ? null : warehouseNames.get(item.getWarehouseId()));
         }
         String key = keyword == null ? "" : keyword.strip();
         if (key.isEmpty()) {
@@ -193,7 +194,8 @@ public class ResourceLedgerService {
         }
         Map<Long, String> warehouseNames = warehouseNameMap(support.readableOrgIds());
         for (RescueTeam team : list) {
-            team.setWarehouseName(warehouseNames.get(team.getWarehouseId()));
+            team.setWarehouseName(team.getWarehouseId() == null
+                    ? null : warehouseNames.get(team.getWarehouseId()));
         }
         String key = keyword == null ? "" : keyword.strip();
         return key.isEmpty() ? list : list.stream()
@@ -608,7 +610,8 @@ public class ResourceLedgerService {
                 .orderByDesc(TransportVehicle::getCreateTime));
         Map<Long, String> warehouseNames = warehouseNameMap(support.readableOrgIds());
         for (TransportVehicle item : list) {
-            item.setWarehouseName(warehouseNames.get(item.getWarehouseId()));
+            item.setWarehouseName(item.getWarehouseId() == null
+                    ? null : warehouseNames.get(item.getWarehouseId()));
         }
         String key = keyword == null ? "" : keyword.strip();
         return key.isEmpty() ? list : list.stream().filter(item -> contains(item.getPlate(), key)
@@ -2348,7 +2351,7 @@ public class ResourceLedgerService {
      */
     private Map<Long, String> warehouseNameMap(Set<Long> orgIds) {
         if (orgIds == null || orgIds.isEmpty()) {
-            return Map.of();
+            return java.util.Collections.emptyMap();
         }
         return warehouseMapper.selectList(new LambdaQueryWrapper<com.jtzn.emergency.resource.entity.ResourceWarehouse>()
                         .in(com.jtzn.emergency.resource.entity.ResourceWarehouse::getOrgId, orgIds)).stream()
@@ -2368,7 +2371,8 @@ public class ResourceLedgerService {
         }
         Map<Long, String> warehouseNames = warehouseNameMap(support.readableOrgIds());
         for (EmergencyExpert item : rows) {
-            item.setWarehouseName(warehouseNames.get(item.getWarehouseId()));
+            item.setWarehouseName(item.getWarehouseId() == null
+                    ? null : warehouseNames.get(item.getWarehouseId()));
         }
     }
 

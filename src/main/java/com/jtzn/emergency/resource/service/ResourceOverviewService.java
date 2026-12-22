@@ -23,6 +23,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -231,7 +232,7 @@ public class ResourceOverviewService {
         Set<Long> categoryIds = materials.stream()
                 .map(ResourceMaterial::getCategoryId).filter(Objects::nonNull).collect(Collectors.toSet());
         if (categoryIds.isEmpty()) {
-            return Map.of();
+            return Collections.emptyMap();
         }
         return categoryMapper.selectBatchIds(categoryIds).stream()
                 .collect(Collectors.toMap(ResourceCategory::getCategoryId, ResourceCategory::getCategoryName,
@@ -254,7 +255,8 @@ public class ResourceOverviewService {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("id", material.getMaterialId());
         row.put("name", material.getMaterialName());
-        row.put("categoryName", categoryNames.get(material.getCategoryId()));
+        row.put("categoryName",
+                material.getCategoryId() == null ? null : categoryNames.get(material.getCategoryId()));
         row.put("spec", material.getSpec());
         row.put("quantity", material.getQuantity());
         row.put("warnThreshold", material.getWarnThreshold());
