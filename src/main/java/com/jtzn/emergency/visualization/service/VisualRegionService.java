@@ -194,6 +194,9 @@ public class VisualRegionService {
             throw new ServiceException("区域名称不能为空");
         }
         region.setRegionName(region.getRegionName().strip());
+        // 空白路段与城市统一归一为 NULL，避免前端清空时写入空串
+        region.setRoad(StringUtils.hasText(region.getRoad()) ? region.getRoad().strip() : null);
+        region.setCityName(StringUtils.hasText(region.getCityName()) ? region.getCityName().strip() : null);
         if (region.getLng() == null || region.getLat() == null) {
             throw new ServiceException("请填写经度与纬度");
         }

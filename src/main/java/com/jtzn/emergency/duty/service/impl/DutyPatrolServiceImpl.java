@@ -389,6 +389,12 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         if (camera == null) {
             throw new ServiceException("视频点位不存在或无权维护");
         }
+        Long referenced = planMapper.selectCount(new LambdaQueryWrapper<com.jtzn.emergency.duty.entity.DutyPatrolPlan>()
+                .eq(com.jtzn.emergency.duty.entity.DutyPatrolPlan::getCameraId, cameraId)
+                .eq(com.jtzn.emergency.duty.entity.DutyPatrolPlan::getEnabled, true));
+        if (referenced != null && referenced > 0) {
+            throw new ServiceException("该视频点位已被启用中的巡查计划引用，不能删除");
+        }
         // 先释放编号再逻辑删除，避免同编号重建撞唯一键
         cameraMapper.releaseCameraCode(cameraId);
         cameraMapper.deleteById(cameraId);
@@ -894,6 +900,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         vo.setCreateTime(task.getCreateTime());
         vo.setUpdateTime(task.getUpdateTime());
         vo.setPointName(task.getPointName());
+        vo.setPointId(task.getPointId());
         vo.setPatrolItem(task.getPatrolItem());
         vo.setPlanTime(task.getPlanTime());
         vo.setShiftId(task.getShiftId());

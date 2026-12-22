@@ -23,6 +23,8 @@ public class DutyPatrolCamera extends BaseEntity {
     private String cameraName;
     private String pointName;
     private String videoSource;
+    /** 可清空：编辑时显式清空播放地址需真正落库 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String playbackPath;
     private String connectionStatus;
     /** 可选挂载仓库ID */
