@@ -1,5 +1,6 @@
 package com.jtzn.emergency.duty.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -32,6 +33,7 @@ public class DutyGroup extends BaseEntity {
     private String groupName;
 
     /** 组长用户ID */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long leaderId;
 
     /** 排序 */
@@ -41,6 +43,7 @@ public class DutyGroup extends BaseEntity {
     private Integer status;
 
     /** 备注 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String remark;
 
     /** 组长姓名，非数据库字段 */

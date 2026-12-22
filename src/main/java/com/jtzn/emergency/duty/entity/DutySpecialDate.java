@@ -1,6 +1,8 @@
 package com.jtzn.emergency.duty.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.fasterxml.jackson.annotation.JsonFormat;
@@ -38,6 +40,7 @@ public class DutySpecialDate extends BaseEntity {
     private String dateType;
 
     /** 备注 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String remark;
 
     /** 状态：1启用，0停用 */

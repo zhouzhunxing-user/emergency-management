@@ -249,7 +249,14 @@ public class DutyTransferServiceImpl implements DutyTransferService {
             case "RESUBMIT" -> {
                 permission = DISPATCH; requireState("RETURNED".equals(status)); requireRequester(task);
                 next = "PENDING_APPROVAL"; task.setApprovalOpinion("");
-                // 退回后可按审批意见修正内容与承办人再提交；优先级与截止时间先校验后落值
+                // 退回后可按审批意见修正内容与承办人再提交；主题/描述显式传空时拒绝，避免被静默忽略
+                if (request.title() != null && !StringUtils.hasText(request.title())) {
+                    throw new ServiceException("任务主题不能为空");
+                }
+                if (request.description() != null && !StringUtils.hasText(request.description())) {
+                    throw new ServiceException("任务描述不能为空");
+                }
+                // 优先级与截止时间先校验后落值
                 if (StringUtils.hasText(request.priority()) && !PRIORITIES.contains(request.priority())) {
                     throw new ServiceException("优先级无效");
                 }

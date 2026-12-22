@@ -62,6 +62,16 @@ public interface DutyRecordService extends IService<DutyRecord> {
     DutyRecordVO findById(Long id);
 
     /**
+     * 详情查询别名：与其它值守服务保持统一命名。
+     *
+     * @param id 主键ID
+     * @return 信息记录响应
+     */
+    default DutyRecordVO detail(Long id) {
+        return findById(id);
+    }
+
+    /**
      * 分页查询
      *
      * @param param 查询参数

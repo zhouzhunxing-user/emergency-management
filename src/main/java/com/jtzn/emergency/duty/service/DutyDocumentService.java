@@ -31,6 +31,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /** 收发文登记、审批、传阅签收和归档闭环。 */
@@ -61,13 +62,17 @@ public class DutyDocumentService {
 
     /** 收发文列表公共查询部分，列表与计数共用，避免两处口径漂移。 */
     private static final String DOC_SELECT = "SELECT d.document_id documentId,d.document_no documentNo,"
-            + "d.document_type documentType,d.category,d.title,d.counterparty_unit counterpartyUnit,d.doc_date docDate,"
+            + "d.document_type documentType,d.category,d.title,d.counterparty_unit counterpartyUnit,"
+            + "d.counterparty_org_id counterpartyOrgId,d.source_document_id sourceDocumentId,"
+            + "d.source_org_id sourceOrgId,d.doc_date docDate,"
             + "d.confidentiality,d.status,d.version,"
             + "d.approved_at approvedAt,d.archived_at archivedAt,d.retention_until retentionUntil,"
             + "d.create_by createBy,(SELECT u.nick_name FROM sys_user u WHERE u.user_id=d.create_by) createByName,"
             + "d.create_time createTime, "
             + "(SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0) recipientCount, "
-            + "(SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0 AND r.received_at IS NOT NULL) receivedCount ";
+            + "(SELECT COUNT(*) FROM emg_duty_document_recipient r WHERE r.document_id=d.document_id AND r.deleted=0 AND r.received_at IS NOT NULL) receivedCount, "
+            + "(SELECT COUNT(*) FROM emg_duty_document_org_dispatch o WHERE o.document_id=d.document_id AND o.deleted=0) orgDispatchCount, "
+            + "(SELECT COUNT(*) FROM emg_duty_document_org_dispatch o WHERE o.document_id=d.document_id AND o.deleted=0 AND o.status='ACKNOWLEDGED') orgAckCount ";
 
     private static final String DOC_WHERE = " FROM emg_duty_document d WHERE d.deleted=0 AND d.org_id IN (:orgIds)"
             + " AND (:type IS NULL OR d.document_type=:type) AND (:status IS NULL OR d.status=:status)"
@@ -151,7 +156,7 @@ public class DutyDocumentService {
         var params = new MapSqlParameterSource().addValue("id", id).addValue("orgIds", orgIds);
         Map<String, Object> doc;
         try {
-            doc = jdbc.queryForMap("SELECT d.document_id documentId,d.org_id orgId,d.document_no documentNo,d.document_type documentType,d.category,d.title,d.counterparty_unit counterpartyUnit,d.doc_date docDate,d.content,d.confidentiality,d.status,d.version,d.approved_by approvedBy,d.approved_at approvedAt,d.archived_at archivedAt,d.retention_until retentionUntil,d.create_by createBy,(SELECT u.nick_name FROM sys_user u WHERE u.user_id=d.create_by) createByName,d.create_time createTime,d.update_time updateTime FROM emg_duty_document d WHERE d.document_id=:id AND d.org_id IN (:orgIds) AND d.deleted=0", params);
+            doc = jdbc.queryForMap("SELECT d.document_id documentId,d.org_id orgId,d.document_no documentNo,d.document_type documentType,d.category,d.title,d.counterparty_unit counterpartyUnit,d.counterparty_org_id counterpartyOrgId,d.source_document_id sourceDocumentId,d.source_org_id sourceOrgId,d.doc_date docDate,d.content,d.confidentiality,d.status,d.version,d.approved_by approvedBy,d.approved_at approvedAt,d.archived_at archivedAt,d.retention_until retentionUntil,d.create_by createBy,(SELECT u.nick_name FROM sys_user u WHERE u.user_id=d.create_by) createByName,d.create_time createTime,d.update_time updateTime FROM emg_duty_document d WHERE d.document_id=:id AND d.org_id IN (:orgIds) AND d.deleted=0", params);
         } catch (org.springframework.dao.EmptyResultDataAccessException ex) {
             throw new ServiceException("收发文不存在或无权查看");
         }
@@ -160,7 +165,34 @@ public class DutyDocumentService {
         doc.put("attachments", jdbc.queryForList("SELECT attachment_id attachmentId,file_name fileName,file_size fileSize,content_type contentType,create_time createTime FROM emg_duty_document_attachment WHERE document_id=:id AND org_id=:orgId AND deleted=0 ORDER BY attachment_id", params));
         doc.put("versions", jdbc.queryForList("SELECT version_id versionId,version,status,title,change_name changeName,create_time createTime FROM emg_duty_document_version WHERE document_id=:id AND org_id=:orgId AND deleted=0 ORDER BY version_id DESC", params));
         doc.put("timeline", jdbc.queryForList("SELECT action,actor_name actorName,remark,from_status fromStatus,to_status toStatus,create_time createTime FROM emg_duty_document_log WHERE document_id=:id AND org_id=:orgId AND deleted=0 ORDER BY log_id", params));
+        // 发文视角：跨机构下发清单与各机构签收进度
+        doc.put("orgDispatches", jdbc.queryForList("SELECT dispatch_id dispatchId,to_org_id toOrgId,to_org_name toOrgName,target_document_id targetDocumentId,status,ack_by_name ackByName,ack_at ackAt,ack_remark ackRemark FROM emg_duty_document_org_dispatch WHERE document_id=:id AND deleted=0 ORDER BY dispatch_id", params));
+        // 收文视角：本收文对应的跨机构下发回执
+        Object sourceDocumentId = doc.get("sourceDocumentId");
+        if (sourceDocumentId instanceof Number) {
+            List<Map<String, Object>> receipts = jdbc.queryForList(
+                    "SELECT o.dispatch_id dispatchId,o.from_org_id fromOrgId,"
+                            + "(SELECT so.org_name FROM sys_org so WHERE so.org_id=o.from_org_id) fromOrgName,"
+                            + "o.status,o.ack_by_name ackByName,o.ack_at ackAt,o.ack_remark ackRemark "
+                            + "FROM emg_duty_document_org_dispatch o WHERE o.target_document_id=:targetDocId AND o.deleted=0 LIMIT 1",
+                    new MapSqlParameterSource().addValue("targetDocId", id));
+            doc.put("crossOrgReceipt", receipts.isEmpty() ? null : receipts.get(0));
+        } else {
+            doc.put("crossOrgReceipt", null);
+        }
         return doc;
+    }
+
+    /**
+     * 系统内启用机构候选：除当前机构外，按排序号与机构ID升序，供收发文来文/主送单位与跨机构下发选择。
+     *
+     * @return 机构列表
+     */
+    public List<Map<String, Object>> orgOptions() {
+        AuthPrincipal p = principal();
+        return jdbc.queryForList(
+                "SELECT org_id orgId,org_name orgName FROM sys_org WHERE deleted=0 AND status=1 AND org_id<>:orgId ORDER BY sort_order,org_id",
+                new MapSqlParameterSource("orgId", p.orgId()));
     }
 
     public List<Map<String,Object>> candidates() {
@@ -206,19 +238,27 @@ public class DutyDocumentService {
                         + " WHERE r.deleted=0 AND r.org_id=:orgId AND r.user_id=:uid AND r.received_at IS NULL",
                 new MapSqlParameterSource().addValue("orgId", p.orgId()).addValue("uid", p.userId()),
                 Long.class);
-        return count == null ? 0 : count;
+        Long orgCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM emg_duty_document_org_dispatch o"
+                        + " JOIN emg_duty_document d ON d.document_id=o.target_document_id AND d.deleted=0"
+                        + " WHERE o.deleted=0 AND o.to_org_id=:orgId AND o.status='SENT'",
+                new MapSqlParameterSource().addValue("orgId", p.orgId()),
+                Long.class);
+        return (count == null ? 0 : count) + (orgCount == null ? 0 : orgCount);
     }
 
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> create(DocumentRequest req) {
         AuthPrincipal p = writable(); validate(req);
+        Counterparty counterparty = resolveCounterparty(p, req);
         var params = new MapSqlParameterSource().addValue("orgId", p.orgId()).addValue("no", req.documentNo().strip())
                 .addValue("type", req.documentType()).addValue("category", req.category().strip()).addValue("title", req.title().strip())
-                .addValue("counterpartyUnit", blankToNull(req.counterpartyUnit())).addValue("docDate", req.docDate())
+                .addValue("counterpartyUnit", counterparty.unit()).addValue("counterpartyOrgId", counterparty.orgId())
+                .addValue("docDate", req.docDate())
                 .addValue("content", req.content().strip()).addValue("level", req.confidentiality()).addValue("retention", req.retentionUntil())
                 .addValue("uid", p.userId());
         try {
-            jdbc.update("INSERT INTO emg_duty_document(org_id,document_no,document_type,category,title,counterparty_unit,doc_date,content,confidentiality,retention_until,status,version,create_by,update_by) VALUES(:orgId,:no,:type,:category,:title,:counterpartyUnit,:docDate,:content,:level,:retention,'DRAFT',0,:uid,:uid)", params);
+            jdbc.update("INSERT INTO emg_duty_document(org_id,document_no,document_type,category,title,counterparty_unit,counterparty_org_id,doc_date,content,confidentiality,retention_until,status,version,create_by,update_by) VALUES(:orgId,:no,:type,:category,:title,:counterpartyUnit,:counterpartyOrgId,:docDate,:content,:level,:retention,'DRAFT',0,:uid,:uid)", params);
         } catch (org.springframework.dao.DuplicateKeyException ex) {
             throw new ServiceException("当前机构已存在相同文号，请检查");
         }
@@ -238,10 +278,12 @@ public class DutyDocumentService {
         Map<String,Object> doc = owned(id, p);
         String from = (String) doc.get("status");
         requireState("DRAFT".equals(from) || "RETURNED".equals(from));
+        Counterparty counterparty = resolveCounterparty(p, req);
         var a = new MapSqlParameterSource().addValue("id", id).addValue("org", p.orgId())
                 .addValue("no", req.documentNo().strip()).addValue("type", req.documentType())
                 .addValue("category", req.category().strip()).addValue("title", req.title().strip())
-                .addValue("counterpartyUnit", blankToNull(req.counterpartyUnit())).addValue("docDate", req.docDate())
+                .addValue("counterpartyUnit", counterparty.unit())
+                .addValue("counterpartyOrgId", counterparty.orgId()).addValue("docDate", req.docDate())
                 .addValue("content", req.content().strip()).addValue("level", req.confidentiality())
                 .addValue("retention", req.retentionUntil()).addValue("uid", p.userId())
                 .addValue("version", version).addValue("from", from)
@@ -249,7 +291,7 @@ public class DutyDocumentService {
         int n;
         try {
             n = jdbc.update("UPDATE emg_duty_document SET document_no=:no,document_type=:type,category=:category,"
-                    + "title=:title,counterparty_unit=:counterpartyUnit,doc_date=:docDate,"
+                    + "title=:title,counterparty_unit=:counterpartyUnit,counterparty_org_id=:counterpartyOrgId,doc_date=:docDate,"
                     + "content=:content,confidentiality=:level,retention_until=:retention,"
                     + "version=version+1,update_by=:uid,update_time=:now "
                     + "WHERE document_id=:id AND org_id=:org AND version=:version AND status=:from AND deleted=0", a);
@@ -263,6 +305,30 @@ public class DutyDocumentService {
             return submit(id, version + 1);
         }
         return detail(id);
+    }
+
+    /**
+     * 解析来文/主送单位：选择系统内机构时校验启用且非本机构并回填标准机构名，否则按外部单位保留手工名称。
+     *
+     * @param p   当前操作人
+     * @param req 登记/编辑请求
+     * @return 机构ID与单位名称
+     */
+    private Counterparty resolveCounterparty(AuthPrincipal p, DocumentRequest req) {
+        if (req.counterpartyOrgId() == null) {
+            return new Counterparty(null, blankToNull(req.counterpartyUnit()));
+        }
+        if (Objects.equals(req.counterpartyOrgId(), p.orgId())) {
+            throw new ServiceException("来文/主送机构不能选择本机构");
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT org_id orgId,org_name orgName FROM sys_org WHERE org_id=:orgId AND status=1 AND deleted=0",
+                new MapSqlParameterSource("orgId", req.counterpartyOrgId()));
+        if (rows.isEmpty()) {
+            throw new ServiceException("所选系统内机构不存在或已停用");
+        }
+        Object orgName = rows.get(0).get("orgName");
+        return new Counterparty(req.counterpartyOrgId(), orgName == null ? null : String.valueOf(orgName));
     }
 
     /** 草稿或退回的收发文可删撤。 */
@@ -393,14 +459,172 @@ public class DutyDocumentService {
 
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> distribute(long id, int version, List<Long> userIds) {
+        return distribute(id, version, userIds, null);
+    }
+
+    /**
+     * 分发收发文：支持本机构传阅与发文跨机构下发，跨机构下发在目标机构自动生成待签收收文。
+     *
+     * @param id           源收发文ID
+     * @param version      乐观锁版本
+     * @param userIds      本机构传阅人员，可空
+     * @param targetOrgIds 跨机构下发接收机构，可空
+     * @return 详情
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> distribute(long id, int version, List<Long> userIds, List<Long> targetOrgIds) {
         AuthPrincipal p = writable(); Map<String,Object> doc = detail(id);
         requireState("APPROVED".equals(doc.get("status")));
-        if (userIds == null || userIds.isEmpty() || userIds.size()>100 || userIds.stream().distinct().count()!=userIds.size()) throw new ServiceException("请选择1至100位不重复的接收人");
-        List<Map<String,Object>> users = jdbc.queryForList("SELECT user_id userId,nick_name nickName FROM sys_user WHERE org_id=:orgId AND status=1 AND deleted=0 AND user_id IN (:ids)", new MapSqlParameterSource().addValue("orgId",p.orgId()).addValue("ids",userIds));
-        if (users.size()!=userIds.size()) throw new ServiceException("接收人须为本机构启用人员");
-        for (Map<String,Object> user: users) jdbc.update("INSERT INTO emg_duty_document_recipient(document_id,org_id,user_id,user_name,create_by,update_by) VALUES(:doc,:org,:uid,:name,:actor,:actor)",new MapSqlParameterSource().addValue("doc",id).addValue("org",p.orgId()).addValue("uid",user.get("userId")).addValue("name",user.get("nickName")).addValue("actor",p.userId()));
-        updateState(id,p,version,"APPROVED","DISTRIBUTED","DISTRIBUTE","完成文件分发",false);
-        notifyDocument(p.orgId(), doc, "已分发传阅，请及时签收", "DISTRIBUTED", userIds);
+        boolean hasUsers = userIds != null && !userIds.isEmpty();
+        boolean hasOrgs = targetOrgIds != null && !targetOrgIds.isEmpty();
+        if (!hasUsers && !hasOrgs) {
+            throw new ServiceException("请选择本机构传阅人员或跨机构下发单位");
+        }
+        int internalCount = 0;
+        if (hasUsers) {
+            if (userIds.size() > 100 || userIds.stream().distinct().count() != userIds.size()) {
+                throw new ServiceException("请选择1至100位不重复的接收人");
+            }
+            List<Map<String,Object>> users = jdbc.queryForList("SELECT user_id userId,nick_name nickName FROM sys_user WHERE org_id=:orgId AND status=1 AND deleted=0 AND user_id IN (:ids)", new MapSqlParameterSource().addValue("orgId",p.orgId()).addValue("ids",userIds));
+            if (users.size()!=userIds.size()) throw new ServiceException("接收人须为本机构启用人员");
+            for (Map<String,Object> user: users) jdbc.update("INSERT INTO emg_duty_document_recipient(document_id,org_id,user_id,user_name,create_by,update_by) VALUES(:doc,:org,:uid,:name,:actor,:actor)",new MapSqlParameterSource().addValue("doc",id).addValue("org",p.orgId()).addValue("uid",user.get("userId")).addValue("name",user.get("nickName")).addValue("actor",p.userId()));
+            internalCount = userIds.size();
+        }
+        int orgCount = 0;
+        if (hasOrgs) {
+            if (!"OUTGOING".equals(String.valueOf(doc.get("documentType")))) {
+                throw new ServiceException("仅发文支持跨机构下发");
+            }
+            if (targetOrgIds.stream().anyMatch(Objects::isNull)) {
+                throw new ServiceException("下发机构不能为空");
+            }
+            List<Long> distinctOrgIds = targetOrgIds.stream().distinct().toList();
+            if (distinctOrgIds.isEmpty() || distinctOrgIds.size() > 50) {
+                throw new ServiceException("请选择1至50个不重复的下发机构");
+            }
+            List<Map<String,Object>> orgs = jdbc.queryForList(
+                    "SELECT org_id orgId,org_name orgName FROM sys_org WHERE deleted=0 AND status=1 "
+                            + "AND org_id<>:selfOrg AND org_id IN (:ids) ORDER BY sort_order,org_id",
+                    new MapSqlParameterSource().addValue("selfOrg", p.orgId()).addValue("ids", distinctOrgIds));
+            if (orgs.size() != distinctOrgIds.size()) {
+                throw new ServiceException("下发机构须为启用中的其他机构");
+            }
+            String fromOrgName = orgNameOf(p.orgId());
+            if (!StringUtils.hasText(fromOrgName)) {
+                fromOrgName = "上级机构";
+            }
+            String sourceNo = String.valueOf(doc.get("documentNo"));
+            for (Map<String,Object> org : orgs) {
+                Long toOrgId = number(org.get("orgId"));
+                String toOrgName = String.valueOf(org.get("orgName"));
+                String targetNo = uniqueTargetDocumentNo(toOrgId, sourceNo, id);
+                var insert = new MapSqlParameterSource()
+                        .addValue("orgId", toOrgId).addValue("no", targetNo)
+                        .addValue("category", doc.get("category")).addValue("title", doc.get("title"))
+                        .addValue("counterpartyUnit", fromOrgName)
+                        .addValue("counterpartyOrgId", p.orgId())
+                        .addValue("sourceDocumentId", id)
+                        .addValue("sourceOrgId", p.orgId())
+                        .addValue("docDate", doc.get("docDate"))
+                        .addValue("content", doc.get("content"))
+                        .addValue("level", doc.get("confidentiality"))
+                        .addValue("retention", doc.get("retentionUntil"))
+                        .addValue("uid", p.userId());
+                jdbc.update("INSERT INTO emg_duty_document(org_id,document_no,document_type,category,title,"
+                        + "counterparty_unit,counterparty_org_id,source_document_id,source_org_id,doc_date,content,"
+                        + "confidentiality,retention_until,status,version,create_by,update_by) "
+                        + "VALUES(:orgId,:no,'INCOMING',:category,:title,:counterpartyUnit,:counterpartyOrgId,"
+                        + ":sourceDocumentId,:sourceOrgId,:docDate,:content,:level,:retention,'APPROVED',0,:uid,:uid)",
+                        insert);
+                Long targetDocId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", insert, Long.class);
+                // 复制附件登记行复用同一物理文件，目标机构可直接下载；删除收文仅做逻辑删除，不清理共享物理文件
+                jdbc.update("INSERT INTO emg_duty_document_attachment(org_id,document_id,file_name,stored_name,"
+                                + "file_size,content_type,uploaded_by,create_by,update_by) "
+                                + "SELECT :toOrgId,:targetDocId,file_name,stored_name,file_size,content_type,uploaded_by,:uid,:uid "
+                                + "FROM emg_duty_document_attachment WHERE document_id=:sourceDocId AND org_id=:fromOrgId AND deleted=0",
+                        new MapSqlParameterSource().addValue("toOrgId", toOrgId).addValue("targetDocId", targetDocId)
+                                .addValue("uid", p.userId()).addValue("sourceDocId", id).addValue("fromOrgId", p.orgId()));
+                jdbc.update("INSERT INTO emg_duty_document_org_dispatch(document_id,from_org_id,to_org_id,"
+                                + "to_org_name,target_document_id,status,create_by,update_by) "
+                                + "VALUES(:docId,:fromOrg,:toOrg,:toOrgName,:targetDocId,'SENT',:uid,:uid)",
+                        new MapSqlParameterSource().addValue("docId", id).addValue("fromOrg", p.orgId())
+                                .addValue("toOrg", toOrgId).addValue("toOrgName", toOrgName)
+                                .addValue("targetDocId", targetDocId).addValue("uid", p.userId()));
+                Map<String, Object> targetDoc = new java.util.LinkedHashMap<>();
+                targetDoc.put("documentId", targetDocId);
+                targetDoc.put("documentNo", targetNo);
+                targetDoc.put("title", doc.get("title"));
+                List<Long> receivers = noticeService.receiversByPermission(toOrgId, "emg:duty:document:list");
+                notifyDocument(toOrgId, targetDoc, "收到跨机构来文，请及时签收", "APPROVED", receivers,
+                        "/duty/records?documents=1&docId=" + targetDocId);
+                orgCount++;
+            }
+        }
+        updateState(id,p,version,"APPROVED","DISTRIBUTED","DISTRIBUTE",
+                "完成文件分发：本机构传阅 " + internalCount + " 人，跨机构下发 " + orgCount + " 家",false);
+        if (hasUsers) notifyDocument(p.orgId(), doc, "已分发传阅，请及时签收", "DISTRIBUTED", userIds);
+        return detail(id);
+    }
+
+    /**
+     * 目标机构收文文号防重：沿用原文号，若目标机构已存在同文号则追加 #R{源发文ID}。
+     *
+     * @param toOrgId    目标机构ID
+     * @param sourceNo   原文号
+     * @param sourceDocId 源发文ID
+     * @return 目标机构可用文号
+     */
+    private String uniqueTargetDocumentNo(Long toOrgId, String sourceNo, long sourceDocId) {
+        Long exists = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM emg_duty_document WHERE org_id=:orgId AND document_no=:no AND deleted=0",
+                new MapSqlParameterSource().addValue("orgId", toOrgId).addValue("no", sourceNo), Long.class);
+        if (exists == null || exists == 0) {
+            return sourceNo;
+        }
+        String suffix = "#R" + sourceDocId;
+        String candidate = sourceNo.length() + suffix.length() > 80
+                ? sourceNo.substring(0, 80 - suffix.length()) + suffix : sourceNo + suffix;
+        return candidate;
+    }
+
+    /**
+     * 跨机构收文签收：仅目标机构本级可确认，条件更新抢占 SENT -> ACKNOWLEDGED 并双向记审计日志。
+     *
+     * @param id     目标收文ID
+     * @param remark 签收说明，可空
+     * @return 详情
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> acknowledgeOrg(long id, String remark) {
+        AuthPrincipal p = writable();
+        Map<String, Object> doc = detail(id);
+        Object orgIdValue = doc.get("orgId");
+        boolean ownOrg = orgIdValue instanceof Number number && number.longValue() == p.orgId();
+        Object sourceIdValue = doc.get("sourceDocumentId");
+        if (!ownOrg || !(sourceIdValue instanceof Number)) {
+            throw new ServiceException("仅跨机构下发的收文可确认签收");
+        }
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        String safeRemark = StringUtils.hasText(remark) ? remark.strip() : null;
+        String actorName = bizScope.userName();
+        int n = jdbc.update("UPDATE emg_duty_document_org_dispatch SET status='ACKNOWLEDGED',ack_by=:uid,"
+                        + "ack_by_name=:name,ack_at=:now,ack_remark=:remark,update_by=:uid,update_time=:now "
+                        + "WHERE target_document_id=:id AND to_org_id=:org AND status='SENT' AND deleted=0",
+                new MapSqlParameterSource().addValue("id", id).addValue("org", p.orgId())
+                        .addValue("uid", p.userId()).addValue("name", actorName)
+                        .addValue("now", now).addValue("remark", safeRemark));
+        if (n != 1) {
+            throw new ServiceException("该跨机构来文已签收或无需跨机构回执");
+        }
+        String ackRemark = safeRemark == null ? "确认跨机构签收" : safeRemark;
+        logByOperator(p.orgId(), id, p.userId(), actorName, "ACKNOWLEDGE_ORG", "APPROVED", "APPROVED", ackRemark);
+        long sourceDocId = ((Number) sourceIdValue).longValue();
+        Object sourceOrgValue = doc.get("sourceOrgId");
+        Long sourceOrgId = sourceOrgValue instanceof Number sn ? sn.longValue() : null;
+        if (sourceOrgId != null) {
+            logByOperator(sourceOrgId, sourceDocId, p.userId(), actorName, "ACKNOWLEDGE_ORG",
+                    "DISTRIBUTED", "DISTRIBUTED", "接收机构 " + orgNameOf(p.orgId()) + " 已签收：" + ackRemark);
+        }
         return detail(id);
     }
 
@@ -419,6 +643,8 @@ public class DutyDocumentService {
         requireState("DISTRIBUTED".equals(from) || "APPROVED".equals(from));
         Integer pending=jdbc.queryForObject("SELECT COUNT(*) FROM emg_duty_document_recipient WHERE document_id=:id AND deleted=0 AND received_at IS NULL",new MapSqlParameterSource("id",id),Integer.class);
         if(pending!=null && pending>0) throw new ServiceException("仍有未签收人员，暂不能归档");
+        Integer pendingOrg = jdbc.queryForObject("SELECT COUNT(*) FROM emg_duty_document_org_dispatch WHERE document_id=:id AND deleted=0 AND status='SENT'",new MapSqlParameterSource("id",id),Integer.class);
+        if(pendingOrg!=null && pendingOrg>0) throw new ServiceException("仍有下发机构未签收，暂不能归档");
         updateState(id,p,version,from,"ARCHIVED","ARCHIVE","文件归档",false);
         return detail(id);
     }
@@ -659,6 +885,21 @@ public class DutyDocumentService {
      */
     private void notifyDocument(Long orgId, Map<String, Object> doc, String action, String toStatus,
                                 List<Long> receivers) {
+        notifyDocument(orgId, doc, action, toStatus, receivers, "/duty/records?documents=1");
+    }
+
+    /**
+     * 收发文流转站内信：可指定跳转路径（跨机构来文直达目标收文详情）。
+     *
+     * @param orgId     机构
+     * @param doc       收发文
+     * @param action    动作描述
+     * @param toStatus  目标状态
+     * @param receivers 接收人
+     * @param bizPath   前端跳转路径
+     */
+    private void notifyDocument(Long orgId, Map<String, Object> doc, String action, String toStatus,
+                                List<Long> receivers, String bizPath) {
         if (receivers == null || receivers.isEmpty()) {
             return;
         }
@@ -679,7 +920,7 @@ public class DutyDocumentService {
                     .orgId(orgId)
                     .bizType("DUTY_DOCUMENT")
                     .bizId(bizId)
-                    .bizPath("/duty/records?documents=1")
+                    .bizPath(bizPath)
                     .title(title)
                     .content(templateService.content(orgId, "DOCUMENT_FLOW", vars))
                     .dedupKey("DOCUMENT:" + bizId + ":" + toStatus + ":" + System.currentTimeMillis())
@@ -710,7 +951,10 @@ public class DutyDocumentService {
     private static long number(Object n){return ((Number)n).longValue();}
     private static String blankToNull(String s){return s==null||s.isBlank()?null:s.strip();}
     private static String contains(String s){return s==null||s.isBlank()?null:"%"+s.strip().replace("%","\\%").replace("_","\\_")+"%";}
-    public record DocumentRequest(String documentNo,String documentType,String category,String title,String content,String confidentiality,java.time.LocalDate retentionUntil,String counterpartyUnit,java.time.LocalDate docDate,Boolean submitImmediately){}
+    public record DocumentRequest(String documentNo,String documentType,String category,String title,String content,String confidentiality,java.time.LocalDate retentionUntil,String counterpartyUnit,java.time.LocalDate docDate,Boolean submitImmediately,Long counterpartyOrgId){}
+
+    /** 来文/主送单位解析结果：系统内机构ID（外部单位为空）与展示名称。 */
+    private record Counterparty(Long orgId, String unit) {}
 }
 
 

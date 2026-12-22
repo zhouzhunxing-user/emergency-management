@@ -25,6 +25,7 @@ import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyCallVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyVoiceStatsVO;
 import com.jtzn.emergency.duty.pojo.response.dutyRecord.DutyRecordVO;
 import com.jtzn.emergency.duty.service.DutyCallService;
+import com.jtzn.emergency.duty.service.DutyCommIntakeService;
 import com.jtzn.emergency.duty.service.DutyComplaintService;
 import com.jtzn.emergency.duty.service.DutyRecordService;
 import com.jtzn.emergency.duty.support.DutyShiftResolver;
@@ -79,6 +80,10 @@ public class DutyCallServiceImpl implements DutyCallService {
 
     @Autowired(required = false)
     private OperationLogRecorder operationLogRecorder;
+
+    /** 通信受理统一入账：投诉分类委托同事务生成「信息记录 + 投诉工单」 */
+    @Autowired(required = false)
+    private DutyCommIntakeService commIntakeService;
 
     @Override
     public PageResult<DutyCallVO> list(DutyCallQueryRequest param, int page, int size) {
@@ -287,6 +292,15 @@ public class DutyCallServiceImpl implements DutyCallService {
         String summary = request.getCallSummary().trim();
         if (StringUtils.hasText(request.getCallerName())) {
             call.setCallerName(request.getCallerName().trim());
+        }
+        if ("COMPLAINT".equals(category) && commIntakeService != null) {
+            // 投诉分类不再只建普通值守记录：复用当前来电在同一事务内生成投诉工单
+            DutyComplaint ticket = commIntakeService.registerDirectComplaint(
+                    call.getOrgId(), userId, call.getCallerName(), call.getContactNumber(),
+                    abbreviate(titleOf(call, summary), 100), summary, call.getWorkOrderNo(),
+                    request.getAssigneeId(), request.getFocusFlag(), call.getCallId());
+            DutyRecordVO detail = recordService.detail(ticket.getRecordId());
+            return detail != null ? detail : recordService.findById(ticket.getRecordId());
         }
         DutyRecordSourceCommand command = new DutyRecordSourceCommand();
         command.setRecordType("PHONE");

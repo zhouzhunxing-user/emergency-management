@@ -3,12 +3,17 @@ package com.jtzn.emergency.duty.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.jtzn.emergency.duty.entity.DutyAssuranceTask;
+import com.jtzn.emergency.duty.entity.DutyComplaint;
+import com.jtzn.emergency.duty.entity.DutyComplaintLog;
 import com.jtzn.emergency.duty.entity.DutyHandover;
 import com.jtzn.emergency.duty.entity.DutyHandoverAttachment;
 import com.jtzn.emergency.duty.entity.DutyHandoverItem;
 import com.jtzn.emergency.duty.entity.DutyPatrolTask;
 import com.jtzn.emergency.duty.entity.DutyRecord;
 import com.jtzn.emergency.duty.entity.DutyShift;
+import com.jtzn.emergency.duty.entity.DutyTransferTask;
+import com.jtzn.emergency.duty.mapper.DutyComplaintLogMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverAttachmentMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverItemMapper;
 import com.jtzn.emergency.duty.mapper.DutyHandoverMapper;
@@ -125,6 +130,9 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
 
     @Autowired(required = false)
     private com.jtzn.emergency.duty.mapper.DutyComplaintMapper complaintMapper;
+
+    @Autowired(required = false)
+    private DutyComplaintLogMapper complaintLogMapper;
 
     /** 值守通用附件单文件大小上限，默认 10MB，可由配置覆盖 */
     @Value("${emergency.file.duty-max-bytes:10485760}")
@@ -800,6 +808,10 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         if (!assigneeCandidateIds(handover.getOrgId(), handover).contains(assignee.getUserId())) {
             throw new ServiceException("只能指派给接班班组成员或具备记录处理权的值班人员");
         }
+        String source = item.getSource();
+        if ("CALL".equals(source) || "DOCUMENT".equals(source)) {
+            throw new ServiceException("待登记来电/收发文不支持在交接单直接指派，请点击前往原模块办理");
+        }
         if (item.getRecordId() != null) {
             DutyRecord record = recordMapper.selectById(item.getRecordId());
             if (record == null) {
@@ -810,7 +822,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             }
             // 交接指派已由 emg:duty:handover:assign 校验，内部指派不再二次校验转派权限
             recordService.assignInternal(record.getRecordId(), assignee.getUserId(), "交接班接班指派");
-        } else if (item.getSourceRefId() != null && "PATROL".equals(item.getSource())) {
+        } else if (item.getSourceRefId() != null && "PATROL".equals(source)) {
             DutyPatrolTask task = patrolTaskMapper.selectById(item.getSourceRefId());
             if (task == null || !Objects.equals(task.getOrgId(), handover.getOrgId())) {
                 throw new ServiceException("关联巡查任务不存在或已删除");
@@ -821,6 +833,68 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             task.setOwnerId(assignee.getUserId());
             task.setOwnerName(assignee.getNickName());
             patrolTaskMapper.updateById(task);
+        } else if (item.getSourceRefId() != null && "ASSURANCE".equals(source)) {
+            DutyAssuranceTask task = assuranceTaskMapper.selectById(item.getSourceRefId());
+            if (task == null || !Objects.equals(task.getOrgId(), handover.getOrgId())) {
+                throw new ServiceException("关联保障任务不存在或已删除");
+            }
+            if (!Set.of("ASSIGNED", "IN_PROGRESS", "RETURNED").contains(task.getStatus())) {
+                throw new ServiceException("该保障任务当前状态不可改派");
+            }
+            task.setOwnerId(assignee.getUserId());
+            task.setOwnerName(assignee.getNickName());
+            assuranceTaskMapper.updateById(task);
+        } else if (item.getSourceRefId() != null && "TRANSFER".equals(source)) {
+            DutyTransferTask task = transferTaskMapper.selectById(item.getSourceRefId());
+            if (task == null || !Objects.equals(task.getOrgId(), handover.getOrgId())) {
+                throw new ServiceException("关联转接咨诉不存在或已删除");
+            }
+            if (!Set.of("ASSIGNED", "IN_PROGRESS").contains(task.getStatus())) {
+                throw new ServiceException("该转接咨诉当前状态不可改派");
+            }
+            var transferCandidates = transferTaskMapper.selectCandidates(handover.getOrgId());
+            boolean eligible = transferCandidates != null && transferCandidates.stream()
+                    .anyMatch(candidate -> Objects.equals(candidate.userId(), assignee.getUserId()));
+            if (!eligible) {
+                throw new ServiceException("指派对象需具备转接咨诉办理权限");
+            }
+            task.setAssigneeId(assignee.getUserId());
+            task.setAssigneeName(assignee.getNickName());
+            transferTaskMapper.updateById(task);
+        } else if (item.getSourceRefId() != null && "COMPLAINT".equals(source)) {
+            if (complaintMapper == null) {
+                throw new ServiceException("投诉工单模块未启用，无法指派");
+            }
+            DutyComplaint ticket = complaintMapper.selectById(item.getSourceRefId());
+            if (ticket == null || !Objects.equals(ticket.getOrgId(), handover.getOrgId())) {
+                throw new ServiceException("关联投诉工单不存在或已删除");
+            }
+            if (!Set.of("NEW", "ASSIGNED", "IN_PROGRESS").contains(ticket.getStatus())) {
+                throw new ServiceException("该投诉工单已处理完成，不能再改派");
+            }
+            var complaintCandidates = complaintMapper.selectCandidates(handover.getOrgId(), assignee.getUserId());
+            boolean eligible = complaintCandidates != null && complaintCandidates.stream()
+                    .anyMatch(candidate -> Objects.equals(candidate.userId(), assignee.getUserId()));
+            if (!eligible) {
+                throw new ServiceException("指派对象需具备投诉工单办理权限");
+            }
+            ticket.setAssigneeId(assignee.getUserId());
+            ticket.setAssigneeName(assignee.getNickName());
+            if ("NEW".equals(ticket.getStatus())) {
+                ticket.setStatus("ASSIGNED");
+            }
+            complaintMapper.updateById(ticket);
+            if (complaintLogMapper != null) {
+                DutyComplaintLog entry = new DutyComplaintLog();
+                entry.setOrgId(handover.getOrgId());
+                entry.setComplaintId(ticket.getComplaintId());
+                entry.setAction("ASSIGN");
+                SysUser operator = userMapper.selectById(requireUserId());
+                entry.setActorName(operator == null ? null : operator.getNickName());
+                entry.setAssigneeName(assignee.getNickName());
+                entry.setRemark("交接班接班指派");
+                complaintLogMapper.insert(entry);
+            }
         }
         item.setAssignedToId(assignee.getUserId());
         item.setAssignedToName(assignee.getNickName());
