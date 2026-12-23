@@ -100,23 +100,10 @@ public class PlanSupport {
     }
 
     /**
-     * 判断模板是否对指定机构可见/可用（本机构自有，或上级/全平台已发布共享模板）。
+     * 判断模板是否对指定机构可见/可用：彻底机构隔离，仅本机构自有模板可见。
      */
     public boolean isTemplateVisibleTo(PlanTemplate template, Long orgId) {
-        if (template == null || orgId == null) {
-            return false;
-        }
-        if (orgId.equals(template.getOrgId())) {
-            return true;
-        }
-        if (!"PUBLISHED".equals(template.getStatus())) {
-            return false;
-        }
-        String scope = StringUtils.hasText(template.getShareScope()) ? template.getShareScope() : "LOCAL";
-        if ("ALL".equals(scope)) {
-            return true;
-        }
-        return "DESCENDANTS".equals(scope) && ancestorOrgIds(orgId).contains(template.getOrgId());
+        return template != null && orgId != null && orgId.equals(template.getOrgId());
     }
 
     /**

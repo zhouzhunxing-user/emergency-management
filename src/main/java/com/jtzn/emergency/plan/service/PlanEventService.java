@@ -449,7 +449,7 @@ public class PlanEventService {
     }
 
     /**
-     * 预案与模板候选及人员物资匹配结果：本机构已发布预案排在第一候选，其次为本机构及上级共享已发布模板。
+     * 预案与模板候选及人员物资匹配结果：本机构已发布预案排在第一候选，其次为本机构已发布模板。
      */
     public Map<String, Object> matches(Long id) {
         PlanEvent event = require(id);
@@ -498,7 +498,7 @@ public class PlanEventService {
             candidates.add(row);
         }
 
-        // 2. 本机构及上级共享已发布模板（降级候选）
+        // 2. 本机构已发布模板（降级候选，严格机构隔离）
         List<PlanTemplate> pool = templateService.publishedForMatch(event.getOrgId(), event.getCategory());
         for (PlanTemplate template : pool) {
             List<String> templateLevels = support.split(template.getLevels());
@@ -544,7 +544,7 @@ public class PlanEventService {
             row.put("impacts", template.getImpacts());
             row.put("roads", template.getRoads());
             row.put("orgName", template.getOrgName());
-            row.put("shared", Boolean.TRUE.equals(template.getShared()));
+            row.put("shared", false);
             row.put("template", template);
             row.put("score", score);
             row.put("nodes", nodes);
@@ -555,17 +555,32 @@ public class PlanEventService {
             candidates.add(row);
         }
 
-        // 排序：已发布预案优先于模板 -> 本机构优先于上级共享 -> 匹配分值降序
+        // 排序优先级：① 本机构已发布预案优先于本机构模板 ② 非「总体预案」优先于「总体预案」作兜底
+        // ③ 同层内按匹配分值降序 ④ 分数相同时，点位级事件「现场处置方案」优先于「专项预案」
+        boolean pointLevel = StringUtils.hasText(event.getImpactScope())
+                && "点位级".equals(event.getImpactScope().strip());
         candidates.sort((a, b) -> {
             int typeCmp = Boolean.compare("TEMPLATE".equals(a.get("sourceType")), "TEMPLATE".equals(b.get("sourceType")));
             if (typeCmp != 0) {
                 return typeCmp;
             }
-            int shareCmp = Boolean.compare(Boolean.TRUE.equals(a.get("shared")), Boolean.TRUE.equals(b.get("shared")));
-            if (shareCmp != 0) {
-                return shareCmp;
+            String categoryA = candidateCategory(a);
+            String categoryB = candidateCategory(b);
+            boolean aOverall = "总体预案".equals(categoryA);
+            boolean bOverall = "总体预案".equals(categoryB);
+            if (aOverall != bOverall) {
+                return Boolean.compare(aOverall, bOverall);
             }
-            return Integer.compare((int) b.get("score"), (int) a.get("score"));
+            int scoreCmp = Integer.compare((int) b.get("score"), (int) a.get("score"));
+            if (scoreCmp != 0) {
+                return scoreCmp;
+            }
+            if (pointLevel) {
+                int aOnsite = "现场处置方案".equals(categoryA) ? 0 : 1;
+                int bOnsite = "现场处置方案".equals(categoryB) ? 0 : 1;
+                return Integer.compare(aOnsite, bOnsite);
+            }
+            return 0;
         });
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -635,8 +650,7 @@ public class PlanEventService {
             }
             resolvedTemplateId = template.getTemplateId();
             version = template.getVersion();
-            sourceDesc = (Objects.equals(event.getOrgId(), template.getOrgId()) ? "模板" : "共享模板")
-                    + "“" + template.getTemplateName() + "”";
+            sourceDesc = "模板“" + template.getTemplateName() + "”";
             nodes = support.parseList(template.getNodesJson(), PlanNode.class);
             tasks = support.parseList(template.getTasksJson(), PlanTask.class);
             refs = support.parseList(template.getResourcesJson(), PlanResourceRef.class);
@@ -2363,5 +2377,19 @@ public class PlanEventService {
     /** 纯文本转换：写库、拼标题、拼 JSON、审核备注不套用 CSV 公式转义前缀。 */
     private String safe(Object value) {
         return value == null ? "" : String.valueOf(value);
+    }
+
+    /**
+     * 读取候选行对应预案/模板的预案类型（总体预案/专项预案/现场处置方案），用于匹配排序。
+     */
+    private String candidateCategory(Map<String, Object> row) {
+        Object source = "PLAN".equals(row.get("sourceType")) ? row.get("plan") : row.get("template");
+        if (source instanceof PlanDoc plan) {
+            return plan.getCategory();
+        }
+        if (source instanceof PlanTemplate template) {
+            return template.getCategory();
+        }
+        return null;
     }
 }

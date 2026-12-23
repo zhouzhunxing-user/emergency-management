@@ -47,13 +47,13 @@ public class PlanDrillController {
     }
 
     @GetMapping("/staff-options")
-    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:drill:edit')")
+    @PreAuthorize("hasAnyAuthority('plan:drill:list', 'plan:doc:list', 'plan:drill:edit')")
     public ApiResult<List<Map<String, Object>>> staffOptions() {
         return ApiResult.ok(drillService.staffOptions());
     }
 
     @GetMapping("/list")
-    @PreAuthorize("hasAuthority('plan:doc:list')")
+    @PreAuthorize("hasAnyAuthority('plan:drill:list', 'plan:doc:list', 'plan:drill:edit')")
     public ApiResult<List<PlanDrill>> list(@RequestParam(required = false) String status,
                                            @RequestParam(required = false) Long planId,
                                            @RequestParam(required = false) String drillType,
@@ -65,7 +65,7 @@ public class PlanDrillController {
     }
 
     @GetMapping("/export")
-    @PreAuthorize("hasAnyAuthority('plan:doc:export', 'plan:drill:edit')")
+    @PreAuthorize("hasAnyAuthority('plan:doc:export', 'plan:drill:edit', 'plan:drill:list')")
     public ResponseEntity<byte[]> export(@RequestParam(required = false) String status,
                                          @RequestParam(required = false) Long planId,
                                          @RequestParam(required = false) String drillType,

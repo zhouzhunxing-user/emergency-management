@@ -95,13 +95,13 @@ final class OrgRoleBaseline {
             "plan:event:list", "plan:event:confirm", "plan:event:generate", "plan:event:push",
             "plan:event:review", "plan:event:close",
             "plan:trace:view", "plan:trace:export", "event:outcome:edit", "event:link",
-            "plan:event:match", "plan:case:export");
+            "plan:event:match", "plan:case:export", "plan:drill:list");
 
     /** 值班员：预案查看、编制提交与事件登记 */
     private static final Set<String> PLAN_OPERATOR = Set.of(
             "plan:doc:list", "plan:doc:compose", "plan:doc:create", "plan:doc:edit", "plan:doc:submit",
             "plan:doc:export", "plan:template:list", "plan:template:apply", "plan:event:list", "plan:event:create",
-            "plan:trace:view", "plan:trace:export", "event:link", "plan:event:match");
+            "plan:trace:view", "plan:trace:export", "event:link", "plan:event:match", "plan:drill:list");
 
     /** 值班员：执行层。能看排班和交接班，能登记/办理/上报，不能审核、归档、分派、签字 */
     private static final Set<String> OPERATOR = Set.of(

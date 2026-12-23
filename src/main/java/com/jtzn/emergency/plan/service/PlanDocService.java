@@ -80,10 +80,17 @@ public class PlanDocService {
     private ApprovalEngineService approvalEngineService;
 
     @Autowired(required = false)
+    private PlanTemplateApplyService applyService;
+
+    @Autowired(required = false)
     private com.jtzn.emergency.system.log.OperationLogRecorder operationLogRecorder;
 
     void setOperationLogRecorder(com.jtzn.emergency.system.log.OperationLogRecorder operationLogRecorder) {
         this.operationLogRecorder = operationLogRecorder;
+    }
+
+    void setApplyService(PlanTemplateApplyService applyService) {
+        this.applyService = applyService;
     }
 
     /**
@@ -692,7 +699,7 @@ public class PlanDocService {
     }
 
     /**
-     * 基于模板半自动化生成预案初稿（支持上级/全平台共享已发布模板，并替换模板变量）。
+     * 基于本机构已发布且已取得有效使用授权的模板半自动化生成预案初稿（并替换模板变量）。
      */
     @Transactional(rollbackFor = Exception.class)
     public Long createFromTemplate(PlanDoc request) {
@@ -706,6 +713,10 @@ public class PlanDocService {
         }
         if (!"PUBLISHED".equals(template.getStatus())) {
             throw new ServiceException("只能基于已发布模板生成预案");
+        }
+        // 强卡控：必须已取得本机构有效的模板使用授权，未申请/审批中/已过期一律拦截
+        if (applyService != null) {
+            applyService.assertAuthorizedForUse(support.currentOrgId(), template.getTemplateId());
         }
         String roads = StringUtils.hasText(request.getRoads()) ? request.getRoads().strip() : template.getRoads();
         String direction = StringUtils.hasText(request.getDirection()) ? request.getDirection().strip() : template.getDirection();
@@ -736,14 +747,13 @@ public class PlanDocService {
                 support.parseList(template.getResourcesJson(), PlanResourceRef.class), vars);
         List<PlanStaffRule> rules = applyVarsToStaff(
                 support.parseList(template.getStaffJson(), PlanStaffRule.class), vars);
-        clearForeignLinkIds(template, refs, rules);
         doc.setResources(refs);
         doc.setStaff(rules);
         return save(doc);
     }
 
     /**
-     * 按路段与方向组合批量生成草稿（支持上级/全平台共享已发布模板，并替换模板变量）。
+     * 按路段与方向组合批量生成草稿（仅限本机构已发布且已取得有效使用授权的模板，并替换模板变量）。
      */
     @Transactional(rollbackFor = Exception.class)
     public List<Long> batchGenerate(BatchRequest request) {
@@ -762,6 +772,10 @@ public class PlanDocService {
         }
         if (!"PUBLISHED".equals(template.getStatus())) {
             throw new ServiceException("只能基于已发布模板批量生成");
+        }
+        // 强卡控：必须已取得本机构有效的模板使用授权，未申请/审批中/已过期一律拦截
+        if (applyService != null) {
+            applyService.assertAuthorizedForUse(support.currentOrgId(), template.getTemplateId());
         }
         Set<String> exists = new LinkedHashSet<>();
         // 已废止预案不参与查重，否则废止后无法重新生成同名预案
@@ -805,7 +819,6 @@ public class PlanDocService {
                         support.parseList(template.getResourcesJson(), PlanResourceRef.class), vars);
                 List<PlanStaffRule> rules = applyVarsToStaff(
                         support.parseList(template.getStaffJson(), PlanStaffRule.class), vars);
-                clearForeignLinkIds(template, refs, rules);
                 doc.setResources(refs);
                 doc.setStaff(rules);
                 doc.setSource("BATCH");
@@ -911,26 +924,30 @@ public class PlanDocService {
             }
             rows.add(row);
         }
-        rows.sort((a, b) -> Integer.compare((int) b.get("score"), (int) a.get("score")));
-        return rows;
-    }
-
-    /**
-     * 跨机构使用共享模板时清空非本机构的物资/人员/队伍 ID，交由本机构按名称与岗位重新匹配。
-     *
-     * @param template 模板
-     * @param refs     物资需求
-     * @param rules    人员规则
-     */
-    private void clearForeignLinkIds(PlanTemplate template, List<PlanResourceRef> refs, List<PlanStaffRule> rules) {
-        if (Objects.equals(template.getOrgId(), support.currentOrgId())) {
-            return;
-        }
-        refs.forEach(ref -> ref.setMaterialId(null));
-        rules.forEach(rule -> {
-            rule.setStaffId(null);
-            rule.setTeamId(null);
+        // 排序优先级：① 非「总体预案」（专项预案/现场处置方案）优先于「总体预案」（总体预案作兜底）
+        // ② 同层内按匹配分值倒序 ③ 分数相同时，点位级事件「现场处置方案」优先于「专项预案」
+        boolean pointLevel = StringUtils.hasText(event.getImpactScope())
+                && "点位级".equals(event.getImpactScope().strip());
+        rows.sort((a, b) -> {
+            PlanDoc planA = (PlanDoc) a.get("plan");
+            PlanDoc planB = (PlanDoc) b.get("plan");
+            boolean aOverall = "总体预案".equals(planA.getCategory());
+            boolean bOverall = "总体预案".equals(planB.getCategory());
+            if (aOverall != bOverall) {
+                return Boolean.compare(aOverall, bOverall);
+            }
+            int scoreCmp = Integer.compare((int) b.get("score"), (int) a.get("score"));
+            if (scoreCmp != 0) {
+                return scoreCmp;
+            }
+            if (pointLevel) {
+                int aOnsite = "现场处置方案".equals(planA.getCategory()) ? 0 : 1;
+                int bOnsite = "现场处置方案".equals(planB.getCategory()) ? 0 : 1;
+                return Integer.compare(aOnsite, bOnsite);
+            }
+            return 0;
         });
+        return rows;
     }
 
     /**

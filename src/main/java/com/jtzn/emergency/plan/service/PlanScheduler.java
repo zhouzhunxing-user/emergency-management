@@ -96,7 +96,7 @@ public class PlanScheduler {
         List<PlanDrill> drills = drillService.upcoming(setting.getOrgId(), today, today.plusDays(warnDays));
         for (PlanDrill drill : drills) {
             support.notifyByPermission(drill.getOrgId(), "PLAN_DRILL_REMIND", "plan:drill:edit", "PLAN_DRILL",
-                    drill.getDrillId(), "/plan/library?tab=drill",
+                    drill.getDrillId(), "/plan/drills",
                     "PLAN_DRILL_REMIND:%d:%s".formatted(drill.getDrillId(), drill.getPlannedDate()),
                     support.vars("orgName", support.orgName(drill.getOrgId()), "drillName", drill.getDrillName(),
                             "plannedDate", String.valueOf(drill.getPlannedDate()),

@@ -121,9 +121,8 @@ public class PlanTemplateApplyService {
 
         PlanTemplate template = templateMapper.selectById(templateId);
         Long localOrgId = support.currentOrgId();
-        boolean visible = template != null && (support.readableOrgIds().contains(template.getOrgId())
-                || support.isTemplateVisibleTo(template, localOrgId));
-        if (!visible) {
+        // 模板彻底机构隔离：仅允许对本机构自有且已发布的模板发起使用申请
+        if (template == null || !Objects.equals(localOrgId, template.getOrgId())) {
             throw new ServiceException("目标预案模板不存在或当前机构无权访问");
         }
         if (!"PUBLISHED".equals(template.getStatus())) {
@@ -179,6 +178,40 @@ public class PlanTemplateApplyService {
                             "validUntil", validUntil.toString()));
         }
         return apply.getApplyId();
+    }
+
+    /**
+     * 强卡控：使用模板编制预案前必须已取得本机构有效的模板使用授权。
+     *
+     * @param orgId      机构ID
+     * @param templateId 模板ID
+     */
+    public void assertAuthorizedForUse(Long orgId, Long templateId) {
+        if (orgId == null || templateId == null) {
+            throw new ServiceException("使用该预案模板编制预案前，请先提交本机构模板使用申请并等待审批通过");
+        }
+        List<PlanTemplateApply> rows = applyMapper.selectList(new LambdaQueryWrapper<PlanTemplateApply>()
+                .eq(PlanTemplateApply::getOrgId, orgId)
+                .eq(PlanTemplateApply::getTemplateId, templateId));
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
+        boolean hasActiveApproved = rows.stream()
+                .anyMatch(row -> "APPROVED".equals(row.getStatus())
+                        && row.getValidUntil() != null
+                        && !row.getValidUntil().isBefore(today));
+        if (hasActiveApproved) {
+            return;
+        }
+        boolean hasPending = rows.stream().anyMatch(row -> "PENDING".equals(row.getStatus()));
+        if (hasPending) {
+            throw new ServiceException("该预案模板的使用申请尚在审批中，审批通过后方可用于预案编制");
+        }
+        boolean hasExpiredApproved = rows.stream()
+                .anyMatch(row -> "APPROVED".equals(row.getStatus())
+                        && (row.getValidUntil() == null || row.getValidUntil().isBefore(today)));
+        if (hasExpiredApproved) {
+            throw new ServiceException("该预案模板的使用授权已过期，请调整有效期或重新提交使用申请");
+        }
+        throw new ServiceException("使用该预案模板编制预案前，请先提交本机构模板使用申请并等待审批通过");
     }
 
     @Transactional(rollbackFor = Exception.class)

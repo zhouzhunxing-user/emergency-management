@@ -8,11 +8,13 @@ import com.jtzn.emergency.plan.entity.PlanDisposal;
 import com.jtzn.emergency.plan.entity.PlanDoc;
 import com.jtzn.emergency.plan.entity.PlanEvent;
 import com.jtzn.emergency.plan.entity.PlanTemplate;
+import com.jtzn.emergency.plan.entity.PlanTemplateApply;
 import com.jtzn.emergency.plan.entity.PlanTemplateFeedback;
 import com.jtzn.emergency.plan.entity.PlanTemplateLog;
 import com.jtzn.emergency.plan.mapper.PlanDisposalMapper;
 import com.jtzn.emergency.plan.mapper.PlanDocMapper;
 import com.jtzn.emergency.plan.mapper.PlanEventMapper;
+import com.jtzn.emergency.plan.mapper.PlanTemplateApplyMapper;
 import com.jtzn.emergency.plan.mapper.PlanTemplateFeedbackMapper;
 import com.jtzn.emergency.plan.mapper.PlanTemplateLogMapper;
 import com.jtzn.emergency.plan.mapper.PlanTemplateMapper;
@@ -36,10 +38,13 @@ import org.springframework.util.StringUtils;
 import java.io.StringWriter;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 /**
  * 应急预案模板：结构维护、发布停用、修改留痕与使用反馈。
@@ -48,9 +53,13 @@ import java.util.Objects;
 @RequiredArgsConstructor
 public class PlanTemplateService {
 
+    /** 业务时区：统一按北京时间判断授权有效期 */
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
+
     private final PlanTemplateMapper templateMapper;
     private final PlanTemplateLogMapper logMapper;
     private final PlanTemplateFeedbackMapper feedbackMapper;
+    private final PlanTemplateApplyMapper applyMapper;
     private final PlanDocMapper planDocMapper;
     private final PlanEventMapper planEventMapper;
     private final PlanDisposalMapper planDisposalMapper;
@@ -70,45 +79,128 @@ public class PlanTemplateService {
         this.governanceService = governanceService;
     }
 
+    /**
+     * 模板库列表：严格按机构数据隔离，仅返回当前可读机构（本级可写、含下级只读）的模板，
+     * 并一次性批量填充模板使用授权状态（applyStatus / canUse 等）。
+     */
     public List<PlanTemplate> list(String keyword, String eventType, String status) {
+        return list(keyword, eventType, null, status);
+    }
+
+    /**
+     * 模板库列表：严格按机构数据隔离，仅返回当前可读机构（本级可写、含下级只读）的模板，
+     * 并一次性批量填充模板使用授权状态（applyStatus / canUse 等）。
+     */
+    public List<PlanTemplate> list(String keyword, String eventType, String category, String status) {
         String key = keyword == null ? "" : keyword.strip();
         java.util.Set<Long> readable = support.readableOrgIds();
-        List<PlanTemplate> own = templateMapper.selectList(new LambdaQueryWrapper<PlanTemplate>()
+        List<PlanTemplate> rows = templateMapper.selectList(new LambdaQueryWrapper<PlanTemplate>()
                 .in(PlanTemplate::getOrgId, readable)
                 .eq(StringUtils.hasText(status), PlanTemplate::getStatus, status)
                 .eq(StringUtils.hasText(eventType), PlanTemplate::getEventType, eventType)
+                .eq(StringUtils.hasText(category), PlanTemplate::getCategory, category)
                 .orderByDesc(PlanTemplate::getUpdateTime));
-        java.util.Map<Long, PlanTemplate> merged = new java.util.LinkedHashMap<>();
-        own.forEach(item -> {
+        rows.forEach(item -> {
             item.setOrgName(support.orgName(item.getOrgId()));
             item.setShared(false);
-            merged.put(item.getTemplateId(), item);
         });
-        if (!StringUtils.hasText(status) || "PUBLISHED".equals(status)) {
-            java.util.Set<Long> ancestors = support.ancestorOrgIds(support.currentOrgId());
-            List<PlanTemplate> shared = templateMapper.selectList(new LambdaQueryWrapper<PlanTemplate>()
-                    .eq(PlanTemplate::getStatus, "PUBLISHED")
-                    .eq(StringUtils.hasText(eventType), PlanTemplate::getEventType, eventType)
-                    .and(w -> {
-                        w.eq(PlanTemplate::getShareScope, "ALL");
-                        if (!ancestors.isEmpty()) {
-                            w.or(nested -> nested.eq(PlanTemplate::getShareScope, "DESCENDANTS")
-                                    .in(PlanTemplate::getOrgId, ancestors));
-                        }
-                    })
-                    .orderByDesc(PlanTemplate::getUpdateTime));
-            for (PlanTemplate item : shared) {
-                if (!merged.containsKey(item.getTemplateId())) {
-                    item.setOrgName(support.orgName(item.getOrgId()));
-                    item.setShared(true);
-                    merged.put(item.getTemplateId(), item);
-                }
-            }
-        }
-        return merged.values().stream()
+        fillApplyStatus(rows);
+        return rows.stream()
                 .filter(item -> key.isEmpty() || contains(item.getTemplateName(), key)
                         || contains(item.getTemplateCode(), key) || contains(item.getKeywords(), key))
                 .toList();
+    }
+
+    /**
+     * 单次批量查询模板使用申请，为模板列表填充授权状态（零 N+1）。
+     *
+     * @param templates 模板列表
+     */
+    private void fillApplyStatus(List<PlanTemplate> templates) {
+        if (templates == null || templates.isEmpty()) {
+            return;
+        }
+        List<Long> templateIds = templates.stream()
+                .map(PlanTemplate::getTemplateId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        List<PlanTemplateApply> applies = templateIds.isEmpty() ? List.of()
+                : applyMapper.selectList(new LambdaQueryWrapper<PlanTemplateApply>()
+                .in(PlanTemplateApply::getTemplateId, templateIds));
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
+        Long currentOrgId = support.currentOrgId();
+        Map<String, List<PlanTemplateApply>> grouped = applies.stream()
+                .filter(apply -> apply.getTemplateId() != null && apply.getOrgId() != null)
+                .collect(Collectors.groupingBy(apply -> apply.getTemplateId() + ":" + apply.getOrgId()));
+        for (PlanTemplate template : templates) {
+            template.setApplyStatus("NONE");
+            template.setApplyValidUntil(null);
+            template.setApplyId(null);
+            template.setCanUse(false);
+            if (template.getTemplateId() == null || template.getOrgId() == null) {
+                continue;
+            }
+            List<PlanTemplateApply> rows = grouped.get(template.getTemplateId() + ":" + template.getOrgId());
+            if (rows == null || rows.isEmpty()) {
+                continue;
+            }
+            // 1. 存在已通过且仍在有效期内的申请：取有效期最晚的一条
+            PlanTemplateApply active = rows.stream()
+                    .filter(apply -> "APPROVED".equals(apply.getStatus())
+                            && apply.getValidUntil() != null
+                            && !apply.getValidUntil().isBefore(today))
+                    .max(Comparator.comparing(PlanTemplateApply::getValidUntil)
+                            .thenComparing(PlanTemplateApply::getApplyId,
+                                    Comparator.nullsFirst(Comparator.naturalOrder())))
+                    .orElse(null);
+            if (active != null) {
+                template.setApplyStatus("APPROVED");
+                template.setApplyValidUntil(active.getValidUntil());
+                template.setApplyId(active.getApplyId());
+                template.setCanUse("PUBLISHED".equals(template.getStatus())
+                        && Objects.equals(currentOrgId, template.getOrgId()));
+                continue;
+            }
+            // 2. 存在待审批申请：取最新一条
+            PlanTemplateApply pending = latestByStatus(rows, "PENDING");
+            if (pending != null) {
+                template.setApplyStatus("PENDING");
+                template.setApplyId(pending.getApplyId());
+                continue;
+            }
+            // 3. 已通过但已过期：取最新一条
+            PlanTemplateApply expired = rows.stream()
+                    .filter(apply -> "APPROVED".equals(apply.getStatus())
+                            && apply.getValidUntil() != null
+                            && apply.getValidUntil().isBefore(today))
+                    .max(latestApplyComparator())
+                    .orElse(null);
+            if (expired != null) {
+                template.setApplyStatus("EXPIRED");
+                template.setApplyValidUntil(expired.getValidUntil());
+                template.setApplyId(expired.getApplyId());
+                continue;
+            }
+            // 4. 已退回：取最新一条
+            PlanTemplateApply rejected = latestByStatus(rows, "REJECTED");
+            if (rejected != null) {
+                template.setApplyStatus("REJECTED");
+                template.setApplyId(rejected.getApplyId());
+            }
+        }
+    }
+
+    private PlanTemplateApply latestByStatus(List<PlanTemplateApply> rows, String status) {
+        return rows.stream()
+                .filter(apply -> status.equals(apply.getStatus()))
+                .max(latestApplyComparator())
+                .orElse(null);
+    }
+
+    private Comparator<PlanTemplateApply> latestApplyComparator() {
+        return Comparator.comparing(PlanTemplateApply::getApplyId,
+                Comparator.nullsFirst(Comparator.naturalOrder()));
     }
 
     /**
@@ -210,9 +302,7 @@ public class PlanTemplateService {
 
     public PlanTemplate detail(Long id) {
         PlanTemplate template = require(id);
-        boolean readable = support.readableOrgIds().contains(template.getOrgId());
-        boolean sharedVisible = !readable && support.isTemplateVisibleTo(template, support.currentOrgId());
-        if (!readable && !sharedVisible) {
+        if (!support.readableOrgIds().contains(template.getOrgId())) {
             throw new ServiceException("模板不存在或无权查看");
         }
         template.setNodes(support.parseList(template.getNodesJson(), PlanNode.class));
@@ -222,7 +312,8 @@ public class PlanTemplateService {
         template.setVariables(support.parseList(template.getVariablesJson(),
                 com.jtzn.emergency.plan.pojo.PlanVariable.class));
         template.setOrgName(support.orgName(template.getOrgId()));
-        template.setShared(sharedVisible);
+        template.setShared(false);
+        fillApplyStatus(List.of(template));
         return template;
     }
 
@@ -258,7 +349,7 @@ public class PlanTemplateService {
             if (publishNow && request.getEffectiveDate() == null) {
                 request.setEffectiveDate(LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")));
             }
-            request.setShareScope(normalizeShareScope(request.getShareScope()));
+            request.setShareScope("LOCAL");
             request.setUsageCount(0);
             request.setOwnerName(support.userName());
             request.setDataSource(StringUtils.hasText(request.getDataSource()) ? request.getDataSource() : "MANUAL");
@@ -291,8 +382,8 @@ public class PlanTemplateService {
         boolean wasDisabled = "DISABLED".equals(entity.getStatus());
         String nextStatus = publishNow ? "PUBLISHED" : (wasPublished || wasDisabled ? "DRAFT" : entity.getStatus());
         request.setStatus(nextStatus);
-        request.setShareScope(StringUtils.hasText(request.getShareScope())
-                ? normalizeShareScope(request.getShareScope()) : normalizeShareScope(entity.getShareScope()));
+        // 彻底取消跨机构共享模板：无论前端传入什么值，模板共享范围恒为本级 LOCAL
+        request.setShareScope("LOCAL");
         request.setSourceEventId(entity.getSourceEventId());
         request.setOwnerName(entity.getOwnerName());
         request.setUsageCount(entity.getUsageCount());
@@ -499,45 +590,28 @@ public class PlanTemplateService {
     }
 
     /**
-     * 事件匹配可用的已发布模板：包含本机构模板及上级/全平台共享模板（本机构优先）。
+     * 事件匹配可用的已发布模板：严格机构隔离，仅返回本机构已发布模板。
      */
     public List<PlanTemplate> publishedForMatch(Long orgId, String eventType) {
-        java.util.Set<Long> ancestors = support.ancestorOrgIds(orgId);
+        if (orgId == null) {
+            return List.of();
+        }
         List<PlanTemplate> rows = templateMapper.selectList(new LambdaQueryWrapper<PlanTemplate>()
+                .eq(PlanTemplate::getOrgId, orgId)
                 .eq(PlanTemplate::getStatus, "PUBLISHED")
                 .eq(StringUtils.hasText(eventType), PlanTemplate::getEventType, eventType)
-                .and(w -> {
-                    w.eq(PlanTemplate::getOrgId, orgId)
-                            .or().eq(PlanTemplate::getShareScope, "ALL");
-                    if (!ancestors.isEmpty()) {
-                        w.or(nested -> nested.eq(PlanTemplate::getShareScope, "DESCENDANTS")
-                                .in(PlanTemplate::getOrgId, ancestors));
-                    }
-                })
                 .orderByDesc(PlanTemplate::getUsageCount));
         return rows.stream()
                 .peek(item -> {
                     item.setOrgName(support.orgName(item.getOrgId()));
-                    item.setShared(!Objects.equals(item.getOrgId(), orgId));
+                    item.setShared(false);
                 })
                 .sorted((a, b) -> {
-                    boolean aLocal = Objects.equals(a.getOrgId(), orgId);
-                    boolean bLocal = Objects.equals(b.getOrgId(), orgId);
-                    if (aLocal != bLocal) {
-                        return Boolean.compare(bLocal, aLocal);
-                    }
                     int ua = a.getUsageCount() == null ? 0 : a.getUsageCount();
                     int ub = b.getUsageCount() == null ? 0 : b.getUsageCount();
                     return Integer.compare(ub, ua);
                 })
                 .toList();
-    }
-
-    private String normalizeShareScope(String shareScope) {
-        if ("DESCENDANTS".equals(shareScope) || "ALL".equals(shareScope)) {
-            return shareScope;
-        }
-        return "LOCAL";
     }
 
     public void incrementUsage(Long id) {
@@ -601,9 +675,7 @@ public class PlanTemplateService {
 
     private PlanTemplate requireReadable(Long id) {
         PlanTemplate template = require(id);
-        boolean readable = support.readableOrgIds().contains(template.getOrgId())
-                || support.isTemplateVisibleTo(template, support.currentOrgId());
-        if (!readable) {
+        if (!support.readableOrgIds().contains(template.getOrgId())) {
             throw new ServiceException("模板不存在或无权查看");
         }
         return template;

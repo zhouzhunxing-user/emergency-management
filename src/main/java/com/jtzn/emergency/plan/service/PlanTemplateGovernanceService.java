@@ -390,7 +390,8 @@ public class PlanTemplateGovernanceService {
                 .set(PlanTemplate::getEnvFactors, strNullable(snap.get("envFactors")))
                 .set(PlanTemplate::getKeywords, strNullable(snap.get("keywords")))
                 .set(PlanTemplate::getDescription, strNullable(snap.get("description")))
-                .set(PlanTemplate::getShareScope, strOrDefault(snap.get("shareScope"), template.getShareScope()))
+                // 彻底取消跨机构共享模板：快照恢复后共享范围恒为本级 LOCAL
+                .set(PlanTemplate::getShareScope, "LOCAL")
                 .set(PlanTemplate::getStatus, "DRAFT")
                 .set(PlanTemplate::getNodesJson, strNullable(snap.get("nodesJson")))
                 .set(PlanTemplate::getTasksJson, strNullable(snap.get("tasksJson")))
@@ -414,8 +415,7 @@ public class PlanTemplateGovernanceService {
         if (template == null) {
             throw new ServiceException("模板不存在");
         }
-        boolean readable = support.readableOrgIds().contains(template.getOrgId())
-                || support.isTemplateVisibleTo(template, support.currentOrgId());
+        boolean readable = support.readableOrgIds().contains(template.getOrgId());
         if (!readable) {
             throw new ServiceException("模板不存在或无权查看");
         }

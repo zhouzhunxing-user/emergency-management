@@ -81,4 +81,17 @@ public class PlanTemplate extends BaseEntity {
     private String orgName;
     @TableField(exist = false)
     private Boolean shared;
+    /** 使用授权状态：NONE / PENDING / APPROVED / EXPIRED / REJECTED */
+    @TableField(exist = false)
+    private String applyStatus;
+    /** 使用授权有效期（仅 APPROVED / EXPIRED 时有值） */
+    @TableField(exist = false)
+    @JsonFormat(pattern = "yyyy-MM-dd", timezone = "GMT+8")
+    private LocalDate applyValidUntil;
+    /** 关联的使用申请ID */
+    @TableField(exist = false)
+    private Long applyId;
+    /** 当前机构当前用户是否可直接使用该模板编制预案 */
+    @TableField(exist = false)
+    private Boolean canUse;
 }

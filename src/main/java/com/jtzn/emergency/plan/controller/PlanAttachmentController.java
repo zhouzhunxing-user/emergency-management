@@ -28,7 +28,7 @@ public class PlanAttachmentController {
     private PlanAttachmentService planAttachmentService;
 
     @GetMapping
-    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:event:list', 'plan:trace:view')")
+    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:event:list', 'plan:trace:view', 'plan:drill:list')")
     public ApiResult<List<Map<String, Object>>> list(@RequestParam String bizType, @RequestParam Long bizId) {
         return ApiResult.ok(planAttachmentService.list(bizType, bizId));
     }
@@ -42,7 +42,7 @@ public class PlanAttachmentController {
     }
 
     @GetMapping("/{id}/download")
-    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:event:list', 'plan:trace:view')")
+    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:event:list', 'plan:trace:view', 'plan:drill:list')")
     public ResponseEntity<Resource> download(@PathVariable Long id) {
         return planAttachmentService.download(id);
     }

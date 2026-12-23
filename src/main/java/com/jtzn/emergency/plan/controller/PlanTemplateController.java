@@ -58,8 +58,9 @@ public class PlanTemplateController {
     @PreAuthorize("hasAnyAuthority('plan:template:list', 'plan:doc:create', 'plan:doc:edit', 'plan:doc:batch', 'plan:doc:compose', 'plan:trace:view')")
     public ApiResult<List<PlanTemplate>> list(@RequestParam(required = false) String keyword,
                                               @RequestParam(required = false) String eventType,
+                                              @RequestParam(required = false) String category,
                                               @RequestParam(required = false) String status) {
-        return ApiResult.ok(planTemplateService.list(keyword, eventType, status));
+        return ApiResult.ok(planTemplateService.list(keyword, eventType, category, status));
     }
 
     /**
