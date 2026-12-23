@@ -57,6 +57,9 @@ public class PlanEventController {
     public record CloseRequest(Boolean confirmOutcome) {
     }
 
+    public record ExecutionFeedbackRequest(String targetType, Integer no, String execStatus, String feedback) {
+    }
+
     @GetMapping("/list")
     @PreAuthorize("hasAnyAuthority('plan:event:list', 'plan:trace:view')")
     public ApiResult<List<PlanEvent>> list(@RequestParam(required = false) String status,
@@ -146,6 +149,18 @@ public class PlanEventController {
         return ApiResult.ok();
     }
 
+    @PostMapping("/{id}/execution-feedback")
+    @PreAuthorize("hasAnyAuthority('plan:event:push', 'plan:event:close', 'plan:event:generate')")
+    public ApiResult<Void> executionFeedback(@PathVariable Long id,
+                                             @RequestBody ExecutionFeedbackRequest request) {
+        eventService.recordExecutionFeedback(id,
+                request == null ? null : request.targetType(),
+                request == null ? null : request.no(),
+                request == null ? null : request.execStatus(),
+                request == null ? null : request.feedback());
+        return ApiResult.ok();
+    }
+
     @PostMapping("/{id}/cancel")
     @PreAuthorize("hasAnyAuthority('plan:event:close', 'plan:event:confirm', 'plan:event:create')")
     public ApiResult<Void> cancel(@PathVariable Long id, @RequestBody CancelRequest request) {
@@ -214,6 +229,24 @@ public class PlanEventController {
     public ApiResult<Map<String, Object>> compare(@PathVariable Long id,
                                                   @RequestParam(required = false) Long caseId) {
         return ApiResult.ok(eventService.compare(id, caseId));
+    }
+
+    @GetMapping("/compare-direct")
+    @PreAuthorize("hasAuthority('plan:trace:view')")
+    public ApiResult<Map<String, Object>> compareDirect(@RequestParam Long planId,
+                                                        @RequestParam Long caseId) {
+        return ApiResult.ok(eventService.compareDirect(planId, caseId));
+    }
+
+    @GetMapping("/compare-direct/export")
+    @PreAuthorize("hasAuthority('plan:trace:export')")
+    public ResponseEntity<byte[]> exportCompareDirect(@RequestParam Long planId,
+                                                      @RequestParam Long caseId) {
+        String content = eventService.exportCompareDirect(planId, caseId);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"plan-case-compare.csv\"")
+                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .body(content.getBytes(StandardCharsets.UTF_8));
     }
 
     @GetMapping("/{id}/trace/export")

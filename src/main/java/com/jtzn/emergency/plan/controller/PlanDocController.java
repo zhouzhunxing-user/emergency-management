@@ -199,9 +199,10 @@ public class PlanDocController {
     public ApiResult<List<Map<String, Object>>> match(@RequestParam(required = false) String category,
                                                       @RequestParam(required = false) String level,
                                                       @RequestParam(required = false) String impact,
+                                                      @RequestParam(required = false) String impactScope,
                                                       @RequestParam(required = false) String road,
                                                       @RequestParam(required = false) String region,
                                                       @RequestParam(required = false) String keyword) {
-        return ApiResult.ok(planService.match(category, level, impact, road, region, keyword));
+        return ApiResult.ok(planService.match(category, level, impact, impactScope, road, region, keyword));
     }
 }

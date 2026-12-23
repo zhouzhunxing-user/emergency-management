@@ -7,10 +7,12 @@ import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanAttachment;
 import com.jtzn.emergency.plan.entity.PlanBasisDoc;
 import com.jtzn.emergency.plan.entity.PlanDisposal;
+import com.jtzn.emergency.plan.entity.PlanDrill;
 import com.jtzn.emergency.plan.entity.PlanEvent;
 import com.jtzn.emergency.plan.mapper.PlanAttachmentMapper;
 import com.jtzn.emergency.plan.mapper.PlanBasisDocMapper;
 import com.jtzn.emergency.plan.mapper.PlanDisposalMapper;
+import com.jtzn.emergency.plan.mapper.PlanDrillMapper;
 import com.jtzn.emergency.plan.mapper.PlanEventMapper;
 import com.jtzn.emergency.system.entity.SysUser;
 import com.jtzn.emergency.system.mapper.SysUserMapper;
@@ -44,13 +46,14 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class PlanAttachmentService {
 
-    private static final Set<String> TYPES = Set.of("BASIS_DOC", "EVENT", "DISPOSAL");
+    private static final Set<String> TYPES = Set.of("BASIS_DOC", "EVENT", "DISPOSAL", "DRILL");
     private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private final PlanAttachmentMapper attachmentMapper;
     private final PlanBasisDocMapper basisDocMapper;
     private final PlanEventMapper eventMapper;
     private final PlanDisposalMapper disposalMapper;
+    private final PlanDrillMapper drillMapper;
     private final PlanSupport support;
     private final SysUserMapper userMapper;
     private final FileStorageService fileStorageService;
@@ -177,6 +180,10 @@ public class PlanAttachmentService {
                 PlanEvent event = eventMapper.selectById(bizId);
                 yield event != null && orgIds.contains(event.getOrgId());
             }
+            case "DRILL" -> {
+                PlanDrill drill = drillMapper.selectById(bizId);
+                yield drill != null && orgIds.contains(drill.getOrgId());
+            }
             default -> {
                 PlanDisposal disposal = disposalMapper.selectById(bizId);
                 yield disposal != null && orgIds.contains(disposal.getOrgId());
@@ -208,6 +215,10 @@ public class PlanAttachmentService {
                 PlanEvent event = eventMapper.selectById(bizId);
                 yield event != null && localOrgId.equals(event.getOrgId());
             }
+            case "DRILL" -> {
+                PlanDrill drill = drillMapper.selectById(bizId);
+                yield drill != null && localOrgId.equals(drill.getOrgId());
+            }
             default -> {
                 PlanDisposal disposal = disposalMapper.selectById(bizId);
                 yield disposal != null && localOrgId.equals(disposal.getOrgId());
@@ -219,7 +230,7 @@ public class PlanAttachmentService {
     }
 
     /**
-     * 按业务类型判断附件写权限：参考文件要 plan:ref:edit，事件/方案要事件侧任一写权限。
+     * 按业务类型判断附件写权限：参考文件要 plan:ref:edit，演练要 plan:drill:edit，事件/方案要事件侧任一写权限。
      *
      * @param bizType 业务类型
      * @return 是否具备该类型附件写权限
@@ -227,6 +238,7 @@ public class PlanAttachmentService {
     private boolean hasBizWritePermission(String bizType) {
         return switch (bizType) {
             case "BASIS_DOC" -> support.hasPermission("plan:ref:edit");
+            case "DRILL" -> support.hasPermission("plan:drill:edit");
             default -> support.hasPermission("plan:event:generate")
                     || support.hasPermission("plan:event:push")
                     || support.hasPermission("plan:event:close");

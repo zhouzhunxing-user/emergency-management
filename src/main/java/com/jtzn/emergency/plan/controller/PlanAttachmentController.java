@@ -34,7 +34,7 @@ public class PlanAttachmentController {
     }
 
     @PostMapping
-    @PreAuthorize("hasAnyAuthority('plan:ref:edit', 'plan:event:generate', 'plan:event:push', 'plan:event:close')")
+    @PreAuthorize("hasAnyAuthority('plan:ref:edit', 'plan:drill:edit', 'plan:event:generate', 'plan:event:push', 'plan:event:close')")
     public ApiResult<Long> upload(@RequestParam String bizType, @RequestParam Long bizId,
                                   @RequestParam(required = false) String category,
                                   @RequestParam("file") MultipartFile file) {
@@ -48,7 +48,7 @@ public class PlanAttachmentController {
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('plan:ref:edit', 'plan:event:generate', 'plan:event:push', 'plan:event:close')")
+    @PreAuthorize("hasAnyAuthority('plan:ref:edit', 'plan:drill:edit', 'plan:event:generate', 'plan:event:push', 'plan:event:close')")
     public ApiResult<Void> delete(@PathVariable Long id) {
         planAttachmentService.delete(id);
         return ApiResult.ok();

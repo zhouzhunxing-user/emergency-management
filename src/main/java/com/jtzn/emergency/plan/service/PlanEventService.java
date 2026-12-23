@@ -76,9 +76,11 @@ import java.util.Set;
 public class PlanEventService {
 
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");
+    private static final DateTimeFormatter DATE_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final String PUSH_TARGET = "协同指挥调度";
     /** 业务时区：全平台统一按东八区记录业务时间 */
     private static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Shanghai");
+    private static final Set<String> VALID_EXEC_STATUS = Set.of("PENDING", "IN_PROGRESS", "DONE", "ABNORMAL");
 
     private final PlanEventMapper eventMapper;
     private final PlanEventLogMapper logMapper;
@@ -1422,13 +1424,78 @@ public class PlanEventService {
     }
 
     /**
+     * 登记处置方案单个流程节点或处置任务的执行反馈，并写入事件时间线。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void recordExecutionFeedback(Long eventId, String targetType, Integer no,
+                                        String execStatus, String feedback) {
+        support.assertLocalWrite();
+        PlanEvent event = requireLocal(eventId);
+        if (!"PUSHED".equals(event.getStatus()) && !"HANDLING".equals(event.getStatus())) {
+            throw new ServiceException("仅已推送或处置中的事件允许登记执行反馈");
+        }
+        PlanDisposal disposal = disposalByEvent(eventId);
+        if (disposal == null) {
+            throw new ServiceException("请先生成处置方案");
+        }
+        String type = targetType == null ? "" : targetType.strip().toUpperCase();
+        if (!"NODE".equals(type) && !"TASK".equals(type)) {
+            throw new ServiceException("反馈对象类型仅支持 NODE 或 TASK");
+        }
+        if (no == null || no <= 0) {
+            throw new ServiceException("请指定有效的序号");
+        }
+        String status = execStatus == null ? "" : execStatus.strip().toUpperCase();
+        if (!VALID_EXEC_STATUS.contains(status)) {
+            throw new ServiceException("执行状态仅支持 PENDING/IN_PROGRESS/DONE/ABNORMAL");
+        }
+        String cleanFeedback = feedback == null ? "" : feedback.strip();
+        if (cleanFeedback.length() > 500) {
+            throw new ServiceException("执行反馈说明不能超过 500 字");
+        }
+        boolean isNode = "NODE".equals(type);
+        List<Map<String, Object>> items = support.parseMapList(isNode ? disposal.getNodesJson() : disposal.getTasksJson());
+        Map<String, Object> target = null;
+        for (Map<String, Object> item : items) {
+            Integer itemNo = parseInt(item.get("no"));
+            if (Objects.equals(itemNo, no)) {
+                target = item;
+                break;
+            }
+        }
+        if (target == null) {
+            throw new ServiceException("未找到序号为 " + no + " 的" + (isNode ? "流程节点" : "处置任务"));
+        }
+        String nowStr = DATE_TIME_FMT.format(LocalDateTime.now(BUSINESS_ZONE));
+        String operator = support.userName();
+        target.put("execStatus", status);
+        target.put("feedback", cleanFeedback);
+        target.put("updatedAt", nowStr);
+        target.put("updatedBy", operator);
+        if (isNode) {
+            disposal.setNodesJson(support.toJson(items));
+        } else {
+            disposal.setTasksJson(support.toJson(items));
+        }
+        disposalMapper.updateById(disposal);
+        String itemName = safe(target.get(isNode ? "name" : "task"));
+        String title = isNode ? "流程节点执行反馈" : "处置任务执行反馈";
+        String content = "#" + no + " " + itemName + " [" + execStatusLabel(status) + "]"
+                + (cleanFeedback.isEmpty() ? "" : "：" + cleanFeedback);
+        if (content.length() > 500) {
+            content = content.substring(0, 497) + "...";
+        }
+        addLog(event, "EXEC_FEEDBACK", title, content, operator);
+    }
+
+    /**
      * 预案流程与历史案例逐节点真实比对（节点名称与顺序比对，并对已删除历史预案容错）。
      */
     public Map<String, Object> compare(Long eventId, Long caseId) {
         PlanEvent event = requireReadable(eventId);
         PlanDoc plan = event.getLinkedPlanId() == null ? null : planDocService.findDetailOrNull(event.getLinkedPlanId());
         PlanDisposal disposal = disposalByEvent(eventId);
-        List<PlanNode> nodes = plan != null ? plan.getNodes()
+        List<PlanNode> nodes = plan != null && plan.getNodes() != null ? plan.getNodes()
                 : disposal == null ? List.of() : toNodes(support.parseMapList(disposal.getNodesJson()));
         Set<Long> readable = support.readableOrgIds();
         List<PlanCase> cases = caseMapper.selectList(new LambdaQueryWrapper<PlanCase>()
@@ -1450,6 +1517,98 @@ public class PlanEventService {
         }
         List<PlanCaseStep> steps = planCase == null ? List.of()
                 : support.parseList(planCase.getStepsJson(), PlanCaseStep.class);
+        List<Map<String, Object>> rows = buildCompareRows(nodes, steps);
+        if (planCase != null) {
+            planCase.setSteps(steps);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("event", event);
+        result.put("plan", plan);
+        result.put("cases", cases);
+        result.put("case", planCase);
+        result.put("rows", rows);
+        result.put("resourceCompare", buildResourceCompare(plan, planCase));
+        result.put("effectivenessCompare", buildEffectivenessCompare(plan, nodes, planCase));
+        return result;
+    }
+
+    /**
+     * 预案与历史案例独立比对（不依赖突发事件）：含流程节点差异、资源调配与措施有效性对比。
+     */
+    public Map<String, Object> compareDirect(Long planId, Long caseId) {
+        if (planId == null || caseId == null) {
+            throw new ServiceException("请同时选择应急预案与历史案例");
+        }
+        Set<Long> readable = support.readableOrgIds();
+        PlanDoc plan = planDocService.findDetailOrNull(planId);
+        if (plan == null || !readable.contains(plan.getOrgId())) {
+            throw new ServiceException("预案不存在或无权查看");
+        }
+        PlanCase planCase = caseMapper.selectById(caseId);
+        if (planCase == null || !readable.contains(planCase.getOrgId())) {
+            throw new ServiceException("案例不存在或无权查看");
+        }
+        List<PlanNode> nodes = plan.getNodes() == null ? List.of() : plan.getNodes();
+        List<PlanCaseStep> steps = support.parseList(planCase.getStepsJson(), PlanCaseStep.class);
+        planCase.setSteps(steps);
+        planCase.setOrgName(support.orgName(planCase.getOrgId()));
+        List<Map<String, Object>> rows = buildCompareRows(nodes, steps);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("plan", plan);
+        result.put("planCase", planCase);
+        result.put("rows", rows);
+        result.put("resourceCompare", buildResourceCompare(plan, planCase));
+        result.put("effectivenessCompare", buildEffectivenessCompare(plan, nodes, planCase));
+        return result;
+    }
+
+    /**
+     * 导出预案与案例独立比对 CSV（UTF-8 带 BOM）。
+     */
+    @SuppressWarnings("unchecked")
+    public String exportCompareDirect(Long planId, Long caseId) {
+        Map<String, Object> data = compareDirect(planId, caseId);
+        PlanDoc plan = (PlanDoc) data.get("plan");
+        PlanCase planCase = (PlanCase) data.get("planCase");
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) data.get("rows");
+        Map<String, Object> resourceCompare = (Map<String, Object>) data.get("resourceCompare");
+        Map<String, Object> effectivenessCompare = (Map<String, Object>) data.get("effectivenessCompare");
+        StringWriter output = new StringWriter();
+        try (var csv = CsvUtil.getWriter(output)) {
+            csv.writeLine("比对项", "预案信息", "案例信息");
+            csv.writeLine("名称", com.jtzn.emergency.common.export.CsvExportUtils.safe(plan.getPlanName()),
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(planCase.getTitle()));
+            csv.writeLine("事件类别", com.jtzn.emergency.common.export.CsvExportUtils.safe(plan.getEventType()),
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(planCase.getEventType()));
+            csv.writeLine("适用级别/事件级别", com.jtzn.emergency.common.export.CsvExportUtils.safe(plan.getLevels()),
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(planCase.getLevel()));
+            csv.writeLine("");
+            csv.writeLine("序号", "预案流程节点", "预案责任岗位", "案例处置步骤", "案例时间", "案例处置动作", "差异结论");
+            for (Map<String, Object> row : rows) {
+                csv.writeLine(String.valueOf(row.get("no")),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("planName")),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("planOwner")),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("caseName")),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("caseTime")),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("caseAction")),
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("diff")));
+            }
+            csv.writeLine("");
+            csv.writeLine("维度", "预案配置", "案例实际");
+            csv.writeLine("联动物资配置", com.jtzn.emergency.common.export.CsvExportUtils.safe(resourceCompare.get("planResources")),
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(resourceCompare.get("caseResources")));
+            csv.writeLine("联动人员规则", com.jtzn.emergency.common.export.CsvExportUtils.safe(resourceCompare.get("planStaff")),
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(resourceCompare.get("caseResources")));
+            csv.writeLine("执行标准与时长", com.jtzn.emergency.common.export.CsvExportUtils.safe(effectivenessCompare.get("planStandards")),
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(effectivenessCompare.get("caseDuration")));
+            csv.writeLine("处置总结与评价", "—",
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(effectivenessCompare.get("caseSummary"))
+                            + " / " + com.jtzn.emergency.common.export.CsvExportUtils.safe(effectivenessCompare.get("caseEvaluation")));
+        }
+        return "\uFEFF" + output;
+    }
+
+    private List<Map<String, Object>> buildCompareRows(List<PlanNode> nodes, List<PlanCaseStep> steps) {
         List<Map<String, Object>> rows = new ArrayList<>();
         int total = Math.max(nodes.size(), steps.size());
         for (int i = 0; i < total; i++) {
@@ -1465,16 +1624,92 @@ public class PlanEventService {
             row.put("diff", computeNodeDiff(node, step, nodes, steps, i));
             rows.add(row);
         }
-        if (planCase != null) {
-            planCase.setSteps(steps);
+        return rows;
+    }
+
+    private Map<String, Object> buildResourceCompare(PlanDoc plan, PlanCase planCase) {
+        String planResources = "未配置联动物资";
+        String planStaff = "未配置联动人员规则";
+        if (plan != null) {
+            if (plan.getResources() != null && !plan.getResources().isEmpty()) {
+                planResources = plan.getResources().stream()
+                        .map(r -> safe(r.getName())
+                                + (r.getQty() == null ? "" : " " + r.getQty().stripTrailingZeros().toPlainString())
+                                + safe(r.getUnit()))
+                        .filter(StringUtils::hasText)
+                        .collect(java.util.stream.Collectors.joining("；"));
+            }
+            if (plan.getStaff() != null && !plan.getStaff().isEmpty()) {
+                planStaff = plan.getStaff().stream()
+                        .map(s -> safe(s.getRole())
+                                + (s.getCount() == null ? "" : " " + s.getCount() + "人")
+                                + (StringUtils.hasText(s.getPost()) ? "(" + s.getPost() + ")" : ""))
+                        .filter(StringUtils::hasText)
+                        .collect(java.util.stream.Collectors.joining("；"));
+            }
         }
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("event", event);
-        result.put("plan", plan);
-        result.put("cases", cases);
-        result.put("case", planCase);
-        result.put("rows", rows);
-        return result;
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("planResources", planResources);
+        map.put("planStaff", planStaff);
+        map.put("caseResources", planCase != null && StringUtils.hasText(planCase.getResources())
+                ? planCase.getResources() : "未记录实际资源调配");
+        return map;
+    }
+
+    private Map<String, Object> buildEffectivenessCompare(PlanDoc plan, List<PlanNode> nodes, PlanCase planCase) {
+        String planStandards = "未配置执行标准";
+        if (nodes != null && !nodes.isEmpty()) {
+            List<String> parts = new ArrayList<>();
+            for (PlanNode node : nodes) {
+                StringBuilder sb = new StringBuilder(safe(node.getName()));
+                if (StringUtils.hasText(node.getDuration())) {
+                    sb.append("[").append(node.getDuration().strip()).append("]");
+                }
+                if (StringUtils.hasText(node.getStandard())) {
+                    sb.append("：").append(node.getStandard().strip());
+                }
+                if (!sb.isEmpty()) {
+                    parts.add(sb.toString());
+                }
+            }
+            if (!parts.isEmpty()) {
+                planStandards = String.join("；", parts);
+            }
+        } else if (plan != null && StringUtils.hasText(plan.getDescription())) {
+            planStandards = plan.getDescription().strip();
+        }
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("planStandards", planStandards);
+        map.put("caseDuration", planCase != null && StringUtils.hasText(planCase.getDuration())
+                ? planCase.getDuration() : "未记录");
+        map.put("caseSummary", planCase != null && StringUtils.hasText(planCase.getSummary())
+                ? planCase.getSummary() : "未记录");
+        map.put("caseEvaluation", planCase != null && StringUtils.hasText(planCase.getEvaluation())
+                ? planCase.getEvaluation() : "未记录");
+        return map;
+    }
+
+    private Integer parseInt(Object value) {
+        if (value instanceof Number n) {
+            return n.intValue();
+        }
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(value.toString().strip());
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private String execStatusLabel(String status) {
+        return switch (status == null ? "" : status) {
+            case "IN_PROGRESS" -> "执行中";
+            case "DONE" -> "已完成";
+            case "ABNORMAL" -> "异常";
+            default -> "待执行";
+        };
     }
 
     private String computeNodeDiff(PlanNode node, PlanCaseStep step,

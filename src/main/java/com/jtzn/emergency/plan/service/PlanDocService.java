@@ -325,6 +325,66 @@ public class PlanDocService {
         return entity.getPlanId();
     }
 
+    /**
+     * 基于演练评估发现的问题，从原已发布预案发起一份草稿修订稿。
+     *
+     * @param planId    原已发布预案ID
+     * @param drillName 演练名称
+     * @param issues    演练发现的问题摘要
+     * @return 新生成的修订稿预案ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Long createRevisionFromDrill(Long planId, String drillName, String issues) {
+        support.assertLocalWrite();
+        PlanDoc entity = requireLocal(planId);
+        if (!"PUBLISHED".equals(entity.getStatus())) {
+            throw new ServiceException("仅已发布的预案可发起演练改进修订");
+        }
+        long inFlight = planMapper.selectCount(new LambdaQueryWrapper<PlanDoc>()
+                .eq(PlanDoc::getOrgId, entity.getOrgId())
+                .eq(PlanDoc::getRevisionOf, entity.getPlanId())
+                .in(PlanDoc::getStatus, List.of("DRAFT", "PENDING", "TO_PUBLISH")));
+        if (inFlight > 0) {
+            throw new ServiceException("该已发布预案已有在途修订稿，请直接维护现有修订稿后再提交");
+        }
+        PlanDoc revision = new PlanDoc();
+        revision.setOrgId(entity.getOrgId());
+        revision.setPlanCode(entity.getPlanCode());
+        revision.setPlanName(entity.getPlanName());
+        revision.setCategory(entity.getCategory());
+        revision.setEventType(entity.getEventType());
+        revision.setLevels(entity.getLevels());
+        revision.setImpacts(entity.getImpacts());
+        revision.setImpactScope(entity.getImpactScope());
+        revision.setRoads(entity.getRoads());
+        revision.setDirection(entity.getDirection());
+        revision.setRegion(entity.getRegion());
+        revision.setEnvFactors(entity.getEnvFactors());
+        revision.setKeywords(entity.getKeywords());
+        revision.setTemplateId(entity.getTemplateId());
+        revision.setRevisionOf(entity.getPlanId());
+        revision.setBasisDocIds(entity.getBasisDocIds());
+        revision.setVersion(nextVersion(entity.getVersion()));
+        revision.setStatus("DRAFT");
+        revision.setOwnerId(entity.getOwnerId());
+        revision.setOwnerName(entity.getOwnerName());
+        revision.setDescription(entity.getDescription());
+        revision.setNodesJson(entity.getNodesJson());
+        revision.setTasksJson(entity.getTasksJson());
+        revision.setResourcesJson(entity.getResourcesJson());
+        revision.setStaffJson(entity.getStaffJson());
+        revision.setSource(entity.getSource());
+        revision.setDataSource("MANUAL");
+        planMapper.insert(revision);
+        String issuePart = StringUtils.hasText(issues) ? "：" + issues.strip() : "";
+        String changeNote = "来源于演练【" + (drillName == null ? "" : drillName.strip()) + "】评估改进修订" + issuePart;
+        if (changeNote.length() > 500) {
+            changeNote = changeNote.substring(0, 497) + "...";
+        }
+        writeVersion(revision, "CREATE", changeNote);
+        return revision.getPlanId();
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public void submit(Long id) {
         support.assertLocalWrite();
@@ -743,21 +803,30 @@ public class PlanDocService {
     }
 
     /**
-     * 按事件类别、级别、影响程度、路段与关键字查询已发布预案。
+     * 按事件类别、级别、影响程度、路段与关键字查询已发布预案（兼容旧签名）。
      */
     public List<Map<String, Object>> match(String category, String level, String impact, String road,
                                            String region, String keyword) {
+        return match(category, level, impact, null, road, region, keyword);
+    }
+
+    /**
+     * 按事件类别、级别、影响程度、影响范围、路段与关键字查询已发布预案。
+     */
+    public List<Map<String, Object>> match(String category, String level, String impact, String impactScope,
+                                           String road, String region, String keyword) {
         PlanEvent probe = new PlanEvent();
         probe.setOrgId(support.currentOrgId());
         probe.setCategory(category);
         probe.setLevel(level);
         probe.setImpactDegree(impact);
+        probe.setImpactScope(impactScope);
         probe.setRoad(road);
         probe.setRegion(region);
         probe.setTitle(keyword);
         boolean filtered = StringUtils.hasText(category) || StringUtils.hasText(level)
-                || StringUtils.hasText(impact) || StringUtils.hasText(road)
-                || StringUtils.hasText(region) || StringUtils.hasText(keyword);
+                || StringUtils.hasText(impact) || StringUtils.hasText(impactScope)
+                || StringUtils.hasText(road) || StringUtils.hasText(region) || StringUtils.hasText(keyword);
         return matchForEvent(probe, support.readableOrgIds(), filtered);
     }
 
@@ -798,6 +867,11 @@ public class PlanDocService {
                     && support.split(plan.getImpacts()).contains(event.getImpactDegree())) {
                 score += 10;
             }
+            if (StringUtils.hasText(event.getImpactScope())
+                    && Objects.equals(event.getImpactScope().strip(),
+                    plan.getImpactScope() == null ? null : plan.getImpactScope().strip())) {
+                score += 10;
+            }
             // 路段双向包含：预案路段串里含事件路段，或事件路段串里含预案路段
             if (StringUtils.hasText(event.getRoad())
                     && (contains(plan.getRoads(), event.getRoad()) || contains(event.getRoad(), plan.getRoads()))) {
@@ -811,6 +885,7 @@ public class PlanDocService {
                             || contains(event.getKeywords(), key))
                     .count();
             score += (int) Math.min(15, keywordHits * 3);
+            score = Math.min(100, score);
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("plan", plan);
             row.put("score", score);
