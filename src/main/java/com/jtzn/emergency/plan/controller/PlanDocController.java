@@ -56,7 +56,7 @@ public class PlanDocController {
     }
 
     @GetMapping("/list")
-    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:trace:view')")
+    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:trace:view', 'plan:drill:list', 'plan:drill:edit')")
     public ApiResult<List<PlanDoc>> list(@RequestParam(required = false) String keyword,
                                          @RequestParam(required = false) String category,
                                          @RequestParam(required = false) String eventType,
@@ -66,7 +66,7 @@ public class PlanDocController {
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:doc:edit', 'plan:doc:compose', 'plan:trace:view', 'eval:task:view', 'emg:evaluation:plan:list')")
+    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:doc:edit', 'plan:doc:compose', 'plan:trace:view', 'eval:task:view', 'emg:evaluation:plan:list', 'plan:drill:list', 'plan:drill:edit')")
     public ApiResult<PlanDoc> detail(@PathVariable Long id) {
         return ApiResult.ok(planService.detail(id));
     }

@@ -100,8 +100,13 @@ public class PlanTemplateService {
                 .eq(StringUtils.hasText(eventType), PlanTemplate::getEventType, eventType)
                 .eq(StringUtils.hasText(category), PlanTemplate::getCategory, category)
                 .orderByDesc(PlanTemplate::getUpdateTime));
+        // 多机构视图下一次性批量查询机构名称，避免逐条查询造成 N+1
+        Map<Long, String> orgNames = support.orgNames(rows.stream()
+                .map(PlanTemplate::getOrgId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toCollection(java.util.LinkedHashSet::new)));
         rows.forEach(item -> {
-            item.setOrgName(support.orgName(item.getOrgId()));
+            item.setOrgName(orgNames.get(item.getOrgId()));
             item.setShared(false);
         });
         fillApplyStatus(rows);
