@@ -89,8 +89,8 @@ public class PlanDocController {
 
     @DeleteMapping("/{id}")
     @PreAuthorize("hasAuthority('plan:doc:delete')")
-    public ApiResult<Void> delete(@PathVariable Long id) {
-        planService.delete(id);
+    public ApiResult<Void> delete(@PathVariable Long id, @RequestParam(required = false) String reason) {
+        planService.delete(id, reason);
         return ApiResult.ok();
     }
 

@@ -69,6 +69,7 @@ public class ApprovalEngineService {
             Map.entry("ATTENDANCE_APP", "考勤请假加班审批"),
             Map.entry("DUTY_TRANSFER", "值班转办交办审批"),
             Map.entry("PLAN_DOC", "应急预案审批"),
+            Map.entry("PLAN_TEMPLATE_APPLY", "预案模板使用申请"),
             Map.entry("KNOWLEDGE_DOC", "知识文献审核"),
             Map.entry("STOCK_MOVE", "物资出入库审批"),
             Map.entry("STOCK_CHECK", "物资盘点审批"),

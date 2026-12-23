@@ -3,8 +3,13 @@ package com.jtzn.emergency.plan.controller;
 import com.jtzn.emergency.common.ApiResult;
 import com.jtzn.emergency.exception.ServiceException;
 import com.jtzn.emergency.plan.entity.PlanTemplate;
+import com.jtzn.emergency.plan.entity.PlanTemplateApply;
+import com.jtzn.emergency.plan.entity.PlanTemplateBackup;
 import com.jtzn.emergency.plan.entity.PlanTemplateFeedback;
 import com.jtzn.emergency.plan.entity.PlanTemplateLog;
+import com.jtzn.emergency.plan.entity.PlanTemplateRule;
+import com.jtzn.emergency.plan.service.PlanTemplateApplyService;
+import com.jtzn.emergency.plan.service.PlanTemplateGovernanceService;
 import com.jtzn.emergency.plan.service.PlanTemplateService;
 import jakarta.annotation.Resource;
 import org.springframework.http.HttpHeaders;
@@ -24,9 +29,10 @@ import org.springframework.web.bind.annotation.RestController;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 /**
- * 应急预案模板：维护、发布、停用、留痕与反馈。
+ * 应急预案模板：维护、发布、停用、留痕、反馈、使用申请审批、校验规则与备份恢复。
  */
 @RestController
 @RequestMapping("/emgPlanTemplate")
@@ -34,8 +40,18 @@ public class PlanTemplateController {
 
     @Resource
     private PlanTemplateService planTemplateService;
+    @Resource
+    private PlanTemplateApplyService applyService;
+    @Resource
+    private PlanTemplateGovernanceService governanceService;
 
     public record PublishRequest(LocalDate effectiveDate) {
+    }
+
+    public record ApplyCreateRequest(Long templateId, String applicantUnit, String usageScene, LocalDate validUntil) {
+    }
+
+    public record ValidityUpdateRequest(LocalDate validUntil, String remark) {
     }
 
     @GetMapping("/list")
@@ -53,7 +69,7 @@ public class PlanTemplateController {
      */
     @GetMapping("/link-options")
     @PreAuthorize("hasAnyAuthority('plan:template:create', 'plan:template:edit', 'plan:doc:create', 'plan:doc:edit', 'plan:doc:compose', 'plan:event:generate')")
-    public ApiResult<java.util.Map<String, Object>> linkOptions() {
+    public ApiResult<Map<String, Object>> linkOptions() {
         return ApiResult.ok(planTemplateService.linkOptions());
     }
 
@@ -130,5 +146,124 @@ public class PlanTemplateController {
         planTemplateService.addFeedback(id, request);
         return ApiResult.ok();
     }
-}
 
+    // ------------------------------------------------------------------ 模板使用申请
+
+    @GetMapping("/apply/list")
+    @PreAuthorize("hasAnyAuthority('plan:template:list', 'plan:template:apply', 'plan:template:approve')")
+    public ApiResult<List<PlanTemplateApply>> listApplies(@RequestParam(required = false) String status,
+                                                          @RequestParam(required = false) Long templateId,
+                                                          @RequestParam(required = false) String keyword) {
+        return ApiResult.ok(applyService.list(status, templateId, keyword));
+    }
+
+    @GetMapping("/apply/stats")
+    @PreAuthorize("hasAnyAuthority('plan:template:list', 'plan:template:apply', 'plan:template:approve')")
+    public ApiResult<Map<String, Object>> applyStats() {
+        return ApiResult.ok(applyService.stats());
+    }
+
+    @GetMapping("/apply/{id}")
+    @PreAuthorize("hasAnyAuthority('plan:template:list', 'plan:template:apply', 'plan:template:approve')")
+    public ApiResult<PlanTemplateApply> applyDetail(@PathVariable Long id) {
+        return ApiResult.ok(applyService.detail(id));
+    }
+
+    @PostMapping("/apply")
+    @PreAuthorize("hasAuthority('plan:template:apply')")
+    public ApiResult<Long> createApply(@RequestBody ApplyCreateRequest request) {
+        if (request == null) {
+            throw new ServiceException("请填写模板使用申请内容");
+        }
+        return ApiResult.ok(applyService.create(request.templateId(), request.applicantUnit(),
+                request.usageScene(), request.validUntil()));
+    }
+
+    @PutMapping("/apply/{id}/validity")
+    @PreAuthorize("hasAnyAuthority('plan:template:approve', 'plan:template:publish')")
+    public ApiResult<Void> updateApplyValidity(@PathVariable Long id, @RequestBody ValidityUpdateRequest request) {
+        if (request == null) {
+            throw new ServiceException("请填写新的有效期");
+        }
+        applyService.updateValidity(id, request.validUntil(), request.remark());
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/apply/{id}/withdraw")
+    @PreAuthorize("hasAuthority('plan:template:apply')")
+    public ApiResult<Void> withdrawApply(@PathVariable Long id) {
+        applyService.withdraw(id);
+        return ApiResult.ok();
+    }
+
+    // ------------------------------------------------------------------ 可配置校验规则
+
+    @GetMapping("/rules")
+    @PreAuthorize("hasAnyAuthority('plan:template:list', 'plan:template:create', 'plan:template:edit', 'plan:template:govern')")
+    public ApiResult<List<PlanTemplateRule>> listRules() {
+        return ApiResult.ok(governanceService.listEffectiveRules());
+    }
+
+    @PostMapping("/rules")
+    @PreAuthorize("hasAnyAuthority('plan:template:govern', 'plan:template:publish')")
+    public ApiResult<Long> addRule(@RequestBody PlanTemplateRule request) {
+        if (request != null) {
+            request.setRuleId(null);
+        }
+        return ApiResult.ok(governanceService.saveRule(request));
+    }
+
+    @PutMapping("/rules")
+    @PreAuthorize("hasAnyAuthority('plan:template:govern', 'plan:template:publish')")
+    public ApiResult<Long> editRule(@RequestBody PlanTemplateRule request) {
+        if (request == null || request.getRuleId() == null) {
+            throw new ServiceException("编辑校验规则必须传入规则ID");
+        }
+        return ApiResult.ok(governanceService.saveRule(request));
+    }
+
+    @DeleteMapping("/rules/{ruleId}")
+    @PreAuthorize("hasAnyAuthority('plan:template:govern', 'plan:template:publish')")
+    public ApiResult<Void> deleteRule(@PathVariable Long ruleId) {
+        governanceService.deleteRule(ruleId);
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/{id}/validate")
+    @PreAuthorize("hasAnyAuthority('plan:template:list', 'plan:template:edit', 'plan:template:publish')")
+    public ApiResult<PlanTemplateGovernanceService.ValidationResult> validateTemplate(@PathVariable Long id) {
+        return ApiResult.ok(governanceService.validateById(id));
+    }
+
+    // ------------------------------------------------------------------ 模板备份与恢复
+
+    @GetMapping("/backups")
+    @PreAuthorize("hasAuthority('plan:template:list')")
+    public ApiResult<Map<String, Object>> listBackups(@RequestParam(required = false) Long templateId) {
+        return ApiResult.ok(governanceService.listBackups(templateId));
+    }
+
+    @PostMapping("/{id}/backup")
+    @PreAuthorize("hasAnyAuthority('plan:template:govern', 'plan:template:edit', 'plan:template:publish')")
+    public ApiResult<Long> backupTemplate(@PathVariable Long id) {
+        return ApiResult.ok(governanceService.manualBackup(id));
+    }
+
+    @PostMapping("/backups/{backupId}/restore")
+    @PreAuthorize("hasAnyAuthority('plan:template:govern', 'plan:template:edit')")
+    public ApiResult<Void> restoreBackup(@PathVariable Long backupId) {
+        governanceService.restoreBackup(backupId);
+        return ApiResult.ok();
+    }
+
+    @GetMapping("/backups/{backupId}/download")
+    @PreAuthorize("hasAuthority('plan:template:list')")
+    public ResponseEntity<byte[]> downloadBackup(@PathVariable Long backupId) {
+        PlanTemplateBackup backup = governanceService.getDownloadableBackup(backupId);
+        String filename = "plan-template-backup-" + backup.getBackupId() + ".json";
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(backup.getSnapshotJson().getBytes(StandardCharsets.UTF_8));
+    }
+}

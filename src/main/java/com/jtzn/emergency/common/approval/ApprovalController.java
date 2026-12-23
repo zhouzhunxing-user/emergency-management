@@ -73,6 +73,12 @@ public class ApprovalController {
                     "plan:trace:view",
                     "eval:task:view",
                     "emg:evaluation:plan:list")),
+            Map.entry("PLAN_TEMPLATE_APPLY", List.of(
+                    "plan:template:list",
+                    "plan:template:apply",
+                    "plan:template:approve",
+                    "plan:template:publish",
+                    "plan:doc:create")),
             Map.entry("KNOWLEDGE_DOC", List.of(
                     "resource:knowledge:list",
                     "resource:knowledge:review")),

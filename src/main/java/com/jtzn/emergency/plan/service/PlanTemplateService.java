@@ -63,6 +63,13 @@ public class PlanTemplateService {
     private final com.jtzn.emergency.resource.mapper.ResourceWarehouseMapper warehouseMapper;
     private final com.jtzn.emergency.system.mapper.SysDeptMapper deptMapper;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PlanTemplateGovernanceService governanceService;
+
+    void setGovernanceService(PlanTemplateGovernanceService governanceService) {
+        this.governanceService = governanceService;
+    }
+
     public List<PlanTemplate> list(String keyword, String eventType, String status) {
         String key = keyword == null ? "" : keyword.strip();
         java.util.Set<Long> readable = support.readableOrgIds();
@@ -240,9 +247,7 @@ public class PlanTemplateService {
                 if (!support.hasPermission("plan:template:publish")) {
                     throw new ServiceException("当前账号没有发布模板权限");
                 }
-                if (request.getNodesJson() == null || support.parseList(request.getNodesJson(), PlanNode.class).isEmpty()) {
-                    throw new ServiceException("模板缺少处置流程节点，不能发布");
-                }
+                assertTemplatePublishable(request);
             }
             request.setOrgId(support.currentOrgId());
             // 统一号段发号：原子递增，无需再锁机构行
@@ -261,6 +266,9 @@ public class PlanTemplateService {
             if (publishNow) {
                 writeLog(request, "CREATE", "新增模板并直接发布");
                 writeLog(request, "PUBLISH", "新增模板直接发布生效");
+                if (governanceService != null) {
+                    governanceService.createBackup(request, "AUTO_PUBLISH");
+                }
                 notifyTemplatePublished(request);
             } else {
                 writeLog(request, "CREATE", "新增模板");
@@ -275,9 +283,7 @@ public class PlanTemplateService {
             if (!support.hasPermission("plan:template:publish")) {
                 throw new ServiceException("当前账号没有发布模板权限");
             }
-            if (request.getNodesJson() == null || support.parseList(request.getNodesJson(), PlanNode.class).isEmpty()) {
-                throw new ServiceException("模板缺少处置流程节点，不能发布");
-            }
+            assertTemplatePublishable(request);
         }
         request.setOrgId(entity.getOrgId());
         request.setTemplateCode(entity.getTemplateCode());
@@ -327,6 +333,9 @@ public class PlanTemplateService {
                 writeLog(request, "UPDATE", "修改模板并直接发布，当前版本 " + request.getVersion());
             }
             writeLog(request, "PUBLISH", "修订版本 " + request.getVersion() + " 直接发布生效");
+            if (governanceService != null) {
+                governanceService.createBackup(request, "AUTO_PUBLISH");
+            }
             notifyTemplatePublished(request);
         } else if (wasPublished) {
             writeLog(request, "UPDATE", "模板修改，版本升至 " + request.getVersion() + "，需重新发布后生效");
@@ -345,9 +354,7 @@ public class PlanTemplateService {
         if (!"DRAFT".equals(template.getStatus()) && !"DISABLED".equals(template.getStatus())) {
             throw new ServiceException("仅草稿或已停用模板可发布");
         }
-        if (template.getNodesJson() == null || support.parseList(template.getNodesJson(), PlanNode.class).isEmpty()) {
-            throw new ServiceException("模板缺少处置流程节点，不能发布");
-        }
+        assertTemplatePublishable(template);
         template.setStatus("PUBLISHED");
         template.setEffectiveDate(effectiveDate == null ? LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")) : effectiveDate);
         int updated = templateMapper.update(null, new LambdaUpdateWrapper<PlanTemplate>()
@@ -359,7 +366,20 @@ public class PlanTemplateService {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }
         writeLog(template, "PUBLISH", "发布模板");
+        if (governanceService != null) {
+            governanceService.createBackup(template, "AUTO_PUBLISH");
+        }
         notifyTemplatePublished(template);
+    }
+
+    private void assertTemplatePublishable(PlanTemplate template) {
+        if (governanceService != null) {
+            governanceService.assertPublishable(template, support.currentOrgId());
+            return;
+        }
+        if (template.getNodesJson() == null || support.parseList(template.getNodesJson(), PlanNode.class).isEmpty()) {
+            throw new ServiceException("模板缺少处置流程节点，不能发布");
+        }
     }
 
     private void notifyTemplatePublished(PlanTemplate template) {
@@ -629,6 +649,9 @@ public class PlanTemplateService {
             case "PUBLISH" -> "发布";
             case "DISABLE" -> "停用";
             case "FEEDBACK" -> "反馈";
+            case "BACKUP" -> "备份";
+            case "RESTORE" -> "恢复";
+            case "APPLY_VALIDITY" -> "调整有效期";
             default -> action;
         };
     }

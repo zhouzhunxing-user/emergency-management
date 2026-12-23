@@ -79,6 +79,13 @@ public class PlanDocService {
     @Autowired(required = false)
     private ApprovalEngineService approvalEngineService;
 
+    @Autowired(required = false)
+    private com.jtzn.emergency.system.log.OperationLogRecorder operationLogRecorder;
+
+    void setOperationLogRecorder(com.jtzn.emergency.system.log.OperationLogRecorder operationLogRecorder) {
+        this.operationLogRecorder = operationLogRecorder;
+    }
+
     /**
      * 批量生成请求。
      */
@@ -649,6 +656,11 @@ public class PlanDocService {
 
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long id) {
+        delete(id, null);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long id, String reason) {
         support.assertLocalWrite();
         PlanDoc doc = requireLocal(id);
         if (!"DRAFT".equals(doc.getStatus())) {
@@ -661,6 +673,11 @@ public class PlanDocService {
                 + planMapper.selectCount(new LambdaQueryWrapper<PlanDoc>().eq(PlanDoc::getRevisionOf, id));
         if (refs > 0) {
             throw new ServiceException("该预案已被事件、处置方案、演练或案例引用，不能删除");
+        }
+        String reasonText = StringUtils.hasText(reason) ? reason.strip() : "未填写";
+        if (operationLogRecorder != null) {
+            operationLogRecorder.record("应急预案", "DELETE", "PlanDoc",
+                    "删除预案 [" + doc.getPlanCode() + "] " + doc.getPlanName() + "，原因：" + reasonText + "（已核查无关联引用）");
         }
         versionMapper.delete(new LambdaQueryWrapper<PlanVersion>()
                 .eq(PlanVersion::getPlanId, id));
