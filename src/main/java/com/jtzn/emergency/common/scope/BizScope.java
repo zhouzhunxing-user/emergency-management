@@ -13,8 +13,13 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * 业务数据范围与只读校验的统一入口。
@@ -166,6 +171,37 @@ public class BizScope {
         }
         SysOrg org = orgMapper.selectById(orgId);
         return org == null || org.getOrgName() == null ? "" : org.getOrgName();
+    }
+
+    /**
+     * 批量查询机构名称映射（单次 selectBatchIds，避免 N+1 查询）。
+     *
+     * @param orgIds 机构ID集合
+     * @return orgId -> orgName 映射
+     */
+    public Map<Long, String> orgNames(Collection<Long> orgIds) {
+        Map<Long, String> map = new LinkedHashMap<>();
+        if (orgIds == null || orgIds.isEmpty()) {
+            return map;
+        }
+        Set<Long> validIds = new LinkedHashSet<>();
+        for (Long orgId : orgIds) {
+            if (orgId != null) {
+                validIds.add(orgId);
+            }
+        }
+        if (validIds.isEmpty()) {
+            return map;
+        }
+        List<SysOrg> orgs = orgMapper.selectBatchIds(validIds);
+        if (orgs != null) {
+            for (SysOrg org : orgs) {
+                if (org != null && org.getOrgId() != null) {
+                    map.put(org.getOrgId(), org.getOrgName() == null ? "" : org.getOrgName());
+                }
+            }
+        }
+        return map;
     }
 
     /**

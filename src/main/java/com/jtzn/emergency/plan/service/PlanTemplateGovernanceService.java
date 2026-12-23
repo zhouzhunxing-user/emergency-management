@@ -391,6 +391,7 @@ public class PlanTemplateGovernanceService {
                 .set(PlanTemplate::getKeywords, strNullable(snap.get("keywords")))
                 .set(PlanTemplate::getDescription, strNullable(snap.get("description")))
                 .set(PlanTemplate::getShareScope, strOrDefault(snap.get("shareScope"), template.getShareScope()))
+                .set(PlanTemplate::getStatus, "DRAFT")
                 .set(PlanTemplate::getNodesJson, strNullable(snap.get("nodesJson")))
                 .set(PlanTemplate::getTasksJson, strNullable(snap.get("tasksJson")))
                 .set(PlanTemplate::getResourcesJson, strNullable(snap.get("resourcesJson")))

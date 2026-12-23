@@ -65,16 +65,7 @@ public class PlanSupport {
     }
 
     public Map<Long, String> orgNames(Set<Long> orgIds) {
-        Map<Long, String> map = new LinkedHashMap<>();
-        if (orgIds == null || orgIds.isEmpty()) {
-            return map;
-        }
-        for (Long orgId : orgIds) {
-            if (orgId != null) {
-                map.put(orgId, orgName(orgId));
-            }
-        }
-        return map;
+        return bizScope.orgNames(orgIds);
     }
 
     public boolean hasPermission(String permission) {
