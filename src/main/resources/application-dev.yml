@@ -45,6 +45,17 @@ emergency:
       DISPATCH_PUSH: MOCK
       E_SIGN: MOCK
       CROSS_PROVINCE_SHARE: MOCK
+    # 出站 HTTP 端点示例（LIVE 模式生效；默认 MOCK 不会真实发送，按需取消注释后配置）
+    # endpoints:
+    #   DISPATCH_PUSH:
+    #     url: http://127.0.0.1:9000/open/dispatch/push
+    #     timeout-ms: 5000
+    #     # 可选：配置 app + secret 后自动附加 X-Integration-App / X-Integration-Timestamp / X-Integration-Sign
+    #     app: dispatch-platform
+    #     secret: change-me-secret
+    #     # 可选：附加鉴权请求头，如 Authorization: Bearer xxx
+    #     auth-header: Authorization
+    #     auth-value: Bearer change-me-token
   file:
     # dev 附件写入测试环境 MinIO 的独立桶 emergency-dev，与 test 的 emergency 桶隔离
     storage-type: ${EMERGENCY_FILE_STORAGE:minio}

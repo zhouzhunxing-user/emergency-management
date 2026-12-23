@@ -8,9 +8,11 @@ import com.jtzn.emergency.event.EventClosedEvent;
 import com.jtzn.emergency.event.entity.EventOutcome;
 import com.jtzn.emergency.event.mapper.EventOutcomeMapper;
 import com.jtzn.emergency.exception.ServiceException;
+import com.jtzn.emergency.integration.ExternalCapability;
 import com.jtzn.emergency.integration.pojo.PortResult;
 import com.jtzn.emergency.integration.port.DispatchPushPort;
 import com.jtzn.emergency.integration.service.IntegrationStatusService;
+import com.jtzn.emergency.integration.service.IntegrationSyncLogService;
 import com.jtzn.emergency.plan.entity.PlanCase;
 import com.jtzn.emergency.plan.entity.PlanDisposal;
 import com.jtzn.emergency.plan.entity.PlanDoc;
@@ -46,6 +48,8 @@ import com.jtzn.emergency.resource.mapper.ResourceWarehouseMapper;
 import com.jtzn.emergency.resource.service.ResourceLedgerService;
 import com.jtzn.emergency.system.service.OrgScopeService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -71,6 +75,7 @@ import java.util.Set;
 /**
  * 突发事件匹配预案、生成处置方案、推送协同调度与过程回溯。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class PlanEventService {
@@ -113,6 +118,11 @@ public class PlanEventService {
     private final PlanAttachmentService attachmentService;
     private final com.jtzn.emergency.visualization.mapper.VisualRegionMapper visualRegionMapper;
     private final NamedParameterJdbcTemplate jdbc;
+    private final IntegrationSyncLogService integrationSyncLogService;
+
+    /** 是否开启开发/演示环境模拟外部推送（默认关闭，不改变生产行为） */
+    @Value("${emergency.duty.demo-enabled:false}")
+    private boolean demoEnabled;
 
     public List<PlanEvent> list(String status, String category, String keyword) {
         String key = keyword == null ? "" : keyword.strip();
@@ -150,6 +160,7 @@ public class PlanEventService {
         result.put("localCount", localCount);
         result.put("childCount", childCount);
         result.put("includeChildren", support.includeChildren());
+        result.put("demoEnabled", demoEnabled);
         return result;
     }
 
@@ -325,7 +336,11 @@ public class PlanEventService {
     }
 
     /**
-     * 外部系统推送事件：按外部事件编号去重，重复推送按更新处理。
+     * 外部系统推送事件：按外部事件编号去重，首次入库后自动尝试匹配并生成处置方案初稿；
+     * 重复推送仅在事件仍为 PENDING 且无方案时补生成，绝不覆盖值班员已修改或已推送的方案。
+     * <p>
+     * 注意：本方法走外部签名认证，没有登录用户 JWT 上下文，严禁调用依赖登录态的
+     * {@code support.assertLocalWrite()}、{@code support.readableOrgIds()}、{@code support.userName()}。
      *
      * @param request 外部事件，orgId 与 externalEventNo 必填
      * @return 事件ID
@@ -362,6 +377,10 @@ public class PlanEventService {
             eventMapper.updateById(existing);
             addLog(existing, "PUSH_UPDATE", "外部事件更新",
                     "外部编号 " + request.getExternalEventNo() + "，来源 " + safe(request.getSourceSystem()), "上游系统");
+            // 仅当仍待生成方案且确实没有方案时，才尝试补生成初稿；已生成/已推送/处置中绝不覆盖
+            if ("PENDING".equals(existing.getStatus()) && disposalByEvent(existing.getEventId()) == null) {
+                autoGenerateForExternal(existing);
+            }
             return existing.getEventId();
         }
         request.setEventId(null);
@@ -379,7 +398,69 @@ public class PlanEventService {
         addLog(request, "REPORT", "事件上报",
                 "来源：外部推送（" + safe(request.getSourceSystem()) + "），外部编号 " + request.getExternalEventNo(),
                 "上游系统");
+        autoGenerateForExternal(request);
         return request.getEventId();
+    }
+
+    /**
+     * 开发/演示环境模拟外部推送：复用真实入站逻辑（自动生成初稿 + 站内提醒），并写入 SIMULATED 来源的同步日志。
+     *
+     * @param request 可选的事件信息，为空时全部使用演示默认值
+     * @return 模拟推送结果摘要
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> simulateExternalPush(PlanEvent request) {
+        if (!demoEnabled) {
+            throw new ServiceException("当前环境未开启模拟外部推送");
+        }
+        support.assertLocalWrite();
+        PlanEvent external = request == null ? new PlanEvent() : request;
+        String stamp = LocalDateTime.now(BUSINESS_ZONE).format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
+        external.setOrgId(support.currentOrgId());
+        if (!StringUtils.hasText(external.getExternalEventNo())) {
+            external.setExternalEventNo("EXT-SIM-" + stamp + "-"
+                    + String.format("%03d", java.util.concurrent.ThreadLocalRandom.current().nextInt(1000)));
+        }
+        if (!StringUtils.hasText(external.getCategory())) {
+            external.setCategory("交通事故");
+        }
+        if (!StringUtils.hasText(external.getTitle())) {
+            external.setTitle("模拟外部推送：G4京港澳高速发生" + external.getCategory());
+        }
+        if (!StringUtils.hasText(external.getLevel())) {
+            external.setLevel("Ⅲ级");
+        }
+        if (!StringUtils.hasText(external.getImpactDegree())) {
+            external.setImpactDegree("较严重");
+        }
+        if (!StringUtils.hasText(external.getImpactScope())) {
+            external.setImpactScope("点位级");
+        }
+        if (!StringUtils.hasText(external.getSourceSystem())) {
+            external.setSourceSystem("外部监测预警平台（模拟）");
+        }
+        Long eventId = pushExternal(external);
+        integrationSyncLogService.record(ExternalCapability.EVENT_PUSH, "SIM-" + stamp, 1, 1, 0,
+                "SUCCESS", "开发/演示环境模拟外部事件推送", null, external.getOrgId(),
+                IntegrationSyncLogService.SOURCE_SIMULATED);
+        PlanEvent saved = eventMapper.selectById(eventId);
+        if (saved == null) {
+            saved = external;
+        }
+        PlanDisposal disposal = disposalByEvent(eventId);
+        boolean autoGenerated = disposal != null && "DRAFT".equals(disposal.getStatus());
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("eventId", eventId);
+        result.put("eventNo", saved.getEventNo());
+        result.put("externalEventNo", saved.getExternalEventNo());
+        result.put("status", saved.getStatus());
+        result.put("autoGenerated", autoGenerated);
+        result.put("disposalId", disposal == null ? null : disposal.getDisposalId());
+        result.put("disposalNo", disposal == null ? null : disposal.getDisposalNo());
+        result.put("message", autoGenerated
+                ? "已模拟外部推送，系统已自动生成处置方案初稿（" + disposal.getDisposalNo() + "），请核对确认后推送协同调度"
+                : "已模拟外部推送，暂未自动匹配到本机构已发布预案或模板，请人工定级并生成处置方案");
+        return result;
     }
 
     /**
@@ -456,6 +537,28 @@ public class PlanEventService {
         if (!support.readableOrgIds().contains(event.getOrgId())) {
             throw new ServiceException("事件不存在或无权查看");
         }
+        int[] excludedOut = new int[1];
+        List<Map<String, Object>> candidates = buildCandidates(event, excludedOut);
+        List<Map<String, Object>> matchedPlans = planDocService.matchForEvent(event);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("event", event);
+        result.put("candidates", candidates);
+        result.put("excluded", excludedOut[0]);
+        result.put("plans", matchedPlans);
+        return result;
+    }
+
+    /**
+     * 按事件属性匹配本机构已发布预案与本机构已发布模板并排序。
+     * <p>
+     * 不依赖登录态，供人工匹配与外部事件自动生成初稿共用：
+     * 本机构已发布预案优先于本机构已发布模板 → 非总体预案优先于总体预案 → 分值降序 → 点位级现场处置方案优先于专项预案。
+     *
+     * @param event       事件
+     * @param excludedOut 输出参数：因适用级别不含当前事件级别而排除的候选数量
+     * @return 排好序的候选列表
+     */
+    private List<Map<String, Object>> buildCandidates(PlanEvent event, int[] excludedOut) {
         List<Map<String, Object>> candidates = new ArrayList<>();
         int excluded = 0;
 
@@ -583,12 +686,8 @@ public class PlanEventService {
             return 0;
         });
 
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("event", event);
-        result.put("candidates", candidates);
-        result.put("excluded", excluded);
-        result.put("plans", matchedPlans);
-        return result;
+        excludedOut[0] = excluded;
+        return candidates;
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -614,7 +713,20 @@ public class PlanEventService {
         if (orgMapper.lockDutyConfiguration(event.getOrgId()) == null) {
             throw new ServiceException("事件归属机构不存在");
         }
+        return generateInternal(event, planId, templateId, support.userName());
+    }
 
+    /**
+     * 基于所选已发布预案（优先）或已发布模板生成处置方案，不依赖登录态，供人工生成与外部自动生成共用。
+     *
+     * @param event        事件
+     * @param planId       预案ID，优先
+     * @param templateId   模板ID
+     * @param operatorName 操作人名称（写入方案编制人与事件日志）
+     * @return 处置方案ID
+     */
+    private Long generateInternal(PlanEvent event, Long planId, Long templateId, String operatorName) {
+        Long eventId = event.getEventId();
         List<PlanNode> nodes;
         List<PlanTask> tasks;
         List<PlanResourceRef> refs;
@@ -670,7 +782,7 @@ public class PlanEventService {
         disposal.setPlanId(resolvedPlanId);
         disposal.setPlanVersion(version);
         disposal.setStatus("DRAFT");
-        disposal.setCreatedByName(support.userName());
+        disposal.setCreatedByName(operatorName);
         disposal.setNodesJson(support.toJson(toNodeMaps(nodes)));
         disposal.setTasksJson(support.toJson(toTaskMaps(tasks)));
         disposal.setResourcesJson(support.toJson(matchResources(event.getOrgId(), refs)));
@@ -693,8 +805,64 @@ public class PlanEventService {
                 "匹配" + sourceDesc + "，带入 " + nodes.size() + " 个节点、"
                         + tasks.size() + " 项任务，关联人员 " + support.parseMapList(disposal.getStaffJson()).size()
                         + " 名、物资 " + support.parseMapList(disposal.getResourcesJson()).size() + " 项",
-                support.userName());
+                operatorName);
         return disposal.getDisposalId();
+    }
+
+    /**
+     * 外部事件入站后自动匹配并生成处置方案初稿，同时投递站内提醒。
+     * <p>
+     * 运行在外部签名认证链路中，没有登录用户上下文，因此全部使用显式机构ID与系统操作人名称。
+     *
+     * @param event 已入库的事件
+     */
+    private void autoGenerateForExternal(PlanEvent event) {
+        List<Map<String, Object>> candidates = buildCandidates(event, new int[1]);
+        if (!candidates.isEmpty()) {
+            Map<String, Object> first = candidates.get(0);
+            Long planId = parseLong(first.get("planId"));
+            Long templateId = parseLong(first.get("templateId"));
+            String sourceType = safe(first.get("sourceType"));
+            String sourceName = ("PLAN".equals(sourceType) ? "预案“" : "模板“") + safe(first.get("name")) + "”";
+            Long disposalId = generateInternal(event, planId, templateId, "系统自动生成");
+            PlanDisposal disposal = disposalMapper.selectById(disposalId);
+            String disposalNo = disposal == null ? "" : safe(disposal.getDisposalNo());
+            Map<String, String> vars = support.vars(
+                    "orgName", safe(support.orgName(event.getOrgId())),
+                    "title", safe(event.getTitle()),
+                    "eventNo", safe(event.getEventNo()),
+                    "category", safe(event.getCategory()),
+                    "level", StringUtils.hasText(event.getLevel()) ? event.getLevel() : "待定级",
+                    "sourceName", sourceName,
+                    "disposalNo", disposalNo);
+            try {
+                support.notifyByPermissions(event.getOrgId(), "PLAN_EVENT_DISPOSAL_READY",
+                        List.of("plan:event:push", "plan:event:generate"),
+                        "PLAN_EVENT", event.getEventId(),
+                        "/plan/generate?eventId=" + event.getEventId(),
+                        "PLAN_EVENT_DISPOSAL_READY:" + event.getEventId(), vars);
+            } catch (RuntimeException ex) {
+                log.warn("外部事件 {} 自动生成方案后投递站内提醒失败：{}", event.getEventId(), ex.getMessage());
+            }
+            return;
+        }
+        addLog(event, "AUTO_MATCH_EMPTY", "自动匹配未命中",
+                "未命中本机构已发布预案或模板，事件保留为待生成方案，等待人工定级并生成处置方案", "系统自动生成");
+        Map<String, String> vars = support.vars(
+                "orgName", safe(support.orgName(event.getOrgId())),
+                "title", safe(event.getTitle()),
+                "eventNo", safe(event.getEventNo()),
+                "category", safe(event.getCategory()),
+                "level", StringUtils.hasText(event.getLevel()) ? event.getLevel() : "待定级");
+        try {
+            support.notifyByPermissions(event.getOrgId(), "PLAN_EVENT_PENDING_HANDLE",
+                    List.of("plan:event:confirm", "plan:event:generate", "plan:event:push"),
+                    "PLAN_EVENT", event.getEventId(),
+                    "/plan/generate?eventId=" + event.getEventId(),
+                    "PLAN_EVENT_PENDING_HANDLE:" + event.getEventId(), vars);
+        } catch (RuntimeException ex) {
+            log.warn("外部事件 {} 未命中预案时投递站内提醒失败：{}", event.getEventId(), ex.getMessage());
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -862,14 +1030,11 @@ public class PlanEventService {
             adjust(disposal.getDisposalId(), note);
             disposal = requireDisposal(disposal.getDisposalId());
         }
-        List<Map<String, Object>> nodes = support.parseMapList(disposal.getNodesJson());
-        List<Map<String, Object>> tasks = support.parseMapList(disposal.getTasksJson());
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("eventNo", event.getEventNo());
-        payload.put("title", event.getTitle());
-        payload.put("level", event.getLevel());
-        payload.put("taskCount", tasks.size());
-        payload.put("nodeCount", nodes.size());
+        String operator = support.userName();
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
+        Map<String, Object> payload = buildPushPayload(event, disposal, operator, now);
+        int nodeCount = ((List<?>) payload.get("nodes")).size();
+        int taskCount = ((List<?>) payload.get("tasks")).size();
         // P-11：先占用人员并校验可用性，再调外部派单；外推失败随事务回滚占用，杜绝「外部已派单、本系统未推送」
         occupyDisposalStaff(event, disposal);
         PortResult portResult = dispatchPushPort.push(disposal.getDisposalId(), payload);
@@ -877,12 +1042,11 @@ public class PlanEventService {
             throw new ServiceException("推送失败：" + portResult.message());
         }
         String receipt = portResult.message();
-        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         disposal.setStatus("PUSHED");
         disposal.setPushedAt(now);
         disposal.setPushTarget(PUSH_TARGET);
-        disposal.setPushTasks(tasks.size());
-        disposal.setPushNodes(nodes.size());
+        disposal.setPushTasks(taskCount);
+        disposal.setPushNodes(nodeCount);
         disposal.setReceipt(receipt);
         disposalMapper.updateById(disposal);
 
@@ -891,12 +1055,13 @@ public class PlanEventService {
         push.setEventId(eventId);
         push.setDisposalId(disposal.getDisposalId());
         push.setTarget(PUSH_TARGET);
-        push.setTasks(tasks.size());
-        push.setNodes(nodes.size());
-        push.setOperator(support.userName());
+        push.setTasks(taskCount);
+        push.setNodes(nodeCount);
+        push.setOperator(operator);
         push.setPushTime(now);
         push.setStatus(portResult.result());
         push.setReceipt(receipt);
+        push.setPayloadJson(support.toJson(payload));
         pushMapper.insert(push);
 
         event.setStatus("PUSHED");
@@ -905,6 +1070,103 @@ public class PlanEventService {
         eventMapper.updateById(event);
         addLog(event, "PUSH", "推送协同调度", receipt, "系统");
         return receipt;
+    }
+
+    /**
+     * 构造推送协同指挥调度的完整结构化方案报文。
+     *
+     * @param event    事件
+     * @param disposal 处置方案
+     * @param operator 推送确认人（当前值班操作人）
+     * @param pushedAt 推送时间（北京时间）
+     * @return 完整结构化报文
+     */
+    private Map<String, Object> buildPushPayload(PlanEvent event, PlanDisposal disposal,
+                                                 String operator, LocalDateTime pushedAt) {
+        List<Map<String, Object>> nodes = support.parseMapList(disposal.getNodesJson());
+        List<Map<String, Object>> tasks = support.parseMapList(disposal.getTasksJson());
+        List<Map<String, Object>> staff = support.parseMapList(disposal.getStaffJson());
+        List<Map<String, Object>> resources = support.parseMapList(disposal.getResourcesJson());
+        List<Map<String, Object>> adjustments = support.parseMapList(disposal.getAdjustmentsJson());
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("schemaVersion", "1.0");
+        payload.put("disposalId", disposal.getDisposalId());
+        payload.put("disposalNo", disposal.getDisposalNo());
+        payload.put("eventId", event.getEventId());
+        payload.put("eventNo", event.getEventNo());
+        payload.put("externalEventNo", event.getExternalEventNo());
+        payload.put("orgId", event.getOrgId());
+        payload.put("orgName", support.orgName(event.getOrgId()));
+        payload.put("confirmedBy", operator);
+        payload.put("pushedAt", pushedAt == null ? null : pushedAt.format(DATE_TIME_FMT));
+        payload.put("taskCount", tasks.size());
+        payload.put("nodeCount", nodes.size());
+        payload.put("staffCount", staff.size());
+        payload.put("resourceCount", resources.size());
+
+        Map<String, Object> eventInfo = new LinkedHashMap<>();
+        eventInfo.put("title", event.getTitle());
+        eventInfo.put("category", event.getCategory());
+        eventInfo.put("eventType", event.getEventType());
+        eventInfo.put("level", event.getLevel());
+        eventInfo.put("impactDegree", event.getImpactDegree());
+        eventInfo.put("impactScope", event.getImpactScope());
+        eventInfo.put("road", event.getRoad());
+        eventInfo.put("direction", event.getDirection());
+        eventInfo.put("region", event.getRegion());
+        eventInfo.put("location", event.getLocation());
+        eventInfo.put("longitude", event.getLongitude());
+        eventInfo.put("latitude", event.getLatitude());
+        eventInfo.put("occurredAt", event.getOccurredAt() == null ? null : event.getOccurredAt().format(DATE_TIME_FMT));
+        eventInfo.put("reportedAt", event.getReportedAt() == null ? null : event.getReportedAt().format(DATE_TIME_FMT));
+        eventInfo.put("sourceType", event.getSourceType());
+        eventInfo.put("sourceSystem", event.getSourceSystem());
+        eventInfo.put("description", event.getDescription());
+        eventInfo.put("casualties", event.getCasualties());
+        eventInfo.put("weather", event.getWeather());
+        eventInfo.put("vehicles", event.getVehicles());
+        payload.put("event", eventInfo);
+
+        Long planId = disposal.getPlanId();
+        Long templateId = disposal.getTemplateId();
+        String sourceType;
+        String code = null;
+        String name = null;
+        String planCategory = null;
+        if (planId != null) {
+            sourceType = "PLAN";
+            PlanDoc plan = planDocService.require(planId);
+            code = plan.getPlanCode();
+            name = plan.getPlanName();
+            planCategory = plan.getCategory();
+        } else if (templateId != null) {
+            sourceType = "TEMPLATE";
+            PlanTemplate template = templateMapper.selectById(templateId);
+            if (template != null) {
+                code = template.getTemplateCode();
+                name = template.getTemplateName();
+                planCategory = template.getCategory();
+            }
+        } else {
+            sourceType = null;
+        }
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("sourceType", sourceType);
+        source.put("planId", planId);
+        source.put("templateId", templateId);
+        source.put("code", code);
+        source.put("name", name);
+        source.put("planCategory", planCategory);
+        source.put("version", disposal.getPlanVersion());
+        payload.put("source", source);
+
+        payload.put("nodes", nodes);
+        payload.put("tasks", tasks);
+        payload.put("staff", staff);
+        payload.put("resources", resources);
+        payload.put("adjustments", adjustments);
+        return payload;
     }
 
     @Transactional(rollbackFor = Exception.class)

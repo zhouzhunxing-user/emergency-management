@@ -33,4 +33,6 @@ public class PlanPush extends BaseEntity {
     private LocalDateTime pushTime;
     private String status;
     private String receipt;
+    /** 推送完整 JSON 报文，供事件详情返回给前端预览 */
+    private String payloadJson;
 }

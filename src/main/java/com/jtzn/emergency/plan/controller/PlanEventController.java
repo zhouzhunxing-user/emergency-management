@@ -102,6 +102,18 @@ public class PlanEventController {
         return ApiResult.ok(eventService.create(request));
     }
 
+    /**
+     * 开发/演示环境模拟外部推送：复用外部事件入站与自动生成初稿逻辑。
+     *
+     * @param request 可选的事件信息，为空时使用演示默认值
+     * @return 模拟推送结果摘要
+     */
+    @PostMapping("/simulate-external-push")
+    @PreAuthorize("hasAuthority('plan:event:create')")
+    public ApiResult<Map<String, Object>> simulateExternalPush(@RequestBody(required = false) PlanEvent request) {
+        return ApiResult.ok(eventService.simulateExternalPush(request));
+    }
+
     @PutMapping("/{id}")
     @PreAuthorize("hasAnyAuthority('plan:event:create', 'plan:event:confirm', 'plan:event:generate')")
     public ApiResult<Void> edit(@PathVariable Long id, @RequestBody PlanEvent request) {

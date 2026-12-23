@@ -33,6 +33,9 @@ public class IntegrationProperties {
     /** 出站能力模式：能力编码 → MOCK/LIVE */
     private Map<String, String> modes = new LinkedHashMap<>();
 
+    /** 出站能力 HTTP 端点：能力编码 → 目标地址与鉴权/签名配置 */
+    private Map<String, Endpoint> endpoints = new LinkedHashMap<>();
+
     /** 推送时间戳允许偏差（分钟） */
     private int signatureSkewMinutes = 5;
 
@@ -61,6 +64,20 @@ public class IntegrationProperties {
     }
 
     /**
+     * 读取出站能力端点配置，兼容大写与小写键名。
+     *
+     * @param capability 能力
+     * @return 端点配置，未配置时为 null
+     */
+    public Endpoint endpointOf(ExternalCapability capability) {
+        Endpoint endpoint = endpoints.get(capability.name());
+        if (endpoint == null) {
+            endpoint = endpoints.get(capability.name().toLowerCase(Locale.ROOT));
+        }
+        return endpoint;
+    }
+
+    /**
      * 是否为真实接入模式。
      *
      * @param capability 能力
@@ -84,5 +101,30 @@ public class IntegrationProperties {
 
         /** 允许推送的能力编码；为空表示不限 */
         private List<String> capabilities = new ArrayList<>();
+    }
+
+    /**
+     * 出站能力 HTTP 端点配置。
+     */
+    @Data
+    public static class Endpoint {
+
+        /** 目标 HTTP POST 地址 */
+        private String url;
+
+        /** 超时毫秒，运行时收敛在 1000..30000 */
+        private int timeoutMs = 5000;
+
+        /** 可选：出站签名应用标识，非空且 secret 非空时附加 X-Integration-* 签名头 */
+        private String app;
+
+        /** 可选：出站签名密钥 */
+        private String secret;
+
+        /** 可选：鉴权请求头名称，如 Authorization */
+        private String authHeader;
+
+        /** 可选：鉴权请求头值，如 Bearer xxx */
+        private String authValue;
     }
 }
