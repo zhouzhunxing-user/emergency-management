@@ -396,13 +396,7 @@ public class EvalTaskService {
                     .eq(PlanEvent::getStatus, "CLOSED")
                     .eq(PlanEvent::getIsHistory, 0)
                     .orderByDesc(PlanEvent::getClosedAt));
-            Set<Long> confirmedOutcomeEventIds = closedEvents.isEmpty() ? Set.of()
-                    : outcomeMapper.selectList(new LambdaQueryWrapper<EventOutcome>()
-                            .in(EventOutcome::getEventId, closedEvents.stream().map(PlanEvent::getEventId).toList())
-                            .eq(EventOutcome::getConfirmed, 1)).stream()
-                    .map(EventOutcome::getEventId).collect(Collectors.toSet());
             closedEvents.stream()
-                    .filter(item -> confirmedOutcomeEventIds.contains(item.getEventId()))
                     .filter(item -> evaluatedEventIds.isEmpty() || !evaluatedEventIds.contains(item.getEventId()))
                     .filter(item -> key.isEmpty() || contains(item.getTitle(), key)
                             || contains(item.getEventNo(), key))
@@ -569,13 +563,7 @@ public class EvalTaskService {
                 throw new ServiceException("事件不存在或不属于本机构");
             }
             if (!"CLOSED".equals(event.getStatus())) {
-                throw new ServiceException("仅已闭环事件可补建评估任务");
-            }
-            EventOutcome outcome = outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
-                    .eq(EventOutcome::getEventId, event.getEventId())
-                    .last("LIMIT 1"));
-            if (outcome == null || !Integer.valueOf(1).equals(outcome.getConfirmed())) {
-                throw new ServiceException("该事件处置结果尚未确认，请先确认处置结果再创建评估任务");
+                throw new ServiceException("仅已闭环事件可发起评估任务");
             }
             long exists = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
                     .eq(EvalTask::getEventId, event.getEventId())
@@ -596,6 +584,22 @@ public class EvalTaskService {
             taskMapper.insert(task);
             initializeScores(task);
             notifyCreated(task);
+            // 同步补齐另一类事件评估任务（处置效果 <-> 灾害损失），保证三处事件评估视图一致
+            String siblingType = "EFFECT".equals(request.evalType()) ? "LOSS" : "EFFECT";
+            long siblingExists = taskMapper.selectCount(new LambdaQueryWrapper<EvalTask>()
+                    .eq(EvalTask::getEventId, event.getEventId())
+                    .eq(EvalTask::getEvalType, siblingType)
+                    .ne(EvalTask::getStatus, "CANCELLED"));
+            if (siblingExists == 0) {
+                EvalTask sibling = newTask(siblingType, orgId, "EVENT", event.getEventId(), event.getTitle(),
+                        eventPeriod(event), null, event.getEventId(), deadline, setting);
+                sibling.setTitle(truncate(TYPE_LABELS.get(siblingType) + " · " + event.getTitle(), 200));
+                sibling.setEvaluatorId(bizScope.userId());
+                sibling.setEvaluatorName(userName());
+                taskMapper.insert(sibling);
+                initializeScores(sibling);
+                notifyCreated(sibling);
+            }
             return task.getTaskId();
         }
         Long orgId = bizScope.currentOrgId();
@@ -658,11 +662,6 @@ public class EvalTaskService {
     public void createEventTasks(Long eventId) {
         PlanEvent event = eventMapper.selectById(eventId);
         if (event == null) {
-            return;
-        }
-        EventOutcome outcome = outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
-                .eq(EventOutcome::getEventId, eventId).last("LIMIT 1"));
-        if (outcome == null || !Integer.valueOf(1).equals(outcome.getConfirmed())) {
             return;
         }
         EvalSetting setting = settingOf(event.getOrgId());
