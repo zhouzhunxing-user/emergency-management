@@ -1865,15 +1865,14 @@ public class PlanEventService {
             csv.writeLine("适用级别/事件级别", com.jtzn.emergency.common.export.CsvExportUtils.safe(plan.getLevels()),
                     com.jtzn.emergency.common.export.CsvExportUtils.safe(planCase.getLevel()));
             csv.writeLine("");
-            csv.writeLine("序号", "预案流程节点", "预案责任岗位", "案例处置步骤", "案例时间", "案例处置动作", "差异结论");
+            csv.writeLine("序号", "预案流程节点", "预案责任岗位", "案例处置步骤", "案例时间", "案例处置动作");
             for (Map<String, Object> row : rows) {
                 csv.writeLine(String.valueOf(row.get("no")),
                         com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("planName")),
                         com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("planOwner")),
                         com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("caseName")),
                         com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("caseTime")),
-                        com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("caseAction")),
-                        com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("diff")));
+                        com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("caseAction")));
             }
             csv.writeLine("");
             csv.writeLine("维度", "预案配置", "案例实际");
