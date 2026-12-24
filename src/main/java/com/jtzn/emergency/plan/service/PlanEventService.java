@@ -447,7 +447,7 @@ public class PlanEventService {
         }
         Long eventId = pushExternal(external);
         integrationSyncLogService.record(ExternalCapability.EVENT_PUSH, "SIM-" + stamp, 1, 1, 0,
-                "SUCCESS", "开发/演示环境模拟外部事件推送", null, external.getOrgId(),
+                "SUCCESS", "联调环境模拟外部事件推送", null, external.getOrgId(),
                 IntegrationSyncLogService.SOURCE_SIMULATED);
         PlanEvent saved = eventMapper.selectById(eventId);
         if (saved == null) {
@@ -594,6 +594,7 @@ public class PlanEventService {
             row.put("planId", plan.getPlanId());
             row.put("templateId", plan.getTemplateId());
             row.put("name", plan.getPlanName());
+            row.put("category", plan.getCategory());
             row.put("code", plan.getPlanCode());
             row.put("version", plan.getVersion());
             row.put("eventType", plan.getEventType());
@@ -651,6 +652,7 @@ public class PlanEventService {
             row.put("planId", null);
             row.put("templateId", template.getTemplateId());
             row.put("name", template.getTemplateName());
+            row.put("category", template.getCategory());
             row.put("code", template.getTemplateCode());
             row.put("version", template.getVersion());
             row.put("eventType", template.getEventType());

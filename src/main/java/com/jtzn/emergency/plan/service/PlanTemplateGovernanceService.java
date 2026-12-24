@@ -105,12 +105,6 @@ public class PlanTemplateGovernanceService {
         int enabled = request.getEnabled() == null ? 1 : (request.getEnabled() == 0 ? 0 : 1);
         String desc = StringUtils.hasText(request.getDescription()) ? request.getDescription().strip() : null;
 
-        if (!StringUtils.hasText(ruleCode) || ruleCode.length() > 50) {
-            throw new ServiceException("请填写 1~50 字的规则编码");
-        }
-        if (!StringUtils.hasText(ruleName) || ruleName.length() > 120) {
-            throw new ServiceException("请填写 1~120 字的规则名称");
-        }
         if (!VALID_RULE_TYPES.contains(ruleType)) {
             throw new ServiceException("不支持的校验规则类型：" + ruleType);
         }
@@ -125,6 +119,27 @@ public class PlanTemplateGovernanceService {
         }
 
         Long localOrgId = support.currentOrgId();
+        if (request.getRuleId() == null) {
+            if (!StringUtils.hasText(ruleCode)) {
+                String base = "RULE_" + ruleType + "_" + (System.currentTimeMillis() % 1_000_000);
+                ruleCode = base;
+                int suffix = 1;
+                while (ruleMapper.selectOne(new LambdaQueryWrapper<PlanTemplateRule>()
+                        .eq(PlanTemplateRule::getOrgId, localOrgId)
+                        .eq(PlanTemplateRule::getRuleCode, ruleCode)
+                        .last("LIMIT 1")) != null) {
+                    String candidate = base + "_" + suffix++;
+                    ruleCode = candidate.length() > 50 ? candidate.substring(0, 50) : candidate;
+                }
+            } else if (ruleCode.length() > 50) {
+                throw new ServiceException("规则编码不能超过 50 字");
+            }
+        } else if (!StringUtils.hasText(ruleCode) || ruleCode.length() > 50) {
+            throw new ServiceException("请填写 1~50 字的规则编码");
+        }
+        if (!StringUtils.hasText(ruleName) || ruleName.length() > 120) {
+            throw new ServiceException("请填写 1~120 字的规则名称");
+        }
         if (request.getRuleId() != null) {
             PlanTemplateRule existing = ruleMapper.selectById(request.getRuleId());
             if (existing == null) {

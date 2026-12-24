@@ -100,17 +100,11 @@ public class PlanTemplateApplyService {
         if (templateId == null) {
             throw new ServiceException("请选择需要申请使用的预案模板");
         }
-        if (!StringUtils.hasText(applicantUnit)) {
-            throw new ServiceException("请填写申请单位");
-        }
-        String cleanUnit = applicantUnit.strip();
-        if (cleanUnit.length() > 150) {
-            throw new ServiceException("申请单位不能超过 150 字");
-        }
-        if (!StringUtils.hasText(usageScene)) {
-            throw new ServiceException("请填写使用场景说明");
-        }
-        String cleanScene = usageScene.strip();
+        Long localOrgId = support.currentOrgId();
+        // 申请单位统一取服务端当前登录机构，不信任前端传入值，防伪造单位名
+        String orgName = support.orgName(localOrgId);
+        String cleanUnit = StringUtils.hasText(orgName) ? orgName.strip() : "本机构";
+        String cleanScene = StringUtils.hasText(usageScene) ? usageScene.strip() : "";
         if (cleanScene.length() > 300) {
             throw new ServiceException("使用场景说明不能超过 300 字");
         }
@@ -120,7 +114,6 @@ public class PlanTemplateApplyService {
         }
 
         PlanTemplate template = templateMapper.selectById(templateId);
-        Long localOrgId = support.currentOrgId();
         // 模板彻底机构隔离：仅允许对本机构自有且已发布的模板发起使用申请
         if (template == null || !Objects.equals(localOrgId, template.getOrgId())) {
             throw new ServiceException("目标预案模板不存在或当前机构无权访问");
@@ -140,8 +133,9 @@ public class PlanTemplateApplyService {
         apply.setApplicantName(support.userName());
         apply.setApplicantUnitCipher(crypto.encrypt(cleanUnit));
         apply.setApplicantUnitMask(crypto.maskText(cleanUnit, 120));
-        apply.setUsageSceneCipher(crypto.encrypt(cleanScene));
-        apply.setUsageSceneMask(crypto.maskText(cleanScene, 200));
+        // 数据库列 usage_scene_cipher / usage_scene_mask 为 NOT NULL，未填写时落空串
+        apply.setUsageSceneCipher(cleanScene.isEmpty() ? "" : crypto.encrypt(cleanScene));
+        apply.setUsageSceneMask(cleanScene.isEmpty() ? "" : crypto.maskText(cleanScene, 200));
         apply.setValidUntil(validUntil);
         apply.setStatus("PENDING");
         applyMapper.insert(apply);

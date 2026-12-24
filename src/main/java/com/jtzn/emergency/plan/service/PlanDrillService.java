@@ -272,9 +272,6 @@ public class PlanDrillService {
             if (!StringUtils.hasText(rectifyOwner)) {
                 throw new ServiceException("形成整改项时请填写整改责任人");
             }
-            if (rectifyDueDate == null) {
-                throw new ServiceException("形成整改项时请填写整改期限");
-            }
             finalRectifyStatus = "PENDING";
             finalRectifyOwner = rectifyOwner.strip();
             if (finalRectifyOwner.length() > 100) {
@@ -328,10 +325,7 @@ public class PlanDrillService {
         if (!"PENDING".equals(drill.getRectifyStatus())) {
             throw new ServiceException("当前记录不处于待整改状态");
         }
-        if (!StringUtils.hasText(rectifyNote)) {
-            throw new ServiceException("请填写整改完成说明");
-        }
-        String cleanNote = rectifyNote.strip();
+        String cleanNote = StringUtils.hasText(rectifyNote) ? rectifyNote.strip() : "已完成整改";
         if (cleanNote.length() > 500) {
             throw new ServiceException("整改完成说明不能超过 500 字");
         }

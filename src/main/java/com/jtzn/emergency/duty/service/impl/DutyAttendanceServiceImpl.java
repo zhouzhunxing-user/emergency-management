@@ -92,10 +92,10 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
     @Transactional(rollbackFor = Exception.class)
     public int generateDemo(LocalDate date) {
         if (!canGenerateDemo()) {
-            throw new AccessDeniedException("当前环境或权限不允许生成演示考勤");
+            throw new AccessDeniedException("当前环境或权限不允许生成模拟考勤");
         }
         if (date.isAfter(LocalDate.now(BUSINESS_ZONE))) {
-            throw new ServiceException("不能生成未来日期的演示考勤");
+            throw new ServiceException("不能生成未来日期的模拟考勤");
         }
         Long orgId = currentOrgId();
         List<DutyAttendanceVO> existing = loadPeriod(date, date, null);
@@ -452,7 +452,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
             throw new ServiceException("记录ID为空");
         }
         if (record.getRecordId().toUpperCase(java.util.Locale.ROOT).startsWith("DEMO-DUTY-")) {
-            throw new ServiceException("外部记录不能使用演示编号");
+            throw new ServiceException("外部记录不能使用模拟编号");
         }
         if (!StringUtils.hasText(record.getEmployeeNo())) {
             throw new ServiceException("外部工号为空");
@@ -494,7 +494,7 @@ public class DutyAttendanceServiceImpl implements DutyAttendanceService {
             throw new ServiceException("外部考勤流水号已被其他机构使用，禁止跨机构覆盖");
         }
         if (entity != null && "DEMO".equals(entity.getDataSource())) {
-            throw new ServiceException("外部记录不能覆盖演示原始行");
+            throw new ServiceException("外部记录不能覆盖模拟原始行");
         }
         boolean insert = entity == null;
         if (insert) {

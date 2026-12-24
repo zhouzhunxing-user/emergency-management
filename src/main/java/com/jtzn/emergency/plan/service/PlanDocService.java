@@ -1105,21 +1105,11 @@ public class PlanDocService {
         if (support.split(doc.getLevels()).isEmpty()) {
             throw new ServiceException("提交审核前请选择适用事件级别");
         }
-        if (support.split(doc.getImpacts()).isEmpty()) {
-            throw new ServiceException("提交审核前请选择影响程度");
-        }
-        if (!StringUtils.hasText(doc.getRoads()) || !StringUtils.hasText(doc.getRegion())) {
-            throw new ServiceException("提交审核前请填写适用路段和管辖区域");
-        }
         List<PlanNode> nodes = support.parseList(doc.getNodesJson(), PlanNode.class);
         if (nodes.isEmpty() || nodes.stream().noneMatch(n -> StringUtils.hasText(n.getName()))) {
             throw new ServiceException("提交审核前请至少补全一个处置流程节点");
         }
         List<PlanResourceRef> resources = support.parseList(doc.getResourcesJson(), PlanResourceRef.class);
-        boolean special = !"总体预案".equals(doc.getCategory());
-        if (special && resources.isEmpty()) {
-            throw new ServiceException("专项预案与现场处置方案提交审核前至少需要一项联动物资");
-        }
         for (PlanResourceRef ref : resources) {
             if (!StringUtils.hasText(ref.getName())) {
                 throw new ServiceException("联动物资名称不能为空");
