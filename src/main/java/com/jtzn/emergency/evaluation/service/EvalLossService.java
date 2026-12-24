@@ -381,11 +381,6 @@ public class EvalLossService {
                     || input.unitPrice() != null && input.unitPrice().signum() < 0) {
                 throw new ServiceException("数量与单价不能小于0");
             }
-            if (input.quantity() != null && input.quantity().signum() > 0
-                    && input.unitPrice() != null && input.unitPrice().signum() == 0
-                    && !StringUtils.hasText(input.note())) {
-                throw new ServiceException("单价为 0 元的成本明细请在备注中说明原因（如无偿支援/内部调用）");
-            }
             if (!COST_CATEGORIES.contains(input.category())) {
                 throw new ServiceException("成本类别不支持");
             }
@@ -431,26 +426,13 @@ public class EvalLossService {
     @Transactional(rollbackFor = Exception.class)
     public void confirmCost(Long taskId) {
         EvalTask task = requireWritableTask(taskId);
-        long count = costMapper.selectCount(new LambdaQueryWrapper<EvalCostItem>().eq(EvalCostItem::getTaskId, taskId));
-        if (count == 0) {
-            throw new ServiceException("请先录入处置成本明细");
-        }
-        if (!"PENDING".equals(task.getCostStatus())) {
+        if ("CONFIRMED".equals(task.getCostStatus())) {
             throw new ServiceException("当前成本不需要重复核定");
         }
-        // 核定前逐行复检 0 元单价，漏填备注不允许核定
-        for (EvalCostItem item : costMapper.selectList(new LambdaQueryWrapper<EvalCostItem>()
-                .eq(EvalCostItem::getTaskId, taskId))) {
-            if (item.getQuantity() != null && item.getQuantity().signum() > 0
-                    && item.getUnitPrice() != null && item.getUnitPrice().signum() == 0
-                    && !StringUtils.hasText(item.getNote())) {
-                throw new ServiceException("成本明细「" + safeName(item.getItemName())
-                        + "」单价为 0 元且未备注原因，请补充说明后再核定");
-            }
-        }
+        String statusFrom = task.getCostStatus();
         task.setCostStatus("CONFIRMED");
         taskMapper.updateById(task);
-        writeLossLog(task, "COST", "CONFIRM", "PENDING", "CONFIRMED", null);
+        writeLossLog(task, "COST", "CONFIRM", statusFrom, "CONFIRMED", null);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -536,16 +518,13 @@ public class EvalLossService {
     @Transactional(rollbackFor = Exception.class)
     public void confirmLoss(Long taskId) {
         EvalTask task = requireWritableTask(taskId);
-        long count = lossMapper.selectCount(new LambdaQueryWrapper<EvalLossItem>().eq(EvalLossItem::getTaskId, taskId));
-        if (count == 0) {
-            throw new ServiceException("请先录入灾害损失明细");
-        }
-        if (!"PENDING".equals(task.getLossStatus())) {
+        if ("CONFIRMED".equals(task.getLossStatus())) {
             throw new ServiceException("当前损失不需要重复核定");
         }
+        String statusFrom = task.getLossStatus();
         task.setLossStatus("CONFIRMED");
         taskMapper.updateById(task);
-        writeLossLog(task, "LOSS", "CONFIRM", "PENDING", "CONFIRMED", null);
+        writeLossLog(task, "LOSS", "CONFIRM", statusFrom, "CONFIRMED", null);
     }
 
     @Transactional(rollbackFor = Exception.class)

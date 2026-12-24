@@ -557,10 +557,7 @@ public class ReportService {
         if (!"DRAFT".equals(currentStatus) && !"PENDING".equals(currentStatus)) {
             throw new ServiceException("只有草稿或待审批报告可以审核确认");
         }
-        if (!StringUtils.hasText(note)) {
-            throw new ServiceException("请填写确认意见");
-        }
-        String trimmedNote = note.strip();
+        String trimmedNote = StringUtils.hasText(note) ? note.strip() : "同意";
         if (approvalEngineService != null) {
             ApprovalInstance inst;
             if ("DRAFT".equals(currentStatus)) {

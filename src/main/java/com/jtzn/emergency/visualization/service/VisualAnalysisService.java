@@ -73,7 +73,7 @@ public class VisualAnalysisService {
         String dimension = StringUtils.hasText(request.getDimension())
                 ? request.getDimension().strip().toUpperCase(Locale.ROOT) : "TYPE";
         if (!DIMENSIONS.contains(dimension)) {
-            throw new ServiceException("分析维度应为事件类型、地域或事件等级");
+            throw new ServiceException("分析维度应为事件类型、地域、事件等级、责任单位或损失等级");
         }
 
         EventStatQuery current = query(currentFrom, currentTo);

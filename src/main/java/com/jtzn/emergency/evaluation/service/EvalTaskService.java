@@ -391,11 +391,18 @@ public class EvalTaskService {
                             || contains(item.getPlanCode(), key))
                     .forEach(item -> rows.add(object("PLAN", item.getPlanId(), item.getPlanName(), item.getPlanCode())));
         } else if (EVENT_TYPES.contains(evalType)) {
-            eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
-                            .in(PlanEvent::getOrgId, bizScope.readableOrgIds())
-                            .eq(PlanEvent::getStatus, "CLOSED")
-                            .eq(PlanEvent::getIsHistory, 0)
-                            .orderByDesc(PlanEvent::getClosedAt)).stream()
+            List<PlanEvent> closedEvents = eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
+                    .in(PlanEvent::getOrgId, bizScope.readableOrgIds())
+                    .eq(PlanEvent::getStatus, "CLOSED")
+                    .eq(PlanEvent::getIsHistory, 0)
+                    .orderByDesc(PlanEvent::getClosedAt));
+            Set<Long> confirmedOutcomeEventIds = closedEvents.isEmpty() ? Set.of()
+                    : outcomeMapper.selectList(new LambdaQueryWrapper<EventOutcome>()
+                            .in(EventOutcome::getEventId, closedEvents.stream().map(PlanEvent::getEventId).toList())
+                            .eq(EventOutcome::getConfirmed, 1)).stream()
+                    .map(EventOutcome::getEventId).collect(Collectors.toSet());
+            closedEvents.stream()
+                    .filter(item -> confirmedOutcomeEventIds.contains(item.getEventId()))
                     .filter(item -> evaluatedEventIds.isEmpty() || !evaluatedEventIds.contains(item.getEventId()))
                     .filter(item -> key.isEmpty() || contains(item.getTitle(), key)
                             || contains(item.getEventNo(), key))
@@ -1047,22 +1054,13 @@ public class EvalTaskService {
     @Transactional(rollbackFor = Exception.class)
     public void confirm(Long taskId) {
         EvalTask task = requireWritableTask(taskId);
-        if (EVENT_TYPES.contains(task.getEvalType()) && !"REPLAYED".equals(task.getReplayStatus())) {
-            throw new ServiceException("请先完成事件过程再现");
-        }
         List<EvalIndicator> dimensions = systemDimensions(task.getIndicatorSystemId());
         List<EvalScore> scores = scoreMapper.selectList(new LambdaQueryWrapper<EvalScore>()
                 .eq(EvalScore::getTaskId, taskId));
-        long missing = scores.stream()
-                .filter(score -> !Integer.valueOf(1).equals(score.getNotApplicable()) && score.getScore() == null)
-                .count();
-        if (!dimensions.isEmpty() && missing > 0) {
-            throw new ServiceException("还有 " + missing + " 项指标没有评分，不能确认结果");
-        }
         if (dimensions.isEmpty() && scores.isEmpty() && !"LOSS".equals(task.getEvalType())) {
             throw new ServiceException("评估任务还没有评分");
         }
-        // 拦截「全部不适用」：至少保留一项有效计分指标，否则总分与等级无意义
+        // 拦截「全部未评/全部不适用」：至少保留一项有效计分指标，否则总分与等级无意义
         if (!"LOSS".equals(task.getEvalType()) && !dimensions.isEmpty()) {
             long scored = dimensions.stream()
                     .filter(dimension -> dimension.getWeight() == null
@@ -1105,7 +1103,7 @@ public class EvalTaskService {
                 }
             }
         }
-        if (!StringUtils.hasText(task.getConclusion())) {
+        if (!"LOSS".equals(task.getEvalType()) && !StringUtils.hasText(task.getConclusion())) {
             throw new ServiceException("请填写评估结论后再确认");
         }
         // 灾害损失评估必须先完成成本与损失核定，否则结论没有依据

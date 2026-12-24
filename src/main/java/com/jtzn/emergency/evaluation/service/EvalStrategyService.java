@@ -156,21 +156,11 @@ public class EvalStrategyService {
             result.put("message", "策略未关联预案，无法进行差异分析");
             return result;
         }
-        if (strategy.getActivatedAt() == null) {
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("strategy", strategy);
-            result.put("rows", rows);
-            result.put("hasData", false);
-            result.put("message", "策略尚未启用，启用后将统计生效期内的实际处置数据");
-            return result;
-        }
         List<PlanEvent> events = eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
                 .eq(PlanEvent::getOrgId, strategy.getOrgId())
                 .eq(PlanEvent::getLinkedPlanId, strategy.getLinkedPlanId())
                 .eq(PlanEvent::getStatus, "CLOSED")
-                .eq(PlanEvent::getIsHistory, 0)
-                // 只统计生效启用之后的事件
-                .ge(PlanEvent::getOccurredAt, strategy.getActivatedAt()));
+                .eq(PlanEvent::getIsHistory, 0));
         int sampleTotal = 0;
         for (String[] metric : METRICS) {
             String code = metric[0];

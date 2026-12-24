@@ -218,6 +218,9 @@ public class ReportExportService {
         if ("DRAFT".equals(status)) {
             return "草稿（未确认）";
         }
+        if ("PENDING".equals(status)) {
+            return "待审批";
+        }
         if ("CONFIRMED".equals(status)) {
             return "已确认";
         }
