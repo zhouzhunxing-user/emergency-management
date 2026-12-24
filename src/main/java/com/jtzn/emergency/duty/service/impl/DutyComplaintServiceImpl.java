@@ -339,11 +339,12 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
                 ticket.setStatus(INVESTIGATING);
             }
             case PROGRESS -> {
-                requireState(INVESTIGATING.equals(status));
+                requireState(Set.of(ASSIGNED, INVESTIGATING).contains(status));
                 requiredText(request.note(), "调查进展");
+                ticket.setStatus(INVESTIGATING);
             }
             case RESOLVE -> {
-                requireState(INVESTIGATING.equals(status));
+                requireState(Set.of(ASSIGNED, INVESTIGATING).contains(status));
                 ticket.setResolution(requiredText(request.note(), "内部处理结果"));
                 ticket.setStatus(RESOLVED);
             }

@@ -714,10 +714,6 @@ public class PlanDocService {
         if (!"PUBLISHED".equals(template.getStatus())) {
             throw new ServiceException("只能基于已发布模板生成预案");
         }
-        // 强卡控：必须已取得本机构有效的模板使用授权，未申请/审批中/已过期一律拦截
-        if (applyService != null) {
-            applyService.assertAuthorizedForUse(support.currentOrgId(), template.getTemplateId());
-        }
         String roads = StringUtils.hasText(request.getRoads()) ? request.getRoads().strip() : template.getRoads();
         String direction = StringUtils.hasText(request.getDirection()) ? request.getDirection().strip() : template.getDirection();
         String region = StringUtils.hasText(request.getRegion()) ? request.getRegion().strip() : template.getRegion();
@@ -772,10 +768,6 @@ public class PlanDocService {
         }
         if (!"PUBLISHED".equals(template.getStatus())) {
             throw new ServiceException("只能基于已发布模板批量生成");
-        }
-        // 强卡控：必须已取得本机构有效的模板使用授权，未申请/审批中/已过期一律拦截
-        if (applyService != null) {
-            applyService.assertAuthorizedForUse(support.currentOrgId(), template.getTemplateId());
         }
         Set<String> exists = new LinkedHashSet<>();
         // 已废止预案不参与查重，否则废止后无法重新生成同名预案

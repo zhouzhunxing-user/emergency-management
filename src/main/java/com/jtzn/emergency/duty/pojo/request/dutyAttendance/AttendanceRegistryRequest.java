@@ -18,7 +18,7 @@ public final class AttendanceRegistryRequest {
     public record Assignment(@NotNull @Pattern(regexp = JOB_TYPES) String jobType) {}
 
     public record Person(
-            @NotBlank @Size(max = 100) String personnelNo,
+            @Size(max = 100) String personnelNo,
             @NotBlank @Size(max = 64) String personName,
             @NotNull @Pattern(regexp = "TEMPORARY|CONTRACTOR") String personType,
             @NotNull @Positive Long deptId,
@@ -26,13 +26,13 @@ public final class AttendanceRegistryRequest {
             @NotNull Boolean enabled) {}
 
     public record Device(
-            @NotBlank @Size(max = 64) String deviceNo,
+            @Size(max = 64) String deviceNo,
             @NotNull @Pattern(regexp = DEVICE_TYPES) String deviceType,
             @NotNull @Pattern(regexp = LOCATION_TYPES) String locationType,
             @NotBlank @Size(max = 200) String location,
             @NotNull @Positive Long deptId,
             @NotNull @Pattern(regexp = JOB_TYPES) String jobType,
-            @NotNull LocalDate enabledOn,
-            @NotNull @Positive Long ownerId,
+            LocalDate enabledOn,
+            @Positive Long ownerId,
             @NotNull Boolean enabled) {}
 }

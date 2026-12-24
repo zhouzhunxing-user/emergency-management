@@ -22,8 +22,7 @@ public class DutyPatrolReportRequest {
     @jakarta.validation.constraints.Size(max = 1000)
     private String issueDesc;
 
-    /** 整改责任人ID */
-    @NotNull(message = "请选择整改责任人")
+    /** 整改责任人ID（留空默认由当前巡查人跟进） */
     private Long assigneeId;
 
     /** 整改时限 */

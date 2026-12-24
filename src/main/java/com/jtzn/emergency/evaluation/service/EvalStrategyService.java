@@ -86,8 +86,8 @@ public class EvalStrategyService {
     @Transactional(rollbackFor = Exception.class)
     public void update(Long strategyId, StrategyRequest request) {
         EvalStrategy strategy = requireLocal(strategyId);
-        if (!"DRAFT".equals(strategy.getStatus())) {
-            throw new ServiceException("只有草稿状态的策略可以修改");
+        if ("ACTIVE".equals(strategy.getStatus())) {
+            throw new ServiceException("已启用的策略请先停用再修改");
         }
         validate(request);
         apply(strategy, request);
@@ -132,8 +132,8 @@ public class EvalStrategyService {
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long strategyId) {
         EvalStrategy strategy = requireLocal(strategyId);
-        if (!"DRAFT".equals(strategy.getStatus())) {
-            throw new ServiceException("只有草稿状态的策略可以删除");
+        if ("ACTIVE".equals(strategy.getStatus())) {
+            throw new ServiceException("已启用的策略请先停用再删除");
         }
         strategyMapper.deleteById(strategyId);
     }

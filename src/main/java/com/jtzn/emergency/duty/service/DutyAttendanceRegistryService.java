@@ -84,7 +84,11 @@ public class DutyAttendanceRegistryService {
                         .eq(DutyTemporaryPerson::getOrgId, orgId).last("FOR UPDATE"));
         if (person == null) throw new ServiceException("本级机构未找到该人员");
         requireDepartment(orgId, request.deptId(), person.getDeptId());
-        String number = request.personnelNo().strip();
+        String number = org.springframework.util.StringUtils.hasText(request.personnelNo())
+                ? request.personnelNo().strip()
+                : "TMP-" + java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai"))
+                        .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
+                        + "-" + String.format("%03d", (int) (Math.abs(System.nanoTime()) % 1000));
         if (userMapper.selectCount(new LambdaQueryWrapper<SysUser>().eq(SysUser::getOrgId, orgId)
                 .eq(SysUser::getExternalEmployeeNo, number)) > 0) {
             throw new ServiceException("该编号已被本级正式人员使用");
@@ -139,17 +143,26 @@ public class DutyAttendanceRegistryService {
                 new LambdaQueryWrapper<DutyAttendanceDevice>().eq(DutyAttendanceDevice::getDeviceId, id)
                         .eq(DutyAttendanceDevice::getOrgId, orgId).last("FOR UPDATE"));
         if (device == null) throw new ServiceException("本级机构未找到该设备");
+        Long ownerId = request.ownerId() != null ? request.ownerId() : bizScope.userId();
         requireDepartment(orgId, request.deptId(), device.getDeptId());
-        requireLocalUser(orgId, request.ownerId(), !request.ownerId().equals(device.getOwnerId()));
+        requireLocalUser(orgId, ownerId, !ownerId.equals(device.getOwnerId()));
+        String deviceNo = org.springframework.util.StringUtils.hasText(request.deviceNo())
+                ? request.deviceNo().strip()
+                : "DEV-" + java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai"))
+                        .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
+                        + "-" + String.format("%03d", (int) (Math.abs(System.nanoTime()) % 1000));
+        java.time.LocalDate enabledOn = request.enabledOn() != null
+                ? request.enabledOn()
+                : java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
         device.setOrgId(orgId);
-        device.setDeviceNo(request.deviceNo().strip());
+        device.setDeviceNo(deviceNo);
         device.setDeviceType(request.deviceType());
         device.setLocationType(request.locationType());
         device.setLocation(request.location().strip());
         device.setDeptId(request.deptId());
         device.setJobType(request.jobType());
-        device.setEnabledOn(request.enabledOn());
-        device.setOwnerId(request.ownerId());
+        device.setEnabledOn(enabledOn);
+        device.setOwnerId(ownerId);
         device.setEnabled(request.enabled());
         try {
             if (id == null) deviceMapper.insert(device); else deviceMapper.updateById(device);

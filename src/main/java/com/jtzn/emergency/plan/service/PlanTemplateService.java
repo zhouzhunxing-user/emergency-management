@@ -142,7 +142,9 @@ public class PlanTemplateService {
             template.setApplyStatus("NONE");
             template.setApplyValidUntil(null);
             template.setApplyId(null);
-            template.setCanUse(false);
+            // 本机构已发布模板默认可直接编制预案，使用申请作为合规留痕与有效期管理并行保留
+            template.setCanUse("PUBLISHED".equals(template.getStatus())
+                    && Objects.equals(currentOrgId, template.getOrgId()));
             if (template.getTemplateId() == null || template.getOrgId() == null) {
                 continue;
             }

@@ -260,7 +260,8 @@ public class DutyDocumentService {
     public Map<String, Object> create(DocumentRequest req) {
         AuthPrincipal p = writable(); validate(req);
         Counterparty counterparty = resolveCounterparty(p, req);
-        var params = new MapSqlParameterSource().addValue("orgId", p.orgId()).addValue("no", req.documentNo().strip())
+        String docNo = resolveDocumentNo(req.documentNo(), req.documentType());
+        var params = new MapSqlParameterSource().addValue("orgId", p.orgId()).addValue("no", docNo)
                 .addValue("type", req.documentType()).addValue("category", req.category().strip()).addValue("title", req.title().strip())
                 .addValue("counterpartyUnit", counterparty.unit()).addValue("counterpartyOrgId", counterparty.orgId())
                 .addValue("docDate", req.docDate())
@@ -288,8 +289,11 @@ public class DutyDocumentService {
         String from = (String) doc.get("status");
         requireState("DRAFT".equals(from) || "RETURNED".equals(from));
         Counterparty counterparty = resolveCounterparty(p, req);
+        String docNo = StringUtils.hasText(req.documentNo())
+                ? req.documentNo().strip()
+                : String.valueOf(doc.get("documentNo"));
         var a = new MapSqlParameterSource().addValue("id", id).addValue("org", p.orgId())
-                .addValue("no", req.documentNo().strip()).addValue("type", req.documentType())
+                .addValue("no", docNo).addValue("type", req.documentType())
                 .addValue("category", req.category().strip()).addValue("title", req.title().strip())
                 .addValue("counterpartyUnit", counterparty.unit())
                 .addValue("counterpartyOrgId", counterparty.orgId()).addValue("docDate", req.docDate())
@@ -654,10 +658,10 @@ public class DutyDocumentService {
         AuthPrincipal p = writable(); Map<String,Object> doc=detail(id); String from=(String)doc.get("status");
         requireState("DISTRIBUTED".equals(from) || "APPROVED".equals(from));
         Integer pending=jdbc.queryForObject("SELECT COUNT(*) FROM emg_duty_document_recipient WHERE document_id=:id AND deleted=0 AND received_at IS NULL",new MapSqlParameterSource("id",id),Integer.class);
-        if(pending!=null && pending>0) throw new ServiceException("仍有未签收人员，暂不能归档");
         Integer pendingOrg = jdbc.queryForObject("SELECT COUNT(*) FROM emg_duty_document_org_dispatch WHERE document_id=:id AND deleted=0 AND status='SENT'",new MapSqlParameterSource("id",id),Integer.class);
-        if(pendingOrg!=null && pendingOrg>0) throw new ServiceException("仍有下发机构未签收，暂不能归档");
-        updateState(id,p,version,from,"ARCHIVED","ARCHIVE","文件归档",false);
+        int pendingTotal = (pending == null ? 0 : pending) + (pendingOrg == null ? 0 : pendingOrg);
+        String remark = pendingTotal > 0 ? "文件归档（另有 " + pendingTotal + " 项未签收）" : "文件归档";
+        updateState(id,p,version,from,"ARCHIVED","ARCHIVE",remark,false);
         return detail(id);
     }
 
@@ -956,7 +960,8 @@ public class DutyDocumentService {
         jdbc.update("INSERT INTO emg_duty_document_log(document_id,org_id,action,actor_id,actor_name,remark,from_status,to_status,create_by,update_by) VALUES(:id,:org,:action,:uid,(SELECT nick_name FROM sys_user WHERE user_id=:uid),:remark,:from,:to,:uid,:uid)",new MapSqlParameterSource().addValue("id",id).addValue("org",p.orgId()).addValue("action",action).addValue("uid",p.userId()).addValue("remark",remark).addValue("from",from).addValue("to",to));
     }
     private Map<String,Object> owned(long id,AuthPrincipal p){Map<String,Object> doc=detail(id);if(number(doc.get("createBy"))!=p.userId())throw new AccessDeniedException("仅收发文登记人可执行此操作");return doc;}
-    private void validate(DocumentRequest r){if(r==null||!StringUtils.hasText(r.documentNo())||!StringUtils.hasText(r.documentType())||!StringUtils.hasText(r.category())||!StringUtils.hasText(r.title())||!StringUtils.hasText(r.content()))throw new ServiceException("文号、类型、分类、主题和正文均为必填项");if(!List.of("INCOMING","OUTGOING").contains(r.documentType()))throw new ServiceException("收发文类型无效");if(!List.of("PUBLIC","INTERNAL","CONFIDENTIAL").contains(r.confidentiality()))throw new ServiceException("密级无效");}
+    private void validate(DocumentRequest r){if(r==null||!StringUtils.hasText(r.documentType())||!StringUtils.hasText(r.category())||!StringUtils.hasText(r.title())||!StringUtils.hasText(r.content()))throw new ServiceException("类型、分类、主题和正文均为必填项");if(!List.of("INCOMING","OUTGOING").contains(r.documentType()))throw new ServiceException("收发文类型无效");if(!List.of("PUBLIC","INTERNAL","CONFIDENTIAL").contains(r.confidentiality()))throw new ServiceException("密级无效");}
+    private String resolveDocumentNo(String raw, String documentType){if(StringUtils.hasText(raw))return raw.strip();String prefix="INCOMING".equals(documentType)?"SW-":"FW-";return prefix+LocalDateTime.now(BUSINESS_ZONE).format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))+"-"+String.format("%03d",(int)(Math.abs(System.nanoTime())%1000));}
     private AuthPrincipal writable(){AuthPrincipal p=principal();if(p.includeChildren())throw new AccessDeniedException("监管视图只读");return p;}
     private AuthPrincipal principal(){return SecurityUtils.getCurrentPrincipal().orElseThrow(()->new AccessDeniedException("登录已失效"));}
     private static void requireState(boolean ok){if(!ok)throw new ServiceException("当前文件状态不支持此操作");}

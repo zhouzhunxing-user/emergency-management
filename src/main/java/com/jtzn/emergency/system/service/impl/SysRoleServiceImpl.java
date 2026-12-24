@@ -57,14 +57,20 @@ public class SysRoleServiceImpl implements SysRoleService {
     public void add(SysRoleRequest request) {
         checkOrg(request.getOrgId());
         orgDataScope.assertWritable(request.getOrgId());
-        if (ADMIN_ROLE_CODE.equals(request.getRoleCode())) {
+        String roleCode = org.springframework.util.StringUtils.hasText(request.getRoleCode())
+                ? request.getRoleCode().strip()
+                : "ROLE_" + java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai"))
+                        .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
+                        + "_" + String.format("%03d", (int) (Math.abs(System.nanoTime()) % 1000));
+        if (ADMIN_ROLE_CODE.equals(roleCode)) {
             throw new ServiceException("内置角色编码不能重复创建");
         }
-        checkRoleCodeUnique(request.getOrgId(), request.getRoleCode(), null);
+        checkRoleCodeUnique(request.getOrgId(), roleCode, null);
         checkDataScope(request.getDataScope());
         checkStatus(request.getStatus());
         SysRole role = new SysRole();
         BeanUtil.copyProperties(request, role);
+        role.setRoleCode(roleCode);
         role.setRoleId(null);
         if (role.getStatus() == null) {
             role.setStatus(1);
@@ -96,11 +102,15 @@ public class SysRoleServiceImpl implements SysRoleService {
         }
         checkOrg(before.getOrgId());
         orgDataScope.assertWritable(before.getOrgId());
-        checkRoleCodeUnique(before.getOrgId(), request.getRoleCode(), request.getRoleId());
+        String roleCode = org.springframework.util.StringUtils.hasText(request.getRoleCode())
+                ? request.getRoleCode().strip()
+                : before.getRoleCode();
+        checkRoleCodeUnique(before.getOrgId(), roleCode, request.getRoleId());
         checkDataScope(request.getDataScope());
         checkStatus(request.getStatus());
         SysRole role = new SysRole();
         BeanUtil.copyProperties(request, role);
+        role.setRoleCode(roleCode);
         role.setRoleId(request.getRoleId());
         role.setOrgId(before.getOrgId());
         if (role.getStatus() == null) {

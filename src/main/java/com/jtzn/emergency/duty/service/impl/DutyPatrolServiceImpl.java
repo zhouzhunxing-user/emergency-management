@@ -249,11 +249,14 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
     public DutyPatrolCamera saveCamera(Long cameraId, DutyPatrolCamera request) {
         assertLocalView();
         Long orgId = requireCurrentOrgId();
-        if (request == null || !StringUtils.hasText(request.getCameraCode())
-                || !StringUtils.hasText(request.getCameraName()) || !StringUtils.hasText(request.getPointName())) {
-            throw new ServiceException("请填写点位编号、摄像机名称与点位名称");
+        if (request == null || !StringUtils.hasText(request.getCameraName())
+                || !StringUtils.hasText(request.getPointName())) {
+            throw new ServiceException("请填写摄像机名称与点位名称");
         }
-        String cameraCode = request.getCameraCode().strip();
+        String cameraCode = StringUtils.hasText(request.getCameraCode())
+                ? request.getCameraCode().strip()
+                : "CAM-" + LocalDateTime.now(BUSINESS_ZONE).format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
+                + "-" + String.format("%03d", (int) (Math.abs(System.nanoTime()) % 1000));
         String videoSource = StringUtils.hasText(request.getVideoSource()) ? request.getVideoSource().strip() : "DEMO";
         if (!Set.of("DEMO", "EXTERNAL").contains(videoSource)) {
             throw new ServiceException("视频来源无效");
@@ -544,9 +547,11 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         DutyPatrolTask task = getRequiredTask(taskId);
         Long userId = requireExecutable(task);
         LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
-        if (request.getDeadline() == null || !request.getDeadline().isAfter(now)) {
+        LocalDateTime deadline = request.getDeadline() != null ? request.getDeadline() : now.plusHours(24);
+        if (!deadline.isAfter(now)) {
             throw new ServiceException("请设置晚于当前时间的整改时限");
         }
+        Long assigneeId = request.getAssigneeId() != null ? request.getAssigneeId() : userId;
         if (!Set.of("ROAD", "EQUIPMENT").contains(request.getIssueType())) throw new ServiceException("请选择有效的问题类别");
         captureQuality(task, request.getVideoQuality());
         if (task.getCameraCode() != null && (request.getVideoIssueType() == null || !VIDEO_ISSUES.contains(request.getVideoIssueType()))) {
@@ -565,8 +570,8 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         command.setSourceRefId(task.getTaskId());
         command.setHappenTime(now);
         command.setLocation(task.getPointName());
-        command.setAssigneeId(request.getAssigneeId());
-        command.setCorrectionDeadline(request.getDeadline());
+        command.setAssigneeId(assigneeId);
+        command.setCorrectionDeadline(deadline);
         command.setFocusFlag(request.getFocusFlag());
         command.setExtraFields(buildExtraFields(task, request, now));
         DutyRecordVO record = recordService.createFromSource(command);
@@ -574,7 +579,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         task.setTaskStatus("RECTIFYING");
         task.setIssueType(request.getIssueType());
         task.setIssueDesc(issue);
-        task.setDeadline(request.getDeadline());
+        task.setDeadline(deadline);
         task.setRecordId(record.getRecordId());
         stampExecution(task, userId, now);
         taskMapper.updateById(task);

@@ -18,8 +18,7 @@ public class SysRoleRequest {
     @NotNull(message = "所属机构不能为空")
     private Long orgId;
 
-    /** 角色编码 */
-    @NotBlank(message = "角色编码不能为空")
+    /** 角色编码（留空自动生成） */
     @Size(max = 50, message = "角色编码不能超过50个字符")
     private String roleCode;
 

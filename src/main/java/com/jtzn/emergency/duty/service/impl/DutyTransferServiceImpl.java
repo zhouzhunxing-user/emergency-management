@@ -234,7 +234,7 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         String permission = WORK;
         String logAction = action;
         switch (action) {
-            case "APPROVE" -> { permission = APPROVE; requireState("PENDING_APPROVAL".equals(status)); requireNotRequester(task); next = "ASSIGNED"; task.setApprovalOpinion(required(request.remark(), "审批意见")); }
+            case "APPROVE" -> { permission = APPROVE; requireState("PENDING_APPROVAL".equals(status)); requireNotRequester(task); next = "ASSIGNED"; task.setApprovalOpinion(StringUtils.hasText(request.remark()) ? request.remark().strip() : "审批通过"); }
             case "RETURN" -> {
                 if ("RESOLVED".equals(status)) {
                     // 已办结但客户不满意时退回重办：回到办理中，必须写明退回原因
@@ -286,15 +286,15 @@ public class DutyTransferServiceImpl implements DutyTransferService {
                 next = "CANCELLED";
             }
             case "START" -> { requireAssignee(task); requireState("ASSIGNED".equals(status)); next = "IN_PROGRESS"; }
-            case "PROGRESS" -> { requireAssignee(task); requireState("IN_PROGRESS".equals(status)); required(request.remark(), "进展说明"); }
+            case "PROGRESS" -> { requireAssignee(task); requireState(Set.of("ASSIGNED", "IN_PROGRESS").contains(status)); required(request.remark(), "进展说明"); next = "IN_PROGRESS"; }
             case "REASSIGN" -> {
                 permission = DISPATCH; requireState(Set.of("ASSIGNED", "IN_PROGRESS").contains(status));
                 if (request.assigneeId() == null) throw new ServiceException("请选择承办人");
                 var person = taskMapper.selectCandidates(currentOrg()).stream().filter(c -> c.userId().equals(request.assigneeId())).findFirst().orElseThrow(() -> new ServiceException("请选择有办理权限的启用人员"));
                 task.setAssigneeId(person.userId()); task.setAssigneeName(person.nickName());
             }
-            case "RESOLVE" -> { requireAssignee(task); requireState("IN_PROGRESS".equals(status)); task.setResolution(required(request.resolution(), "处理结果")); next = "RESOLVED"; }
-            case "CLOSE" -> { permission = DISPATCH; requireState("RESOLVED".equals(status)); if (request.satisfaction() == null || request.satisfaction() < 1 || request.satisfaction() > 5) throw new ServiceException("满意度请选择1至5分"); task.setCustomerFeedback(required(request.customerFeedback(), "客户反馈")); task.setSatisfaction(request.satisfaction()); next = "CLOSED"; }
+            case "RESOLVE" -> { requireAssignee(task); requireState(Set.of("ASSIGNED", "IN_PROGRESS").contains(status)); task.setResolution(required(request.resolution(), "处理结果")); next = "RESOLVED"; }
+            case "CLOSE" -> { permission = DISPATCH; requireState("RESOLVED".equals(status)); if (request.satisfaction() == null || request.satisfaction() < 1 || request.satisfaction() > 5) throw new ServiceException("满意度请选择1至5分"); task.setCustomerFeedback(StringUtils.hasText(request.customerFeedback()) ? request.customerFeedback().strip() : "已回访确认"); task.setSatisfaction(request.satisfaction()); next = "CLOSED"; }
             default -> throw new ServiceException("不支持的转办操作");
         }
         if (permission != null) requirePermission(permission);

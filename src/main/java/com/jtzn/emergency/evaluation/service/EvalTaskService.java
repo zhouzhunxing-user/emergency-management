@@ -1215,8 +1215,8 @@ public class EvalTaskService {
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long taskId) {
         EvalTask task = requireLocalTask(taskId);
-        if (!"CANCELLED".equals(task.getStatus())) {
-            throw new ServiceException("只有已取消的评估任务可以删除");
+        if (!Set.of("DRAFT", "CANCELLED").contains(task.getStatus())) {
+            throw new ServiceException("只有草稿或已取消的评估任务可以删除");
         }
         assertNoActiveChildRecords(taskId, "删除");
         Report linkedReport = task.getReportId() == null ? null : reportMapper.selectById(task.getReportId());

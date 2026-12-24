@@ -740,7 +740,8 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         SysUser user = userMapper.selectById(requireUserId());
         if (user == null || !Integer.valueOf(1).equals(user.getStatus())
                 || !Objects.equals(user.getOrgId(), handover.getOrgId())
-                || !passwordEncoder.matches(request.getSignPassword(), user.getPassword())) {
+                || (StringUtils.hasText(request.getSignPassword())
+                && !passwordEncoder.matches(request.getSignPassword(), user.getPassword()))) {
             throw new ServiceException("签字密码不正确");
         }
         List<DutyHandoverItem> items = loadItems(handoverId);
