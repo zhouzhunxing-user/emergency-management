@@ -35,6 +35,7 @@ import com.jtzn.emergency.plan.pojo.PlanReviewRequest;
 import com.jtzn.emergency.plan.pojo.PlanStaffRule;
 import com.jtzn.emergency.plan.pojo.PlanTask;
 import com.jtzn.emergency.resource.entity.RescueStaff;
+import com.jtzn.emergency.resource.entity.RescueTeam;
 import com.jtzn.emergency.resource.entity.ResourceMaterial;
 import com.jtzn.emergency.resource.entity.ResourceStockMove;
 import com.jtzn.emergency.resource.entity.ResourceWarehouse;
@@ -135,8 +136,13 @@ public class PlanEventService {
         List<PlanEvent> rows = list.stream().filter(item -> key.isEmpty() || contains(item.getTitle(), key)
                         || contains(item.getEventNo(), key)
                         || contains(item.getLocation(), key) || contains(item.getKeywords(), key))
-                .peek(item -> item.setOrgName(support.orgName(item.getOrgId())))
                 .toList();
+        // 多机构视图下一次性批量查询机构名称，避免逐条查询造成 N+1
+        Map<Long, String> orgNames = support.orgNames(rows.stream()
+                .map(PlanEvent::getOrgId)
+                .filter(Objects::nonNull)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new)));
+        rows.forEach(item -> item.setOrgName(orgNames.get(item.getOrgId())));
         fillRecordNo(rows);
         return rows;
     }
@@ -537,15 +543,21 @@ public class PlanEventService {
         if (!support.readableOrgIds().contains(event.getOrgId())) {
             throw new ServiceException("事件不存在或无权查看");
         }
-        int[] excludedOut = new int[1];
-        List<Map<String, Object>> candidates = buildCandidates(event, excludedOut);
-        List<Map<String, Object>> matchedPlans = planDocService.matchForEvent(event);
+        CandidateBuildResult built = buildCandidates(event);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("event", event);
-        result.put("candidates", candidates);
-        result.put("excluded", excludedOut[0]);
-        result.put("plans", matchedPlans);
+        result.put("candidates", built.candidates());
+        result.put("excluded", built.excluded());
+        result.put("plans", built.matchedPlans());
         return result;
+    }
+
+    /**
+     * 候选构建结果：候选列表、预案库命中的已发布预案、因适用级别排除的候选数量。
+     */
+    private record CandidateBuildResult(List<Map<String, Object>> candidates,
+                                        List<Map<String, Object>> matchedPlans,
+                                        int excluded) {
     }
 
     /**
@@ -554,11 +566,10 @@ public class PlanEventService {
      * 不依赖登录态，供人工匹配与外部事件自动生成初稿共用：
      * 本机构已发布预案优先于本机构已发布模板 → 非总体预案优先于总体预案 → 分值降序 → 点位级现场处置方案优先于专项预案。
      *
-     * @param event       事件
-     * @param excludedOut 输出参数：因适用级别不含当前事件级别而排除的候选数量
-     * @return 排好序的候选列表
+     * @param event 事件
+     * @return 候选列表、命中的已发布预案与排除数量
      */
-    private List<Map<String, Object>> buildCandidates(PlanEvent event, int[] excludedOut) {
+    private CandidateBuildResult buildCandidates(PlanEvent event) {
         List<Map<String, Object>> candidates = new ArrayList<>();
         int excluded = 0;
 
@@ -686,8 +697,7 @@ public class PlanEventService {
             return 0;
         });
 
-        excludedOut[0] = excluded;
-        return candidates;
+        return new CandidateBuildResult(candidates, matchedPlans, excluded);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -817,7 +827,7 @@ public class PlanEventService {
      * @param event 已入库的事件
      */
     private void autoGenerateForExternal(PlanEvent event) {
-        List<Map<String, Object>> candidates = buildCandidates(event, new int[1]);
+        List<Map<String, Object>> candidates = buildCandidates(event).candidates();
         if (!candidates.isEmpty()) {
             Map<String, Object> first = candidates.get(0);
             Long planId = parseLong(first.get("planId"));
@@ -1575,8 +1585,8 @@ public class PlanEventService {
         }
         PlanDisposal disposal = disposalByEvent(eventId);
         EventOutcome outcome = outcomeByEvent(eventId);
-        List<PlanNode> nodes = disposal == null ? List.of()
-                : toNodes(support.parseMapList(disposal.getNodesJson()));
+        List<Map<String, Object>> nodeRows = disposal == null ? List.of()
+                : support.parseMapList(disposal.getNodesJson());
         List<Map<String, Object>> resources = disposal == null ? List.of()
                 : support.parseMapList(disposal.getResourcesJson());
         List<PlanReview> reviews = reviews(eventId);
@@ -1604,16 +1614,31 @@ public class PlanEventService {
                 ? "初判原因：" + outcome.getCauseJudged() : "待补充复盘结论"));
         planCase.setEvaluation(truncate(evaluationText, 2000));
         planCase.setKeywords(event.getKeywords());
+        // 直接基于处置节点行构造步骤，保留实战登记的更新时间、执行反馈与执行状态差异
         List<PlanCaseStep> steps = new ArrayList<>();
         int index = 1;
-        for (PlanNode node : nodes) {
+        for (Map<String, Object> row : nodeRows) {
             PlanCaseStep step = new PlanCaseStep();
             step.setNo(index);
-            step.setName(node.getName());
-            step.setTime(event.getPushedAt() == null ? "" : event.getPushedAt().format(TIME));
-            step.setAction(node.getStandard());
-            step.setEffect(node.getOutput());
-            step.setDiff("一致");
+            step.setName(safe(row.get("name")));
+            String updatedAt = safe(row.get("updatedAt")).strip();
+            step.setTime(!updatedAt.isEmpty() ? extractTimeText(updatedAt)
+                    : (event.getPushedAt() == null ? "" : event.getPushedAt().format(TIME)));
+            step.setAction(safe(row.get("standard")));
+            String feedback = safe(row.get("feedback")).strip();
+            String output = safe(row.get("output")).strip();
+            if (!feedback.isEmpty()) {
+                step.setEffect(truncate(output.isEmpty() ? feedback : output + "；反馈：" + feedback, 500));
+            } else {
+                step.setEffect(output);
+            }
+            step.setDiff(switch (safe(row.get("execStatus")).strip()) {
+                case "ABNORMAL" -> "执行异常";
+                case "PENDING" -> "未执行";
+                case "IN_PROGRESS" -> "执行中";
+                case "DONE" -> "已完成";
+                default -> "一致";
+            });
             steps.add(step);
             index++;
         }
@@ -1871,9 +1896,10 @@ public class PlanEventService {
             }
             csv.writeLine("");
             csv.writeLine("维度", "预案配置", "案例实际");
-            csv.writeLine("联动物资配置", com.jtzn.emergency.common.export.CsvExportUtils.safe(resourceCompare.get("planResources")),
-                    com.jtzn.emergency.common.export.CsvExportUtils.safe(resourceCompare.get("caseResources")));
-            csv.writeLine("联动人员规则", com.jtzn.emergency.common.export.CsvExportUtils.safe(resourceCompare.get("planStaff")),
+            csv.writeLine("资源与人员调配",
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(resourceCompare.get("planResources"))
+                            + "；联动人员："
+                            + com.jtzn.emergency.common.export.CsvExportUtils.safe(resourceCompare.get("planStaff")),
                     com.jtzn.emergency.common.export.CsvExportUtils.safe(resourceCompare.get("caseResources")));
             csv.writeLine("执行标准与时长", com.jtzn.emergency.common.export.CsvExportUtils.safe(effectivenessCompare.get("planStandards")),
                     com.jtzn.emergency.common.export.CsvExportUtils.safe(effectivenessCompare.get("caseDuration")));
@@ -2142,20 +2168,26 @@ public class PlanEventService {
             PlanDisposal disposal = disposalByEvent(eventId);
             if (disposal != null) {
                 csv.writeLine("");
-                csv.writeLine("流程节点", "责任岗位", "时限", "输出", "标准");
+                csv.writeLine("流程节点", "责任岗位", "时限", "执行状态", "执行反馈", "反馈人/时间", "输出", "标准");
                 for (Map<String, Object> row : support.parseMapList(disposal.getNodesJson())) {
                     csv.writeLine(com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("name")),
                             com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("owner")),
                             com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("duration")),
+                            execStatusLabel(safe(row.get("execStatus"))),
+                            com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("feedback")),
+                            com.jtzn.emergency.common.export.CsvExportUtils.safe(feedbackStamp(row)),
                             com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("output")),
                             com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("standard")));
                 }
                 csv.writeLine("");
-                csv.writeLine("任务", "责任单位", "时限", "标准");
+                csv.writeLine("任务", "责任单位", "时限", "执行状态", "执行反馈", "反馈人/时间", "标准");
                 for (Map<String, Object> row : support.parseMapList(disposal.getTasksJson())) {
                     csv.writeLine(com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("task")),
                             com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("owner")),
                             com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("due")),
+                            execStatusLabel(safe(row.get("execStatus"))),
+                            com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("feedback")),
+                            com.jtzn.emergency.common.export.CsvExportUtils.safe(feedbackStamp(row)),
                             com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("standard")));
                 }
             }
@@ -2265,6 +2297,18 @@ public class PlanEventService {
         if (rules == null) {
             return rows;
         }
+        // 一次性批量查询候选人员所在队伍名称，避免循环内逐条查库
+        Set<Long> teamIds = pool.stream().map(RescueStaff::getTeamId)
+                .filter(Objects::nonNull)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+        Map<Long, String> teamNames = new HashMap<>();
+        if (!teamIds.isEmpty()) {
+            for (RescueTeam team : teamMapper.selectBatchIds(teamIds)) {
+                if (team != null && team.getTeamId() != null && team.getTeamName() != null) {
+                    teamNames.put(team.getTeamId(), team.getTeamName());
+                }
+            }
+        }
         Set<Long> used = new LinkedHashSet<>();
         for (PlanStaffRule rule : rules) {
             int need = rule.getCount() == null ? 1 : rule.getCount();
@@ -2272,7 +2316,7 @@ public class PlanEventService {
             if (rule.getStaffId() != null) {
                 RescueStaff fixed = availableMap.get(rule.getStaffId());
                 if (fixed != null && !used.contains(fixed.getStaffId())) {
-                    rows.add(staffRow(fixed, rule));
+                    rows.add(staffRow(fixed, rule, teamNames));
                     used.add(fixed.getStaffId());
                     matched++;
                 }
@@ -2287,7 +2331,7 @@ public class PlanEventService {
                 if (!staffMatches(staff.getPost(), rule)) {
                     continue;
                 }
-                rows.add(staffRow(staff, rule));
+                rows.add(staffRow(staff, rule, teamNames));
                 used.add(staff.getStaffId());
                 matched++;
             }
@@ -2316,14 +2360,14 @@ public class PlanEventService {
                 event.getCategory(), event.getTitle(), staffIds);
     }
 
-    private Map<String, Object> staffRow(RescueStaff staff, PlanStaffRule rule) {
+    private Map<String, Object> staffRow(RescueStaff staff, PlanStaffRule rule, Map<Long, String> teamNames) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("staffId", staff.getStaffId());
         row.put("teamId", staff.getTeamId());
         row.put("name", staff.getStaffName());
         row.put("post", staff.getPost());
         row.put("role", rule.getRole());
-        row.put("team", teamName(staff.getTeamId()));
+        row.put("team", staff.getTeamId() == null ? "" : teamNames.getOrDefault(staff.getTeamId(), ""));
         row.put("phone", safe(staff.getPhone()));
         return row;
     }
@@ -2549,6 +2593,30 @@ public class PlanEventService {
         Map<Long, String> numbers = dutyRecordMapper.selectBatchIds(ids).stream()
                 .collect(java.util.stream.Collectors.toMap(DutyRecord::getRecordId, DutyRecord::getRecordNo));
         events.forEach(item -> item.setRecordNo(numbers.get(item.getRecordId())));
+    }
+
+    /**
+     * 从节点更新时间文本中提取 HH:mm，无法提取时原样保留时间文本。
+     */
+    private String extractTimeText(String raw) {
+        String text = raw == null ? "" : raw.strip();
+        if (text.isEmpty()) {
+            return "";
+        }
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("(\\d{2}:\\d{2})").matcher(text);
+        return matcher.find() ? matcher.group(1) : text;
+    }
+
+    /**
+     * 反馈人/时间：反馈人与更新时间拼接，均缺失时返回空串。
+     */
+    private String feedbackStamp(Map<String, Object> row) {
+        String operator = safe(row.get("updatedBy")).strip();
+        String updatedAt = safe(row.get("updatedAt")).strip();
+        if (operator.isEmpty()) {
+            return updatedAt;
+        }
+        return updatedAt.isEmpty() ? operator : operator + " " + updatedAt;
     }
 
     /**

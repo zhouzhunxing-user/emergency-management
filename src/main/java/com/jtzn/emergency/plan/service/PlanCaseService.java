@@ -16,6 +16,7 @@ import org.springframework.util.StringUtils;
 
 import java.io.StringWriter;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -31,15 +32,21 @@ public class PlanCaseService {
 
     public List<PlanCase> list(String keyword, String eventType) {
         String key = keyword == null ? "" : keyword.strip();
-        return caseMapper.selectList(new LambdaQueryWrapper<PlanCase>()
+        List<PlanCase> rows = caseMapper.selectList(new LambdaQueryWrapper<PlanCase>()
                         .in(PlanCase::getOrgId, support.readableOrgIds())
                         .eq(StringUtils.hasText(eventType), PlanCase::getEventType, eventType)
                         .orderByDesc(PlanCase::getCaseDate)
                         .orderByDesc(PlanCase::getCaseId)).stream()
                 .filter(item -> key.isEmpty() || contains(item.getTitle(), key) || contains(item.getLocation(), key)
                         || contains(item.getKeywords(), key) || contains(item.getSummary(), key))
-                .peek(item -> item.setOrgName(support.orgName(item.getOrgId())))
                 .toList();
+        // 多机构视图下一次性批量查询机构名称，避免逐条查询造成 N+1
+        Map<Long, String> orgNames = support.orgNames(rows.stream()
+                .map(PlanCase::getOrgId)
+                .filter(Objects::nonNull)
+                .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new)));
+        rows.forEach(item -> item.setOrgName(orgNames.get(item.getOrgId())));
+        return rows;
     }
 
     public PlanCase detail(Long id) {
