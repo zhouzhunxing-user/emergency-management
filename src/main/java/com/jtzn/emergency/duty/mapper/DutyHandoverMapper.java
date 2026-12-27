@@ -193,6 +193,8 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                            CASE WHEN a.task_id IS NULL OR a.status IN ('COMPLETED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
                        WHEN i.source = 'TRANSFER' THEN
                            CASE WHEN t.task_id IS NULL OR t.status IN ('CLOSED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
+                       WHEN i.source = 'COMPLAINT' THEN
+                           CASE WHEN comp.complaint_id IS NULL OR comp.status IN ('CLOSED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
                        WHEN i.source = 'DOCUMENT' THEN
                            CASE WHEN d.document_id IS NULL OR d.status IN ('ARCHIVED', 'CANCELLED')
                                      OR (d.status IN ('APPROVED', 'DISTRIBUTED') AND NOT EXISTS (
@@ -215,6 +217,8 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                  AND i.source = 'ASSURANCE' AND a.deleted = 0
             LEFT JOIN emg_duty_transfer_task t ON t.task_id = i.source_ref_id
                  AND i.source = 'TRANSFER' AND t.deleted = 0
+            LEFT JOIN emg_duty_complaint comp ON comp.complaint_id = i.source_ref_id
+                 AND i.source = 'COMPLAINT' AND comp.deleted = 0
             LEFT JOIN emg_duty_document d ON d.document_id = i.source_ref_id
                  AND i.source = 'DOCUMENT' AND d.deleted = 0
             WHERE h.handover_status = 'CONFIRMED'
@@ -238,6 +242,8 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                                 CASE WHEN a.task_id IS NULL OR a.status IN ('COMPLETED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
                             WHEN i.source = 'TRANSFER' THEN
                                 CASE WHEN t.task_id IS NULL OR t.status IN ('CLOSED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
+                            WHEN i.source = 'COMPLAINT' THEN
+                                CASE WHEN comp.complaint_id IS NULL OR comp.status IN ('CLOSED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
                             WHEN i.source = 'DOCUMENT' THEN
                                 CASE WHEN d.document_id IS NULL OR d.status IN ('ARCHIVED', 'CANCELLED')
                                           OR (d.status IN ('APPROVED', 'DISTRIBUTED') AND NOT EXISTS (
@@ -259,6 +265,8 @@ public interface DutyHandoverMapper extends BaseMapper<DutyHandover> {
                                 CASE WHEN a.task_id IS NULL OR a.status IN ('COMPLETED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
                             WHEN i.source = 'TRANSFER' THEN
                                 CASE WHEN t.task_id IS NULL OR t.status IN ('CLOSED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
+                            WHEN i.source = 'COMPLAINT' THEN
+                                CASE WHEN comp.complaint_id IS NULL OR comp.status IN ('CLOSED', 'CANCELLED') THEN 'COMPLETED' ELSE 'PENDING' END
                             WHEN i.source = 'DOCUMENT' THEN
                                 CASE WHEN d.document_id IS NULL OR d.status IN ('ARCHIVED', 'CANCELLED')
                                           OR (d.status IN ('APPROVED', 'DISTRIBUTED') AND NOT EXISTS (

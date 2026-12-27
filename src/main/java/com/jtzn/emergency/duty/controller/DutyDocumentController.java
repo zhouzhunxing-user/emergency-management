@@ -127,7 +127,7 @@ public class DutyDocumentController {
         return ApiResult.ok();
     }
 
-    public record DocumentRequest(@NotBlank @Size(max=80) String documentNo,@NotBlank String documentType,
+    public record DocumentRequest(@Size(max=80) String documentNo,@NotBlank String documentType,
         @NotBlank @Size(max=40) String category,@NotBlank @Size(max=200) String title,
         @NotBlank String content,String confidentiality,LocalDate retentionUntil,
         @Size(max=120) String counterpartyUnit,LocalDate docDate,Boolean submitImmediately,

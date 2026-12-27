@@ -255,7 +255,10 @@ public class DashboardServiceImpl implements DashboardService {
         fillShift(vo, orgId, schedule, now);
         fillMetrics(vo, orgIds, userId, operatorOnly, todayStart, tomorrowStart);
         fillItems(vo, orgIds, userId, operatorOnly);
-        if (!includeChildren) {
+        SysUser currentUser = userMapper.selectById(userId);
+        boolean viewingHomeOrg = !includeChildren
+                && (currentUser == null || currentUser.getOrgId() == null || Objects.equals(currentUser.getOrgId(), orgId));
+        if (viewingHomeOrg) {
             fillTodos(vo, orgId, userId, authorities);
         }
         fillNotices(vo, orgId, orgIds, userId, operatorOnly, authorities, now, todayStart, tomorrowStart);

@@ -870,7 +870,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             if (ticket == null || !Objects.equals(ticket.getOrgId(), handover.getOrgId())) {
                 throw new ServiceException("关联投诉工单不存在或已删除");
             }
-            if (!Set.of("NEW", "ASSIGNED", "IN_PROGRESS").contains(ticket.getStatus())) {
+            if (!Set.of("ACCEPTED", "ASSIGNED", "INVESTIGATING").contains(ticket.getStatus())) {
                 throw new ServiceException("该投诉工单已处理完成，不能再改派");
             }
             var complaintCandidates = complaintMapper.selectCandidates(handover.getOrgId(), assignee.getUserId());
@@ -881,7 +881,7 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
             }
             ticket.setAssigneeId(assignee.getUserId());
             ticket.setAssigneeName(assignee.getNickName());
-            if ("NEW".equals(ticket.getStatus())) {
+            if ("ACCEPTED".equals(ticket.getStatus())) {
                 ticket.setStatus("ASSIGNED");
             }
             complaintMapper.updateById(ticket);

@@ -683,7 +683,7 @@ public class PlanDocService {
         }
         String reasonText = StringUtils.hasText(reason) ? reason.strip() : "未填写";
         if (operationLogRecorder != null) {
-            operationLogRecorder.record("应急预案", "DELETE", "PlanDoc",
+            operationLogRecorder.record("应急预案", "删除", "应急预案", String.valueOf(id),
                     "删除预案 [" + doc.getPlanCode() + "] " + doc.getPlanName() + "，原因：" + reasonText + "（已核查无关联引用）");
         }
         versionMapper.delete(new LambdaQueryWrapper<PlanVersion>()

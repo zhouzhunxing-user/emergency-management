@@ -114,7 +114,7 @@ public class DutyVoiceServiceImpl implements DutyVoiceService {
         }
         String[] scenario = SCENARIOS.get(ThreadLocalRandom.current().nextInt(SCENARIOS.size()));
         String callerName = StringUtils.hasText(request == null ? null : request.callerName())
-                ? request.callerName().strip() : "模拟来电人";
+                ? request.callerName().strip() : "来电司乘";
         String number = StringUtils.hasText(request == null ? null : request.contactNumber())
                 ? request.contactNumber().strip() : simulatedNumber();
         // 调用方显式填了事由就按原意落库，不再强行拼随机场景前缀，避免「K142+300 追尾求助：窗口业务咨询」这种自相矛盾的摘要

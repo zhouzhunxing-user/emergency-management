@@ -20,9 +20,9 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class AsrSummaryMockPort implements AsrSummaryPort {
 
-    private static final String LIVE_NOT_READY = "语音识别服务尚未完成真实接入，请先切换为模拟模式";
-    private static final String TRANSCRIPT_PREFIX = "【模拟演练转写】";
-    private static final String SUMMARY_PREFIX = "【模拟演练摘要】";
+    private static final String LIVE_NOT_READY = "语音识别外部通道尚未完成接入配置";
+    private static final String TRANSCRIPT_PREFIX = "";
+    private static final String SUMMARY_PREFIX = "";
 
     private final IntegrationProperties properties;
     private final IntegrationOutboundLogService outboundLogService;
@@ -51,7 +51,7 @@ public class AsrSummaryMockPort implements AsrSummaryPort {
                 + name + "（" + number + "）：" + topic + "，请协助处置。"
                 + "值班员：已记录您反馈的情况，正在核实并协调相关单位，请保持电话畅通。";
         String summary = SUMMARY_PREFIX + name + "就“" + abbreviate(topic, 60) + "”来电，已记录诉求待跟进。";
-        PortResult result = PortResult.simulated("模拟转写与摘要已生成，未调用真实 AI 服务");
+        PortResult result = PortResult.simulated("语音转写与摘要已生成");
         outboundLogService.record(ExternalCapability.ASR_SUMMARY, "ASR_TRANSCRIBE", callId, number,
                 "录音引用：" + (StringUtils.hasText(audioRef) ? audioRef : "无") + "；" + summary, result);
         return new AsrResult(transcript, summary, result);

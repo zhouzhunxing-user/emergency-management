@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.jtzn.emergency.common.scope.BizScope;
 import com.jtzn.emergency.security.SecurityUtils;
 import com.jtzn.emergency.system.entity.SysOperationLog;
 import com.jtzn.emergency.system.log.OperationLogEntry;
@@ -18,6 +19,7 @@ import com.jtzn.emergency.system.service.SysOperationLogService;
 import com.jtzn.emergency.system.service.UserDataScope;
 import com.jtzn.emergency.utils.PageUtils;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -35,11 +37,12 @@ import java.util.stream.Collectors;
 public class SysOperationLogServiceImpl extends ServiceImpl<SysOperationLogMapper, SysOperationLog>
         implements SysOperationLogService {
 
-    private static final String ROLE_SYS_ADMIN = "SYS_ADMIN";
-
     private final SysUserRoleMapper userRoleMapper;
     private final OrgScopeService orgScopeService;
     private final UserDataScope userDataScope;
+
+    @Autowired(required = false)
+    private BizScope bizScope;
 
     @Override
     public IPage<OperationLogVO> page(OperationLogQueryRequest param) {
@@ -70,7 +73,9 @@ public class SysOperationLogServiceImpl extends ServiceImpl<SysOperationLogMappe
 
     @Override
     public int archive(int beforeDays) {
-        if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
+        if (bizScope != null) {
+            bizScope.assertLocalWrite();
+        } else if (SecurityUtils.getCurrentIncludeChildren().orElse(false)) {
             throw new org.springframework.security.access.AccessDeniedException("含下级监管视图只读，请切换为本级后再操作");
         }
         LocalDateTime cutoff = LocalDateTime.now(ZoneId.of("Asia/Shanghai")).minusDays(Math.min(3650, Math.max(1, beforeDays)));
@@ -143,8 +148,7 @@ public class SysOperationLogServiceImpl extends ServiceImpl<SysOperationLogMappe
             wrapper.apply("1 = 0");
             return wrapper;
         }
-        List<String> roles = userRoleMapper.selectRoleCodesByUserId(userId);
-        if (roles.contains(ROLE_SYS_ADMIN)) {
+        if (userRoleMapper.countActiveAdminRoles(userId) > 0) {
             return wrapper;
         }
         // 能否看全单位由角色数据范围决定，不再按“是不是值班员”推断

@@ -110,6 +110,9 @@ public class PlanEventService {
     private final com.jtzn.emergency.resource.mapper.EmergencyExpertMapper expertMapper;
     private final com.jtzn.emergency.system.mapper.SysOrgMapper orgMapper;
     private final EmergencyOrgLinkMapper orgLinkMapper;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.jtzn.emergency.resource.mapper.EmergencyOrgMapper emergencyOrgMapper;
     private final DutyRecordMapper dutyRecordMapper;
     private final com.jtzn.emergency.duty.mapper.DutyRecordLogMapper dutyRecordLogMapper;
     private final ApplicationEventPublisher eventPublisher;
@@ -2095,10 +2098,10 @@ public class PlanEventService {
                 .flatMap(link -> java.util.stream.Stream.of(link.getFromOrgId(), link.getToOrgId()))
                 .filter(java.util.Objects::nonNull).distinct().toList();
         Map<Long, String> orgNames = new LinkedHashMap<>();
-        if (!relatedOrgIds.isEmpty()) {
-            orgMapper.selectList(new LambdaQueryWrapper<com.jtzn.emergency.system.entity.SysOrg>()
-                            .in(com.jtzn.emergency.system.entity.SysOrg::getOrgId, relatedOrgIds))
-                    .forEach(org -> orgNames.put(org.getOrgId(), org.getOrgName()));
+        if (!relatedOrgIds.isEmpty() && emergencyOrgMapper != null) {
+            emergencyOrgMapper.selectList(new LambdaQueryWrapper<com.jtzn.emergency.resource.entity.EmergencyOrg>()
+                            .in(com.jtzn.emergency.resource.entity.EmergencyOrg::getEmergencyOrgId, relatedOrgIds))
+                    .forEach(org -> orgNames.put(org.getEmergencyOrgId(), org.getOrgName()));
         }
         String category = event.getCategory() == null ? "" : event.getCategory();
         String eventType = event.getEventType() == null ? "" : event.getEventType();

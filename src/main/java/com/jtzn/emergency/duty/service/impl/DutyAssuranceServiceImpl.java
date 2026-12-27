@@ -875,7 +875,7 @@ public class DutyAssuranceServiceImpl implements DutyAssuranceService {
                 .eq(DutyAssuranceLog::getTaskId, taskId));
         taskMapper.deleteById(taskId);
         if (operationLogRecorder != null) {
-            operationLogRecorder.record("应急值守", "DELETE", "保障任务",
+            operationLogRecorder.record("应急值守", "删除", "保障任务", String.valueOf(taskId),
                     "删除保障任务：" + (task.getTaskNo() == null ? "" : task.getTaskNo() + " ")
                             + (task.getTitle() == null ? "" : task.getTitle()));
         }

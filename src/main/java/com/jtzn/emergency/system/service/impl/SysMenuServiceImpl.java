@@ -71,6 +71,9 @@ public class SysMenuServiceImpl implements SysMenuService {
             "plan/PlanGenerateView",
             "plan/PlanTemplateView",
             "plan/PlanTraceView",
+            "plan/PlanDrillView",
+            // 审批中心
+            "approval/ApprovalCenterView",
             // 评估复盘
             "evaluation/EvaluationOverviewView",
             "evaluation/EvaluationSystemView",

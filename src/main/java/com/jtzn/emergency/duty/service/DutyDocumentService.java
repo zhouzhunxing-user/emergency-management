@@ -709,7 +709,7 @@ public class DutyDocumentService {
                 new MapSqlParameterSource().addValue("id", id).addValue("org", p.orgId())
                         .addValue("uid", p.userId()).addValue("now", now));
         if (operationLogRecorder != null) {
-            operationLogRecorder.record("应急值守", "DELETE", "收发文",
+            operationLogRecorder.record("信息记录", "删除", "收发文", String.valueOf(id),
                     "删除收发文：" + String.valueOf(doc.get("documentNo")) + " " + String.valueOf(doc.get("title")));
         }
     }

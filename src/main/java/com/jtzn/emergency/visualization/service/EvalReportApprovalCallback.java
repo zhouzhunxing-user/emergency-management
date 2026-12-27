@@ -62,10 +62,14 @@ public class EvalReportApprovalCallback implements ApprovalLifecycleCallback {
 
     private static String reportTypeLabel(String t) {
         return switch (t) {
-            case "EVENT_EVAL" -> "事件评估报告";
-            case "PERIOD_EVAL" -> "周期评估报告";
-            case "REPLAY" -> "过程再现报告";
-            case "STAT_SUMMARY" -> "统计分析报表";
+            case "EVAL_SYSTEM" -> "应急体系评估报告";
+            case "EVAL_CAPABILITY" -> "应急能力评估报告";
+            case "EVAL_RESOURCE" -> "应急资源评估报告";
+            case "EVAL_PLAN" -> "应急预案评估报告";
+            case "EVAL_EFFECT" -> "应急处置效果评估报告";
+            case "EVAL_LOSS" -> "灾害损失评估报告";
+            case "EVAL_REPLAY" -> "应急过程再现报告";
+            case "EXTERNAL" -> "外部上传评估报告";
             default -> t;
         };
     }

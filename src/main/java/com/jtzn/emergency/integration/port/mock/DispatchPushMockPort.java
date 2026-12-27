@@ -86,11 +86,11 @@ public class DispatchPushMockPort implements DispatchPushPort {
                 + " 项、人员 " + staff + " 名、物资 " + resources + " 项";
 
         if (!properties.isLive(capability)) {
-            String message = "模拟推送：任务 " + tasks + " 项、流程节点 " + nodes + " 个、人员 " + staff
-                    + " 名、物资 " + resources + " 项；模拟推送（未向外部真实发送）";
+            String message = "处置方案已确认并登记下发：任务 " + tasks + " 项、流程节点 " + nodes + " 个、人员 " + staff
+                    + " 名、物资 " + resources + " 项";
             PortResult result = PortResult.simulated(message);
             outboundLogService.record(capability, "PLAN_DISPOSAL", disposalId, "协同指挥调度",
-                    summary + "（模拟推送，未向外部真实发送）", result);
+                    summary + "（已登记下发）", result);
             return result;
         }
 

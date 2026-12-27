@@ -426,7 +426,7 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
         record.setWorkOrderNo(orderNo);
         record.setCallTime(LocalDateTime.now(BUSINESS_ZONE)
                 .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
-        record.setCallerName("客服模拟来电人");
+        record.setCallerName("客服来电司乘");
         // 8 位随机后缀用线程本地随机数，System.nanoTime() 取模在并发下分布不均且易撞号
         record.setContactNumber("138" + String.format("%08d", ThreadLocalRandom.current().nextInt(100000000)));
         record.setTitle("收费站通行服务投诉");
@@ -701,7 +701,7 @@ public class DutyComplaintServiceImpl implements DutyComplaintService {
                 .eq(DutyComplaintLog::getComplaintId, id));
         mapper.deleteById(id);
         if (operationLogRecorder != null) {
-            operationLogRecorder.record("应急值守", "DELETE", "客服工单",
+            operationLogRecorder.record("通信受理", "删除", "投诉工单", String.valueOf(id),
                     "删除客服工单：" + (ticket.getComplaintNo() == null ? "" : ticket.getComplaintNo() + " ")
                             + (ticket.getTitle() == null ? "" : ticket.getTitle()));
         }

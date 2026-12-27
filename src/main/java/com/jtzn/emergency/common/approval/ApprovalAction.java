@@ -19,7 +19,9 @@ public enum ApprovalAction {
     /** 撤回提交 */
     WITHDRAW,
     /** 取消作废 */
-    CANCEL;
+    CANCEL,
+    /** 归档 */
+    ARCHIVE;
 
     /**
      * 按编码解析，未知编码直接拒绝。

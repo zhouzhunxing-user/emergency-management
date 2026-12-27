@@ -16,14 +16,16 @@ public class OperationLogRouteResolver {
 
     /** 只读查询路径后缀，不参与留痕 */
     private static final Set<String> READ_SUFFIXES = Set.of("page", "list", "summary", "options", "candidates",
-            "preview", "detail", "tree", "statistics", "stats", "trend", "assignee-options", "leader-candidates");
+            "preview", "detail", "tree", "statistics", "stats", "trend", "assignee-options", "leader-candidates",
+            "group", "region-risk", "analyze");
 
     /** 有业务含义的访问入口；选项、轮询、审计自身查询及公开查询不采集。 */
     private static final Set<String> ACCESSED_GETS = Set.of("/dashboard/summary", "/emgDutySchedule",
             "/emgDutyAttendance/daily", "/emgDutyAttendance/list", "/emgDutyAttendance/exceptions",
             "/emgDutyAttendance/applications", "/emgDutyCall/list", "/emgDutyCall/voice-stats",
-            "/emgDutyComplaint/list", "/emgDutyDirectory/employees", "/emgDutyDirectory/contacts", "/emgDutyPatrol/list", "/emgDutyConfig/patrol-plans",
-            "/emgDutyTransfer/list", "/emgDutyDocument/list");
+            "/emgDutyComplaint/list", "/emgDutyDirectory/employees", "/emgDutyDirectory/contacts",
+            "/emgDutyPatrol/list", "/emgDutyConfig/patrol-plans", "/emgDutyAssurance/list",
+            "/emgDutyTransfer/list", "/emgDutyDocument/list", "/emgDutyDocument/page");
 
     /** 不需要留痕的前缀 */
     private static final List<String> IGNORED_PREFIXES = List.of("/sys/auth/");
@@ -161,6 +163,20 @@ public class OperationLogRouteResolver {
         ACTIONS.put("/cell", "调整");
         ACTIONS.put("/push", "推送");
         ACTIONS.put("/items", "添加事项");
+        ACTIONS.put("/resync", "重同步");
+        ACTIONS.put("/upload", "上传");
+        ACTIONS.put("/dial", "发起外呼");
+        ACTIONS.put("/answer", "接听");
+        ACTIONS.put("/hangup", "挂断");
+        ACTIONS.put("/control", "通话控制");
+        ACTIONS.put("/conference", "电话会议");
+        ACTIONS.put("/group-call", "发起群呼");
+        ACTIONS.put("/transcribe", "语音转写");
+        ACTIONS.put("/ignore", "忽略");
+        ACTIONS.put("/makeup-planned", "补签");
+        ACTIONS.put("/makeup", "补签");
+        ACTIONS.put("/feedback", "提交反馈");
+        ACTIONS.put("/link-event", "关联事件");
     }
 
     /**

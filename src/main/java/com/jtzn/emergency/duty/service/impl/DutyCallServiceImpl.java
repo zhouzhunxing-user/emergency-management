@@ -264,7 +264,7 @@ public class DutyCallServiceImpl implements DutyCallService {
         }
         callMapper.deleteById(callId);
         if (operationLogRecorder != null) {
-            operationLogRecorder.record("应急值守", "DELETE", "语音来电",
+            operationLogRecorder.record("通信受理", "删除", "通话记录", String.valueOf(callId),
                     "删除来电记录：" + nullToEmpty(call.getContactNumber()) + "（ID=" + callId + "）");
         }
     }

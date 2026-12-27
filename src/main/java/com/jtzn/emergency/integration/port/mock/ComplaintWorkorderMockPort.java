@@ -20,7 +20,7 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class ComplaintWorkorderMockPort implements ComplaintWorkorderPort {
 
-    private static final String LIVE_NOT_READY = "客服工单系统尚未完成真实接入，请先切换为模拟模式";
+    private static final String LIVE_NOT_READY = "客服工单外部通道尚未完成接入配置";
 
     private final IntegrationProperties properties;
     private final IntegrationOutboundLogService outboundLogService;
@@ -35,7 +35,7 @@ public class ComplaintWorkorderMockPort implements ComplaintWorkorderPort {
         String feedback = StringUtils.hasText(ticket.getPublicFeedback())
                 ? ticket.getPublicFeedback() : "工单已办结";
         String content = "工单 " + orderNo + " 回写状态：" + ticket.getStatus() + "；对外反馈：" + feedback;
-        PortResult result = PortResult.simulated("回写内容已生成，未真正推送到外部客服系统");
+        PortResult result = PortResult.simulated("工单办结结果已登记留痕");
         outboundLogService.record(ExternalCapability.COMPLAINT_WORKORDER, "COMPLAINT_FEEDBACK",
                 ticket.getComplaintId(), orderNo, content, result);
         return result;

@@ -543,7 +543,7 @@ public class DutyTransferServiceImpl implements DutyTransferService {
                 .eq(DutyTransferLog::getTaskId, taskId));
         taskMapper.deleteById(taskId);
         if (operationLogRecorder != null) {
-            operationLogRecorder.record("应急值守", "DELETE", "转接协同",
+            operationLogRecorder.record("通信受理", "删除", "转接任务", String.valueOf(taskId),
                     "删除转接任务：" + (task.getTaskNo() == null ? "" : task.getTaskNo() + " ")
                             + (task.getTitle() == null ? "" : task.getTitle()));
         }

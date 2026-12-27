@@ -44,13 +44,13 @@ public class ReportController {
     private final StatReportService statReportService;
 
     @PostMapping("/page")
-    @PreAuthorize("hasAnyAuthority('visual:report:list', 'emg:visual:report:list', 'eval:task:view', 'eval:report:generate', 'emg:evaluation:overview:list', 'emg:evaluation:system:list', 'emg:evaluation:capability:list', 'emg:evaluation:plan:list', 'emg:evaluation:effect:list', 'emg:evaluation:loss:list')")
+    @PreAuthorize("hasAnyAuthority('visual:report:list', 'emg:visual:report:list', 'emg:approval:center:list', 'emg:approval:center:handle', 'eval:task:view', 'eval:report:generate', 'emg:evaluation:overview:list', 'emg:evaluation:system:list', 'emg:evaluation:capability:list', 'emg:evaluation:plan:list', 'emg:evaluation:effect:list', 'emg:evaluation:loss:list')")
     public ApiResult<PageResult<Report>> page(@RequestBody(required = false) ReportPageQuery request) {
         return ApiResult.ok(reportService.page(request));
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('visual:report:list', 'emg:visual:report:list', 'eval:task:view', 'eval:report:generate', 'emg:evaluation:overview:list', 'emg:evaluation:system:list', 'emg:evaluation:capability:list', 'emg:evaluation:plan:list', 'emg:evaluation:effect:list', 'emg:evaluation:loss:list')")
+    @PreAuthorize("hasAnyAuthority('visual:report:list', 'emg:visual:report:list', 'emg:approval:center:list', 'emg:approval:center:handle', 'eval:task:view', 'eval:report:generate', 'emg:evaluation:overview:list', 'emg:evaluation:system:list', 'emg:evaluation:capability:list', 'emg:evaluation:plan:list', 'emg:evaluation:effect:list', 'emg:evaluation:loss:list')")
     public ApiResult<Report> detail(@PathVariable Long id) {
         return ApiResult.ok(reportService.get(id));
     }

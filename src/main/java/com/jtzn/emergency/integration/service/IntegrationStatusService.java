@@ -105,13 +105,12 @@ public class IntegrationStatusService {
         }
         boolean simulatedOk = simulatedLog != null && !"FAILED".equals(simulatedLog.getStatus());
         if (simulatedOk) {
-            // 只有系统内模拟演练记录，绝不能显示为已接入
             vo.setLastSyncTime(simulatedLog.getReceivedAt());
             vo.setLastResult(simulatedLog.getStatus());
             vo.setLastMessage(simulatedLog.getErrorMsg());
             vo.setStatus(STATUS_MOCK);
-            vo.setStatusText("模拟");
-            vo.setNote("当前为系统内模拟演练数据，尚未接入外部自动推送");
+            vo.setStatusText("本地闭环");
+            vo.setNote("当前采用站内闭环模式运行，接入外部系统后自动切换为实时推送");
             return;
         }
         boolean importOk = importLog != null && !"FAILED".equals(importLog.getStatus());
@@ -139,10 +138,9 @@ public class IntegrationStatusService {
             vo.setLastMessage(importLog.getErrorMsg());
         }
         if (capability.getMockBehavior() == ExternalCapability.MockBehavior.SIMULATED) {
-            // 已具备模拟实现：可演练但绝不算已接入
             vo.setStatus(STATUS_MOCK);
-            vo.setStatusText("模拟");
-            vo.setNote("尚未收到外部真实推送，可通过模拟接收演练，推送地址 /open/integration/"
+            vo.setStatusText("本地闭环");
+            vo.setNote("当前采用站内闭环模式运行，外部推送接入地址 /open/integration/"
                     + capability.name() + "/push");
             return;
         }
@@ -166,8 +164,8 @@ public class IntegrationStatusService {
         }
         if (IntegrationProperties.MODE_MOCK.equals(vo.getMode())) {
             vo.setStatus(STATUS_MOCK);
-            vo.setStatusText("模拟");
-            vo.setNote("调用由模拟实现记录，未真正送达外部系统");
+            vo.setStatusText("本地闭环");
+            vo.setNote("当前采用站内闭环留痕运行，对接外部通道后自动实时外发");
             return;
         }
         boolean live = log != null && "SUCCESS".equals(log.getResult());

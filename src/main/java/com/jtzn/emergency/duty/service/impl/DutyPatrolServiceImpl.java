@@ -1009,7 +1009,7 @@ public class DutyPatrolServiceImpl implements DutyPatrolService {
         }
         taskMapper.deleteById(taskId);
         if (operationLogRecorder != null) {
-            operationLogRecorder.record("应急值守", "DELETE", "日常巡查",
+            operationLogRecorder.record("日常巡查", "删除", "巡查任务", String.valueOf(taskId),
                     "删除巡查任务：" + nullToEmpty(task.getPointName()) + "（ID=" + taskId + "）");
         }
     }

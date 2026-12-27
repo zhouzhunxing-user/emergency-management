@@ -33,14 +33,14 @@ public class OperationLogAspect {
     /** 文本字段最大长度 */
     private static final int MAX_TEXT = 500;
 
-    /** 对象ID候选读取方法，按优先级排序；业务实体主键优先于机构ID，末尾支持 record 的 id() 访问器 */
+    /** 对象ID候选读取方法，按优先级排序；全部业务实体主键优先于机构ID，末尾支持 record 的 id() 访问器 */
     private static final List<String> ID_GETTERS = List.of("getRecordId", "getHandoverId", "getScheduleId",
             "getTaskId", "getCallId", "getItemId", "getUserId", "getRoleId", "getMenuId", "getDeptId",
             "getCertId", "getStaffId", "getTeamId", "getEmergencyOrgId", "getLinkId", "getExpertId",
             "getVehicleId", "getDriverId", "getCompanyId", "getWarehouseId", "getCategoryId",
-            "getOrgId", "getShiftId", "getGroupId", "getDictTypeId", "getDictDataId",
+            "getShiftId", "getGroupId", "getDictTypeId", "getDictDataId",
             "getPlanId", "getEventId", "getMaterialId", "getTransferId", "getReportId", "getDocId",
-            "getTemplateId", "getMoveId", "getCheckId", "getId", "id");
+            "getTemplateId", "getMoveId", "getCheckId", "getOrgId", "getId", "id");
 
     /** 资源台账审核类型对应的对象类型 */
     private static final java.util.Map<String, String> RESOURCE_AUDIT_TYPES = java.util.Map.of(
@@ -60,7 +60,7 @@ public class OperationLogAspect {
      * @return 业务返回值
      * @throws Throwable 业务异常
      */
-    @Around("within(com.jtzn.emergency..controller.*)")
+    @Around("within(com.jtzn.emergency..controller.*) || within(com.jtzn.emergency.common.approval.ApprovalController)")
     public Object around(ProceedingJoinPoint joinPoint) throws Throwable {
         HttpServletRequest request = currentRequest();
         if (request == null) {
@@ -72,11 +72,15 @@ public class OperationLogAspect {
             return joinPoint.proceed();
         }
         long start = System.currentTimeMillis();
+        OperationLogRecorder.clearHandledFlag();
         try {
             Object result = joinPoint.proceed();
-            safeRecord(joinPoint, uri, httpMethod, result, null, start);
+            if (!OperationLogRecorder.consumeHandledFlag()) {
+                safeRecord(joinPoint, uri, httpMethod, result, null, start);
+            }
             return result;
         } catch (Throwable ex) {
+            OperationLogRecorder.clearHandledFlag();
             safeRecord(joinPoint, uri, httpMethod, null, ex, start);
             throw ex;
         }

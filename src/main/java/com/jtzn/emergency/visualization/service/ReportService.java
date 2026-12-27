@@ -713,11 +713,11 @@ public class ReportService {
                     .in(EvalTask::getStatus, Set.of("CONFIRMED", "REPORTED"))
                     .set(EvalTask::getStatus, "ARCHIVED"));
         }
-        writeReportApproval(report, "CANCEL", "CONFIRMED", "ARCHIVED", null);
+        writeReportApproval(report, "ARCHIVE", "CONFIRMED", "ARCHIVED", null);
     }
 
     /**
-     * 评估报告统一审批留痕（bizType = EVAL_REPORT）：确认记 APPROVE、撤回记 WITHDRAW、归档记 CANCEL。
+     * 评估报告统一审批留痕（bizType = EVAL_REPORT）：确认记 APPROVE、撤回记 WITHDRAW、归档记 ARCHIVE。
      *
      * @param report 报告
      * @param action 动作
