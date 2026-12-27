@@ -62,12 +62,17 @@ public class EvalStrategyService {
     }
 
     public List<EvalStrategy> list(String status, String keyword) {
+        return list(status, null, keyword);
+    }
+
+    public List<EvalStrategy> list(String status, String scenarioCategory, String keyword) {
         List<EvalStrategy> rows = strategyMapper.selectList(new LambdaQueryWrapper<EvalStrategy>()
                 .in(EvalStrategy::getOrgId, bizScope.readableOrgIds())
                 .eq(StringUtils.hasText(status), EvalStrategy::getStatus, status)
+                .eq(StringUtils.hasText(scenarioCategory), EvalStrategy::getScenarioCategory, scenarioCategory)
                 .like(StringUtils.hasText(keyword), EvalStrategy::getName, keyword)
                 .orderByDesc(EvalStrategy::getCreateTime));
-        rows.forEach(this::decorate);
+        decorateBatch(rows);
         return rows;
     }
 
@@ -148,26 +153,54 @@ public class EvalStrategyService {
         EvalStrategy strategy = requireReadable(strategyId);
         decorate(strategy);
         List<Map<String, Object>> rows = new ArrayList<>();
-        if (strategy.getLinkedPlanId() == null) {
+        if ("DRAFT".equals(strategy.getStatus())) {
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("strategy", strategy);
+            result.put("eventCount", 0);
             result.put("rows", rows);
             result.put("hasData", false);
-            result.put("message", "策略未关联预案，无法进行差异分析");
+            result.put("message", "策略尚处于草稿状态，请启用后再开展效果差异分析");
             return result;
         }
-        List<PlanEvent> events = eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
+        if (strategy.getLinkedPlanId() == null && !StringUtils.hasText(strategy.getScenarioCategory())) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("strategy", strategy);
+            result.put("eventCount", 0);
+            result.put("rows", rows);
+            result.put("hasData", false);
+            result.put("message", "策略未关联预案且未指定交通场景，无法进行差异分析");
+            return result;
+        }
+        LambdaQueryWrapper<PlanEvent> eventWrapper = new LambdaQueryWrapper<PlanEvent>()
                 .eq(PlanEvent::getOrgId, strategy.getOrgId())
-                .eq(PlanEvent::getLinkedPlanId, strategy.getLinkedPlanId())
                 .eq(PlanEvent::getStatus, "CLOSED")
-                .eq(PlanEvent::getIsHistory, 0));
+                .eq(PlanEvent::getIsHistory, 0);
+        if (strategy.getLinkedPlanId() != null) {
+            eventWrapper.eq(PlanEvent::getLinkedPlanId, strategy.getLinkedPlanId());
+        } else {
+            eventWrapper.eq(PlanEvent::getCategory, strategy.getScenarioCategory());
+        }
+        if (strategy.getActivatedAt() != null) {
+            eventWrapper.ge(PlanEvent::getOccurredAt, strategy.getActivatedAt());
+        }
+        List<PlanEvent> events = eventMapper.selectList(eventWrapper);
+        Map<Long, EventOutcome> outcomeByEvent = new LinkedHashMap<>();
+        if (!events.isEmpty()) {
+            List<Long> eventIds = events.stream().map(PlanEvent::getEventId).filter(Objects::nonNull).toList();
+            if (!eventIds.isEmpty()) {
+                outcomeMapper.selectList(new LambdaQueryWrapper<EventOutcome>()
+                                .in(EventOutcome::getEventId, eventIds)
+                                .eq(EventOutcome::getConfirmed, 1))
+                        .forEach(item -> outcomeByEvent.putIfAbsent(item.getEventId(), item));
+            }
+        }
         int sampleTotal = 0;
         for (String[] metric : METRICS) {
             String code = metric[0];
             BigDecimal expected = expectedOf(strategy, code);
             List<BigDecimal> actuals = new ArrayList<>();
             for (PlanEvent event : events) {
-                BigDecimal actual = actualOf(code, event);
+                BigDecimal actual = actualOf(code, event, outcomeByEvent.get(event.getEventId()));
                 if (actual != null) {
                     actuals.add(actual);
                 }
@@ -191,17 +224,14 @@ public class EvalStrategyService {
         result.put("eventCount", events.size());
         result.put("rows", rows);
         result.put("hasData", sampleTotal > 0);
-        result.put("message", strategy.getLinkedPlanId() == null ? "策略未关联预案，无法进行差异分析"
-                : sampleTotal == 0 ? "暂无实际处置数据，无法进行差异分析" : null);
+        result.put("message", sampleTotal == 0
+                ? (strategy.getActivatedAt() != null ? "策略生效后暂无匹配的已闭环处置事件" : "暂无实际处置数据，无法进行差异分析")
+                : null);
         return result;
     }
 
     // ------------------------------------------------------------------ 内部
-    private BigDecimal actualOf(String code, PlanEvent event) {
-        EventOutcome outcome = outcomeMapper.selectOne(new LambdaQueryWrapper<EventOutcome>()
-                .eq(EventOutcome::getEventId, event.getEventId())
-                .eq(EventOutcome::getConfirmed, 1)
-                .last("LIMIT 1"));
+    private BigDecimal actualOf(String code, PlanEvent event, EventOutcome outcome) {
         if (outcome == null) {
             return null;
         }
@@ -212,6 +242,27 @@ public class EvalStrategyService {
             case "COST" -> confirmedCost(event.getEventId());
             default -> null;
         };
+    }
+
+    private void decorateBatch(List<EvalStrategy> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        List<Long> planIds = rows.stream().map(EvalStrategy::getLinkedPlanId)
+                .filter(Objects::nonNull).distinct().toList();
+        Map<Long, String> planNames = new LinkedHashMap<>();
+        if (!planIds.isEmpty()) {
+            List<PlanDoc> plans = planDocMapper.selectBatchIds(planIds);
+            if (plans != null) {
+                plans.forEach(plan -> planNames.put(plan.getPlanId(), plan.getPlanName()));
+            }
+        }
+        for (EvalStrategy row : rows) {
+            if (row.getLinkedPlanId() != null) {
+                row.setLinkedPlanName(planNames.get(row.getLinkedPlanId()));
+            }
+            row.setPreMetricList(preMetricsOf(row.getPreMetrics()));
+        }
     }
 
     private BigDecimal minutes(java.time.LocalDateTime from, java.time.LocalDateTime to) {

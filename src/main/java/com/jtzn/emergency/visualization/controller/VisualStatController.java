@@ -49,6 +49,10 @@ public class VisualStatController {
         vo.setCategories(statService.categories());
         vo.setLevels(List.of("Ⅰ级", "Ⅱ级", "Ⅲ级", "Ⅳ级"));
         vo.setRegions(List.copyOf(regionService.knownRegionNames()));
+        vo.setRoads(regionService.list().stream()
+                .map(com.jtzn.emergency.visualization.entity.VisualRegion::getRoad)
+                .filter(org.springframework.util.StringUtils::hasText)
+                .distinct().sorted().toList());
         return ApiResult.ok(vo);
     }
 

@@ -28,6 +28,23 @@ public class AnalysisResultVO {
     private String forecastMethod;
     /** 最小二乘线性回归趋势摘要（有效样本不足 2 个月时为 null） */
     private RegressionSummary regression;
+    /** 未来 1-3 个月短期高发预测（高发类型、高发区域、高发时段） */
+    private java.util.Map<String, Object> shortTermForecast;
+    /** 空间区域扩散趋势分析 */
+    private List<SpatialDiffusion> spatialDiffusion;
+
+    /** 空间区域扩散趋势项 */
+    @Data
+    public static class SpatialDiffusion {
+        private String region;
+        private Long currentCount;
+        private Long baselineCount;
+        private BigDecimal currentShare;
+        private BigDecimal baselineShare;
+        private BigDecimal shareChange;
+        private String status;
+        private String advice;
+    }
 
     /** 分组对比 */
     @Data

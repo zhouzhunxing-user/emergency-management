@@ -96,4 +96,7 @@ public class PlanDoc extends BaseEntity {
     /** 上级对下级预案下发的指导意见（只读展示，不改任何主数据） */
     @TableField(exist = false)
     private List<PlanReview> guidances;
+    /** 基于模板生成预案时用户填写/覆盖的专有变量值 */
+    @TableField(exist = false)
+    private java.util.Map<String, String> variableValues;
 }

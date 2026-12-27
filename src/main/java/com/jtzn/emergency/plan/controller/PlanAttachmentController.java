@@ -47,6 +47,12 @@ public class PlanAttachmentController {
         return planAttachmentService.download(id);
     }
 
+    @GetMapping("/{id}/preview")
+    @PreAuthorize("hasAnyAuthority('plan:doc:list', 'plan:event:list', 'plan:trace:view', 'plan:drill:list')")
+    public ResponseEntity<Resource> preview(@PathVariable Long id) {
+        return planAttachmentService.preview(id);
+    }
+
     @DeleteMapping("/{id}")
     @PreAuthorize("hasAnyAuthority('plan:ref:edit', 'plan:drill:edit', 'plan:event:generate', 'plan:event:push', 'plan:event:close')")
     public ApiResult<Void> delete(@PathVariable Long id) {

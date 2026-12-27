@@ -103,6 +103,9 @@ public class PlanDrillService {
         Map<Long, PlanDoc> planMap = planDocMapper.selectList(new LambdaQueryWrapper<PlanDoc>()
                         .in(PlanDoc::getOrgId, support.readableOrgIds())).stream()
                 .collect(Collectors.toMap(PlanDoc::getPlanId, doc -> doc, (a, b) -> a));
+        Map<Long, String> orgNames = support.orgNames(list.stream()
+                .map(PlanDrill::getOrgId).filter(Objects::nonNull)
+                .collect(Collectors.toCollection(java.util.LinkedHashSet::new)));
         return list.stream().peek(item -> {
             PlanDoc linked = item.getPlanId() == null ? null : planMap.get(item.getPlanId());
             item.setPlanName(linked == null ? null : linked.getPlanName());
@@ -122,7 +125,7 @@ public class PlanDrillService {
                 item.setRectifyStatus("NONE");
             }
             item.setSimSteps(support.parseMapList(item.getSimStepsJson()));
-            item.setOrgName(support.orgName(item.getOrgId()));
+            item.setOrgName(orgNames.get(item.getOrgId()));
         }).toList();
     }
 

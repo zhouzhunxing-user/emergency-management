@@ -61,8 +61,9 @@ public class PlanDocController {
                                          @RequestParam(required = false) String category,
                                          @RequestParam(required = false) String eventType,
                                          @RequestParam(required = false) String level,
-                                         @RequestParam(required = false) String status) {
-        return ApiResult.ok(planService.list(keyword, category, eventType, level, status));
+                                         @RequestParam(required = false) String status,
+                                         @RequestParam(required = false) Boolean reviewDueOnly) {
+        return ApiResult.ok(planService.list(keyword, category, eventType, level, status, reviewDueOnly));
     }
 
     @GetMapping("/{id}")

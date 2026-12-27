@@ -684,7 +684,185 @@ public class EvalLossService {
                     "处置效果评估「" + row.get("name") + "」维度得分 < 60 分",
                     "建议核实原因，形成整改责任清单并限期闭环"));
         }
+        List<String> staffNames = disposalStaffNames(lossTask.getEventId());
+        if (!staffNames.isEmpty()) {
+            if ((total != null && total.compareTo(BigDecimal.valueOf(85)) >= 0) || fullMark) {
+                for (String staffName : staffNames) {
+                    drafts.add(rewardDraft("REWARD", "PERSON", staffName,
+                            eventTitle + "一线响应与协同处置表现突出（关联处置方案成员）",
+                            total != null && total.compareTo(BigDecimal.valueOf(85)) >= 0
+                                    ? "处置效果评估总分 ≥ 85 分" : "处置效果评估「" + fullMarkName + "」维度得分 100 分",
+                            "建议纳入年度评优并予以通报表扬"));
+                }
+            }
+            if (!weakDims.isEmpty()) {
+                String leadName = staffNames.get(0);
+                String weakNames = weakDims.stream().map(r -> String.valueOf(r.get("name")))
+                        .collect(java.util.stream.Collectors.joining("、"));
+                drafts.add(rewardDraft("DUTY", "PERSON", leadName,
+                        eventTitle + "中「" + weakNames + "」环节评分偏低（< 60 分），建议复盘履职情况",
+                        "处置效果评估存在薄弱维度",
+                        "建议开展复盘约谈并明确后续改进职责"));
+            }
+        }
         return drafts;
+    }
+
+    /**
+     * 解析事件最新处置方案中的参与人员姓名（最多取前 3 名去重）。
+     */
+    private List<String> disposalStaffNames(Long eventId) {
+        if (eventId == null || disposalMapper == null) {
+            return List.of();
+        }
+        com.jtzn.emergency.plan.entity.PlanDisposal disposal = disposalMapper.selectOne(
+                new LambdaQueryWrapper<com.jtzn.emergency.plan.entity.PlanDisposal>()
+                        .eq(com.jtzn.emergency.plan.entity.PlanDisposal::getEventId, eventId)
+                        .orderByDesc(com.jtzn.emergency.plan.entity.PlanDisposal::getDisposalId)
+                        .last("LIMIT 1"));
+        if (disposal == null || !StringUtils.hasText(disposal.getStaffJson())) {
+            return List.of();
+        }
+        try {
+            List<Map<String, Object>> staffRows = objectMapper.readValue(disposal.getStaffJson(),
+                    new TypeReference<List<Map<String, Object>>>() {
+                    });
+            List<String> names = new ArrayList<>();
+            for (Map<String, Object> row : staffRows) {
+                Object raw = row.get("name");
+                if (raw == null) {
+                    raw = row.get("staffName");
+                }
+                if (raw == null) {
+                    raw = row.get("nickName");
+                }
+                String name = raw == null ? "" : String.valueOf(raw).strip();
+                if (StringUtils.hasText(name) && !names.contains(name)) {
+                    names.add(name);
+                }
+                if (names.size() >= 3) {
+                    break;
+                }
+            }
+            return names;
+        } catch (Exception ignored) {
+            return List.of();
+        }
+    }
+
+    /**
+     * 全局奖惩评估档案查询：跨事件检索当前机构可读范围下的全部奖励与责任记录。
+     */
+    public List<Map<String, Object>> rewardArchive(String kind, String targetType, String status, String keyword) {
+        List<Long> orgIds = bizScope.readableOrgIds();
+        List<EvalTask> lossTasks = taskMapper.selectList(new LambdaQueryWrapper<EvalTask>()
+                .in(EvalTask::getOrgId, orgIds)
+                .eq(EvalTask::getEvalType, "LOSS")
+                .eq(EvalTask::getIsHistory, 0)
+                .ne(EvalTask::getStatus, "CANCELLED"));
+        if (lossTasks == null || lossTasks.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, EvalTask> taskMap = lossTasks.stream()
+                .collect(java.util.stream.Collectors.toMap(EvalTask::getTaskId, item -> item, (a, b) -> a));
+        List<EvalReward> rewards = rewardMapper.selectList(new LambdaQueryWrapper<EvalReward>()
+                .in(EvalReward::getTaskId, taskMap.keySet())
+                .eq(StringUtils.hasText(kind), EvalReward::getKind, kind)
+                .eq(StringUtils.hasText(targetType), EvalReward::getTargetType, targetType)
+                .eq(StringUtils.hasText(status), EvalReward::getStatus, status)
+                .orderByDesc(EvalReward::getCreateTime)
+                .orderByDesc(EvalReward::getRewardId));
+        if (rewards == null || rewards.isEmpty()) {
+            return List.of();
+        }
+        List<Long> eventIds = lossTasks.stream().map(EvalTask::getEventId)
+                .filter(Objects::nonNull).distinct().toList();
+        Map<Long, PlanEvent> eventMap = new java.util.HashMap<>();
+        if (!eventIds.isEmpty()) {
+            List<PlanEvent> events = eventMapper.selectBatchIds(eventIds);
+            if (events != null) {
+                events.forEach(ev -> eventMap.put(ev.getEventId(), ev));
+            }
+        }
+        Map<Long, String> orgNames = bizScope.orgNames(orgIds);
+        String kw = keyword == null ? "" : keyword.strip();
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (EvalReward r : rewards) {
+            EvalTask t = taskMap.get(r.getTaskId());
+            if (t == null) {
+                continue;
+            }
+            PlanEvent ev = t.getEventId() == null ? null : eventMap.get(t.getEventId());
+            String eventTitle = ev != null ? ev.getTitle() : t.getObjectName();
+            String eventNo = ev != null ? ev.getEventNo() : t.getTaskNo();
+            if (!kw.isEmpty()) {
+                String haystack = String.join(" ",
+                        safe(r.getTargetName()), safe(r.getDeed()), safe(r.getBasis()),
+                        safe(r.getMeasure()), safe(eventTitle), safe(eventNo));
+                if (!haystack.contains(kw)) {
+                    continue;
+                }
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("rewardId", r.getRewardId());
+            row.put("taskId", r.getTaskId());
+            row.put("eventId", t.getEventId());
+            row.put("eventNo", eventNo);
+            row.put("eventTitle", eventTitle);
+            row.put("orgId", t.getOrgId());
+            row.put("orgName", orgNames.getOrDefault(t.getOrgId(), ""));
+            row.put("kind", r.getKind());
+            row.put("targetType", r.getTargetType());
+            row.put("targetName", r.getTargetName());
+            row.put("deed", r.getDeed());
+            row.put("basis", r.getBasis());
+            row.put("measure", r.getMeasure());
+            row.put("status", r.getStatus());
+            row.put("confirmedAt", r.getReviewedAt());
+            row.put("createTime", r.getCreateTime());
+            result.add(row);
+        }
+        return result;
+    }
+
+    /**
+     * 导出全局奖惩评估档案 CSV。
+     */
+    public byte[] exportRewardArchiveCsv(String kind, String targetType, String status, String keyword) {
+        List<Map<String, Object>> rows = rewardArchive(kind, targetType, status, keyword);
+        List<List<String>> csvRows = new ArrayList<>();
+        csvRows.add(List.of("所属机构", "事件编号", "事件名称", "奖惩类型", "对象类型",
+                "对象名称", "主要事迹或问题", "判定依据", "建议措施", "状态", "确认时间"));
+        for (Map<String, Object> row : rows) {
+            String kindLabel = "REWARD".equals(row.get("kind")) ? "奖励" : "责任";
+            String targetLabel = "PERSON".equals(row.get("targetType")) ? "个人" : "单位";
+            String statusLabel = switch (String.valueOf(row.get("status"))) {
+                case "CONFIRMED" -> "已确认";
+                case "ADJUSTED" -> "已调整";
+                case "REVOKED" -> "已撤销";
+                default -> "待确认";
+            };
+            csvRows.add(List.of(
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("orgName")),
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("eventNo")),
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("eventTitle")),
+                    kindLabel,
+                    targetLabel,
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("targetName")),
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("deed")),
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("basis")),
+                    com.jtzn.emergency.common.export.CsvExportUtils.safe(row.get("measure")),
+                    statusLabel,
+                    row.get("confirmedAt") == null ? "" : String.valueOf(row.get("confirmedAt")).replace('T', ' ')
+            ));
+        }
+        StringBuilder sb = new StringBuilder("\uFEFF");
+        for (List<String> line : csvRows) {
+            sb.append(line.stream()
+                    .map(cell -> "\"" + (cell == null ? "" : cell.replace("\"", "\"\"")) + "\"")
+                    .collect(java.util.stream.Collectors.joining(","))).append("\r\n");
+        }
+        return sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
 
     /**

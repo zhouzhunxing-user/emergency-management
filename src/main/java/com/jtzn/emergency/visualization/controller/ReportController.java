@@ -155,6 +155,14 @@ public class ReportController {
         return ApiResult.ok(reportService.uploadExternal(title, reportType, file));
     }
 
+    @PostMapping("/{id}/replace-file")
+    @PreAuthorize("hasAnyAuthority('visual:report:upload', 'visual:report:edit')")
+    public ApiResult<Void> replaceFile(@PathVariable Long id,
+                                       @RequestParam("file") MultipartFile file) {
+        reportService.replaceExternalFile(id, file);
+        return ApiResult.ok();
+    }
+
     @PostMapping("/stat/preview")
     @PreAuthorize("hasAnyAuthority('visual:report:list', 'emg:visual:report:list')")
     public ApiResult<StatReportPreviewVO> statPreview(@RequestBody StatReportRequest request) {
@@ -164,7 +172,21 @@ public class ReportController {
     @PostMapping("/stat/export")
     @PreAuthorize("hasAnyAuthority('visual:export', 'visual:report:export')")
     public ResponseEntity<byte[]> statExport(@RequestBody StatReportRequest request) {
-        byte[] content = statReportService.export(request);
+        String format = request != null && request.getFormat() != null
+                ? request.getFormat().strip().toUpperCase(java.util.Locale.ROOT) : "EXCEL";
+        byte[] content = statReportService.exportByFormat(request);
+        if ("WORD".equals(format) || "DOCX".equals(format)) {
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"stat-report.docx\"")
+                    .contentType(MediaType.parseMediaType(DOCX))
+                    .body(content);
+        }
+        if ("PDF".equals(format)) {
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"stat-report.pdf\"")
+                    .contentType(MediaType.APPLICATION_PDF)
+                    .body(content);
+        }
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"stat-report.xlsx\"")
                 .contentType(MediaType.parseMediaType(XLSX))

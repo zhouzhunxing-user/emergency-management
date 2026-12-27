@@ -120,6 +120,9 @@ public class EvalTaskService {
     private final ApprovalPort approvalPort;
     /** 总览灾害损失聚合：按已核定损失任务汇总全部损失明细金额。 */
     private final EvalLossItemMapper lossItemMapper;
+    /** 过程再现回查（可选注入，兼容历史单测构造函数） */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.jtzn.emergency.evaluation.mapper.EvalReplayMapper replayMapper;
 
     public record CreateRequest(String evalType, Long objectId, String period) {
     }
@@ -160,7 +163,7 @@ public class EvalTaskService {
         IPage<EvalTask> page = taskMapper.selectPage(
                 PageUtils.createPage(PageUtils.normalizePageNum(request.page()),
                         PageUtils.normalizePageSize(request.pageSize())), wrapper);
-        page.getRecords().forEach(this::decorate);
+        decorateBatch(page.getRecords());
         return PageResult.of(page);
     }
 
@@ -831,7 +834,7 @@ public class EvalTaskService {
             if (before != null || during != null) {
                 actual = "事前预警：" + (Integer.valueOf(1).equals(before) ? "是" : "否")
                         + "；事中数据支撑：" + (during == null ? "—" : during);
-                diff = Integer.valueOf(1).equals(before) && "完整".equals(during)
+                diff = Integer.valueOf(1).equals(before) && "充分".equals(during)
                         ? "符合要求" : "存在差距";
             }
         } else if (name.contains("次生灾害")) {
@@ -867,7 +870,7 @@ public class EvalTaskService {
             return null;
         }
         return switch (during) {
-            case "FULL" -> "完整";
+            case "FULL" -> "充分";
             case "PART" -> "部分";
             case "NONE" -> "无";
             default -> during;
@@ -882,7 +885,13 @@ public class EvalTaskService {
         if (!StringUtils.hasText(forecast) || !StringUtils.hasText(actual)) {
             return null;
         }
-        return forecast.trim().equals(actual.trim()) ? "判断一致" : "判断存在差异";
+        String normA = forecast.replaceAll("[\\s，。；：、,.!?;:！（）()“”\"']+", "");
+        String normB = actual.replaceAll("[\\s，。；：、,.!?;:！（）()“”\"']+", "");
+        if (normA.isEmpty() || normB.isEmpty()) {
+            return null;
+        }
+        return (normA.equals(normB) || normA.contains(normB) || normB.contains(normA))
+                ? "判断一致" : "判断存在差异";
     }
 
     // ------------------------------------------------------------------ 评分
@@ -1709,27 +1718,70 @@ public class EvalTaskService {
         return text.length() <= max ? text : text.substring(0, max - 1) + "…";
     }
 
-    private void decorate(EvalTask task) {
-        task.setOverdue(isOverdue(task));
-        SysOrg org = orgMapper.selectById(task.getOrgId());
-        task.setOrgName(org == null ? "" : org.getOrgName());
-        if (task.getEventId() != null) {
-            PlanEvent event = eventMapper.selectById(task.getEventId());
-            if (event != null) {
-                task.setEventLevel(event.getLevel());
-                task.setEventOccurredAt(event.getOccurredAt());
-                task.setEventClosedAt(event.getClosedAt());
-            }
-            if ("EFFECT".equals(task.getEvalType())) {
-                EvalTask loss = taskMapper.selectOne(new LambdaQueryWrapper<EvalTask>()
-                        .eq(EvalTask::getEventId, task.getEventId())
-                        .eq(EvalTask::getEvalType, "LOSS")
-                        .ne(EvalTask::getStatus, "CANCELLED")
-                        .orderByDesc(EvalTask::getTaskId)
-                        .last("LIMIT 1"));
-                task.setRelatedLossStatus(loss == null ? null : loss.getLossStatus());
+    private void decorateBatch(List<EvalTask> tasks) {
+        if (tasks == null || tasks.isEmpty()) {
+            return;
+        }
+        List<Long> orgIds = tasks.stream().map(EvalTask::getOrgId)
+                .filter(Objects::nonNull).distinct().toList();
+        Map<Long, String> orgNames = new HashMap<>();
+        if (!orgIds.isEmpty()) {
+            List<SysOrg> orgs = orgMapper.selectBatchIds(orgIds);
+            if (orgs != null) {
+                orgs.forEach(org -> orgNames.put(org.getOrgId(), org.getOrgName()));
             }
         }
+        List<Long> eventIds = tasks.stream().map(EvalTask::getEventId)
+                .filter(Objects::nonNull).distinct().toList();
+        Map<Long, PlanEvent> eventMap = new HashMap<>();
+        Map<Long, String> lossStatusMap = new HashMap<>();
+        Map<Long, Long> replayReportMap = new HashMap<>();
+        if (!eventIds.isEmpty()) {
+            List<PlanEvent> events = eventMapper.selectBatchIds(eventIds);
+            if (events != null) {
+                events.forEach(event -> eventMap.put(event.getEventId(), event));
+            }
+            List<EvalTask> losses = taskMapper.selectList(new LambdaQueryWrapper<EvalTask>()
+                    .in(EvalTask::getEventId, eventIds)
+                    .eq(EvalTask::getEvalType, "LOSS")
+                    .ne(EvalTask::getStatus, "CANCELLED")
+                    .orderByDesc(EvalTask::getTaskId));
+            if (losses != null) {
+                losses.forEach(loss -> lossStatusMap.putIfAbsent(loss.getEventId(), loss.getLossStatus()));
+            }
+            if (replayMapper != null) {
+                List<com.jtzn.emergency.evaluation.entity.EvalReplay> replays = replayMapper.selectList(
+                        new LambdaQueryWrapper<com.jtzn.emergency.evaluation.entity.EvalReplay>()
+                                .in(com.jtzn.emergency.evaluation.entity.EvalReplay::getEventId, eventIds));
+                if (replays != null) {
+                    replays.forEach(r -> {
+                        if (r.getReportId() != null) {
+                            replayReportMap.put(r.getEventId(), r.getReportId());
+                        }
+                    });
+                }
+            }
+        }
+        for (EvalTask task : tasks) {
+            task.setOverdue(isOverdue(task));
+            task.setOrgName(orgNames.getOrDefault(task.getOrgId(), ""));
+            if (task.getEventId() != null) {
+                PlanEvent event = eventMap.get(task.getEventId());
+                if (event != null) {
+                    task.setEventLevel(event.getLevel());
+                    task.setEventOccurredAt(event.getOccurredAt());
+                    task.setEventClosedAt(event.getClosedAt());
+                }
+                if ("EFFECT".equals(task.getEvalType())) {
+                    task.setRelatedLossStatus(lossStatusMap.get(task.getEventId()));
+                }
+                task.setReplayReportId(replayReportMap.get(task.getEventId()));
+            }
+        }
+    }
+
+    private void decorate(EvalTask task) {
+        decorateBatch(List.of(task));
     }
 
     private boolean isOverdue(EvalTask task) {

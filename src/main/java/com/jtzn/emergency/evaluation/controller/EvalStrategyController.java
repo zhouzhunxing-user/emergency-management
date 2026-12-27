@@ -32,8 +32,9 @@ public class EvalStrategyController {
     @GetMapping("/list")
     @PreAuthorize(EvalPermissions.READ_ALL)
     public ApiResult<List<EvalStrategy>> list(@RequestParam(required = false) String status,
+                                              @RequestParam(required = false) String scenarioCategory,
                                               @RequestParam(required = false) String keyword) {
-        return ApiResult.ok(strategyService.list(status, keyword));
+        return ApiResult.ok(strategyService.list(status, scenarioCategory, keyword));
     }
 
     @GetMapping("/{id}/diff")

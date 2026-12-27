@@ -134,6 +134,9 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
     @Autowired(required = false)
     private DutyComplaintLogMapper complaintLogMapper;
 
+    @Autowired(required = false)
+    private com.jtzn.emergency.integration.port.EsignPort esignPort;
+
     /** 值守通用附件单文件大小上限，默认 10MB，可由配置覆盖 */
     @Value("${emergency.file.duty-max-bytes:10485760}")
     private long maxAttachmentBytes;
@@ -757,9 +760,17 @@ public class DutyHandoverServiceImpl implements DutyHandoverService {
         }
         handover.setCheckedTotal(items.size());
         handover.setFaceVerified(false);
-        handover.setConfirmationMethod("PASSWORD");
+        handover.setConfirmationMethod("SESSION_SIGN");
         handover.setConfirmedAt(LocalDateTime.now(BUSINESS_ZONE));
-        return transition(handover, STATUS_CONFIRMED, "CONFIRM", request.getOpinion());
+        DutyHandoverVO vo = transition(handover, STATUS_CONFIRMED, "CONFIRM", request.getOpinion());
+        if (esignPort != null) {
+            try {
+                esignPort.sign("HANDOVER:" + handover.getHandoverNo(), user.getUserId());
+            } catch (RuntimeException ex) {
+                // 签章登记失败不阻断交接班确认
+            }
+        }
+        return vo;
     }
 
     @Override

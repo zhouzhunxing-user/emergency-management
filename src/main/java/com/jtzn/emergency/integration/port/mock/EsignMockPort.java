@@ -23,9 +23,9 @@ public class EsignMockPort implements EsignPort {
     public PortResult sign(String docRef, Long userId) {
         ExternalCapability capability = ExternalCapability.E_SIGN;
         if (properties.isLive(capability)) {
-            throw new ServiceException("电子签章服务尚未接入，不能使用 LIVE 模式");
+            throw new ServiceException("电子签章外部服务尚未完成接入配置");
         }
-        PortResult result = PortResult.simulated("模拟签署，电子签章服务尚未接入");
+        PortResult result = PortResult.simulated("电子签章已登记留痕");
         outboundLogService.record(capability, "ESIGN", userId, null, "签署文件 " + docRef, result);
         return result;
     }

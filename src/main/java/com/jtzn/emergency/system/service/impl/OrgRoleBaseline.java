@@ -40,7 +40,8 @@ final class OrgRoleBaseline {
             "emg:evaluation:effect:list", "emg:evaluation:loss:list",
             "eval:export", "eval:task:view", "eval:indicator:view", "eval:setting:view");
 
-    private static final Set<String> ADMIN_EXACT = Set.of(DASHBOARD, "sys:system:view");
+    private static final Set<String> ADMIN_EXACT = Set.of(
+            DASHBOARD, "sys:system:view", "emg:approval:center:list", "emg:approval:center:handle");
     private static final Set<String> ADMIN_FAMILIES = Set.of(
             "sys:user:", "sys:org:", "sys:role:", "sys:dept:", "sys:audit:", "sys:menu:", "sys:dict:");
 
@@ -70,6 +71,7 @@ final class OrgRoleBaseline {
             "emg:duty:handover:feedback");
 
     private static final Set<String> LEADER_EXTRA = Set.of(DASHBOARD, "sys:system:view", "sys:audit:list", "sys:audit:export",
+            "emg:approval:center:list", "emg:approval:center:handle",
             "emg:visual:dashboard:list", "emg:visual:query:list", "emg:visual:analysis:list",
             "emg:visual:map:list", "emg:visual:report:list",
             "visual:export", "visual:report:list", "visual:report:export");
@@ -105,7 +107,7 @@ final class OrgRoleBaseline {
 
     /** 值班员：执行层。能看排班和交接班，能登记/办理/上报，不能审核、归档、分派、签字 */
     private static final Set<String> OPERATOR = Set.of(
-            DASHBOARD,
+            DASHBOARD, "emg:approval:center:list",
             "emg:visual:dashboard:list", "emg:visual:query:list", "emg:visual:analysis:list",
             "emg:visual:map:list", "emg:visual:report:list",
             "visual:export", "visual:report:list", "visual:report:export",

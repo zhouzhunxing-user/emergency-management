@@ -113,6 +113,48 @@ public class ResourceLedgerService {
     private final ResourceSettingService settingService;
     private final ResourceSupport support;
     private final ApprovalPort approvalPort;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.jtzn.emergency.plan.service.PlanFieldCrypto fieldCrypto;
+
+    private String encryptSensitive(String raw) {
+        if (!StringUtils.hasText(raw) || fieldCrypto == null) {
+            return raw;
+        }
+        String trimmed = raw.strip();
+        return trimmed.startsWith("ENC:") ? trimmed : fieldCrypto.encrypt(trimmed);
+    }
+
+    private String decryptSensitive(String stored) {
+        if (!StringUtils.hasText(stored) || fieldCrypto == null) {
+            return stored;
+        }
+        return stored.startsWith("ENC:") ? fieldCrypto.decrypt(stored) : stored;
+    }
+
+    private String maskPhone(String phone) {
+        String plain = decryptSensitive(phone);
+        if (!StringUtils.hasText(plain) || plain.contains("*")) {
+            return plain;
+        }
+        String s = plain.strip();
+        if (s.length() >= 7) {
+            return s.substring(0, 3) + "****" + s.substring(s.length() - 4);
+        }
+        return s.charAt(0) + "***";
+    }
+
+    private String maskCertNo(String no) {
+        String plain = decryptSensitive(no);
+        if (!StringUtils.hasText(plain) || plain.contains("*")) {
+            return plain;
+        }
+        String s = plain.strip();
+        if (s.length() >= 10) {
+            return s.substring(0, 4) + "**********" + s.substring(s.length() - 4);
+        }
+        return s.length() >= 4 ? s.substring(0, 2) + "***" + s.substring(s.length() - 1) : "***";
+    }
     private final NoticeService noticeService;
     private final CommonTemplateService templateService;
     private final org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate jdbc;
@@ -625,6 +667,10 @@ public class ResourceLedgerService {
                 .in(TransportDriver::getOrgId, support.readableOrgIds())
                 .eq(StringUtils.hasText(auditStatus), TransportDriver::getAuditStatus, auditStatus)
                 .orderByDesc(TransportDriver::getCreateTime));
+        for (TransportDriver driver : list) {
+            driver.setPhone(maskPhone(driver.getPhone()));
+            driver.setLicenseNo(maskCertNo(driver.getLicenseNo()));
+        }
         String key = keyword == null ? "" : keyword.strip();
         return key.isEmpty() ? list : list.stream()
                 .filter(item -> contains(item.getDriverName(), key) || contains(item.getLicenseNo(), key)).toList();
@@ -1481,6 +1527,8 @@ public class ResourceLedgerService {
                 request.setPhone(null);
             }
             request.setOrgId(support.currentOrgId());
+            request.setPhone(encryptSensitive(request.getPhone()));
+            request.setLicenseNo(encryptSensitive(request.getLicenseNo()));
             request.setAuditStatus(auditStatusOnCreate("driver"));
             request.setAuditRemark(null);
             driverMapper.insert(request);
@@ -1488,9 +1536,11 @@ public class ResourceLedgerService {
             return request.getDriverId();
         }
         TransportDriver entity = requireDriver(request.getDriverId());
-        // 手机号脱敏时保留原值，其余字段显式 set 以便清空
+        // 手机号/驾驶证号脱敏占位时保留原加密值，新值则加密落库
         String phone = (request.getPhone() != null && request.getPhone().contains("*"))
-                ? entity.getPhone() : request.getPhone();
+                ? entity.getPhone() : encryptSensitive(request.getPhone());
+        String licenseNo = (request.getLicenseNo() != null && request.getLicenseNo().contains("*"))
+                ? entity.getLicenseNo() : encryptSensitive(request.getLicenseNo());
         driverMapper.update(null, new LambdaUpdateWrapper<TransportDriver>()
                 .eq(TransportDriver::getDriverId, entity.getDriverId())
                 .set(TransportDriver::getDriverName, request.getDriverName())
@@ -1498,7 +1548,7 @@ public class ResourceLedgerService {
                 .set(TransportDriver::getPhone, phone)
                 .set(TransportDriver::getLicenseType, request.getLicenseType())
                 .set(TransportDriver::getSkillType, request.getSkillType())
-                .set(TransportDriver::getLicenseNo, request.getLicenseNo())
+                .set(TransportDriver::getLicenseNo, licenseNo)
                 .set(TransportDriver::getLicenseExpire, request.getLicenseExpire())
                 .set(TransportDriver::getDriverStatus, request.getDriverStatus())
                 .set(TransportDriver::getAuditStatus, auditStatusOnEdit("driver", entity.getAuditStatus()))
@@ -1932,7 +1982,7 @@ public class ResourceLedgerService {
     }
 
     public String expertDirectoryCsv() {
-        List<EmergencyExpert> list = listExperts(null, null, "APPROVED");
+        List<EmergencyExpert> list = sortedApprovedExperts();
         StringWriter output = new StringWriter();
         try (var csv = CsvUtil.getWriter(output)) {
             csv.writeLine("专家姓名", "所属单位", "职称", "职务", "专业领域", "专业特长", "联系电话");
@@ -1942,6 +1992,61 @@ public class ResourceLedgerService {
             }
         }
         return "\uFEFF" + output;
+    }
+
+    private List<EmergencyExpert> sortedApprovedExperts() {
+        List<EmergencyExpert> list = new ArrayList<>(listExperts(null, null, "APPROVED"));
+        list.sort(java.util.Comparator
+                .comparing((EmergencyExpert e) -> e.getField() == null ? "" : e.getField())
+                .thenComparing(e -> e.getExpertName() == null ? "" : e.getExpertName()));
+        return list;
+    }
+
+    /**
+     * 多格式导出专家通讯录（CSV / EXCEL / WORD / PDF）。
+     */
+    public byte[] exportExpertsByFormat(String format) {
+        String fmt = format == null ? "CSV" : format.strip().toUpperCase(java.util.Locale.ROOT);
+        if ("CSV".equals(fmt)) {
+            return expertDirectoryCsv().getBytes(StandardCharsets.UTF_8);
+        }
+        List<EmergencyExpert> list = sortedApprovedExperts();
+        List<String> headers = List.of("专家姓名", "所属单位", "职称", "职务", "专业领域", "专业特长", "联系电话");
+        List<List<String>> rows = new ArrayList<>();
+        for (EmergencyExpert item : list) {
+            rows.add(List.of(
+                    item.getExpertName() == null ? "" : item.getExpertName(),
+                    item.getUnit() == null ? "" : item.getUnit(),
+                    item.getTitle() == null ? "" : item.getTitle(),
+                    item.getPost() == null ? "" : item.getPost(),
+                    item.getField() == null ? "" : item.getField(),
+                    item.getSpecialties() == null ? "" : item.getSpecialties(),
+                    item.getPhone() == null ? "" : item.getPhone()
+            ));
+        }
+        if ("EXCEL".equals(fmt) || "XLSX".equals(fmt)) {
+            List<List<Object>> excelRows = rows.stream()
+                    .map(r -> (List<Object>) new ArrayList<Object>(r)).toList();
+            return com.jtzn.emergency.common.export.ExcelWriter.writeBook(
+                    List.of(new com.jtzn.emergency.common.export.ExcelWriter.SheetData(
+                            "应急专家通讯录", "共 " + rows.size() + " 名在册已审专家（按专业领域与姓名排序）",
+                            headers, excelRows, List.of())));
+        }
+        if ("WORD".equals(fmt) || "DOCX".equals(fmt)) {
+            try (com.jtzn.emergency.common.export.WordWriter writer = new com.jtzn.emergency.common.export.WordWriter()) {
+                writer.start("应急专家通讯录").paragraph("共 " + rows.size() + " 名在册已审专家（按专业领域与姓名排序）");
+                writer.table(headers, rows);
+                return writer.toBytes();
+            }
+        }
+        if ("PDF".equals(fmt)) {
+            try (com.jtzn.emergency.common.export.PdfWriter writer = new com.jtzn.emergency.common.export.PdfWriter()) {
+                writer.start("应急专家通讯录").paragraph("共 " + rows.size() + " 名在册已审专家（按专业领域与姓名排序）");
+                writer.table(headers, rows);
+                return writer.toBytes();
+            }
+        }
+        return expertDirectoryCsv().getBytes(StandardCharsets.UTF_8);
     }
 
     /**
@@ -2038,11 +2143,11 @@ public class ResourceLedgerService {
         try (var csv = CsvUtil.getWriter(output)) {
             csv.writeLine(STAFF_HEADER.toArray(String[]::new));
             for (Map<String, Object> row : rows) {
-                // 空值与占位符统一导出为空串，否则导出文件重导会写入 "null"/"—"
-                csv.writeLine(csvText(row.get("staffName")), csvText(row.get("gender")),
-                        csvText(row.get("birthMonth")), csvText(row.get("phone")),
-                        csvText(row.get("post")), staffStatusText(csvText(row.get("staffStatus"))),
-                        csvText(row.get("teamName")), csvText(row.get("idCard")));
+                // 空值与占位符统一导出为空串，并走 CsvExportUtils 防公式注入
+                csv.writeLine(safe(csvText(row.get("staffName"))), safe(csvText(row.get("gender"))),
+                        safe(csvText(row.get("birthMonth"))), safe(csvText(row.get("phone"))),
+                        safe(csvText(row.get("post"))), safe(staffStatusText(csvText(row.get("staffStatus")))),
+                        safe(csvText(row.get("teamName"))), safe(csvText(row.get("idCard"))));
             }
         }
         return "\uFEFF" + output;

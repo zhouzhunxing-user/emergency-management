@@ -232,7 +232,9 @@
             e.closed_at AS closedAt,
             o.direct_loss AS directLoss,
             e.is_history AS isHistory,
-            e.outcome_status AS outcomeStatus
+            e.outcome_status AS outcomeStatus,
+            e.longitude AS longitude,
+            e.latitude AS latitude
         <include refid="eventFromSimple"/>
         LEFT JOIN sys_org org ON org.org_id = e.org_id AND org.deleted = 0
         WHERE <include refid="eventFilter"/>

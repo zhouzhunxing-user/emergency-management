@@ -37,7 +37,7 @@ public class VisualAnalysisService {
 
     private static final int FORECAST_MONTHS = 3;
     private static final int MAX_GROUPS = 6;
-    private static final Set<String> DIMENSIONS = Set.of("TYPE", "REGION", "LEVEL", "ORG", "LOSS");
+    private static final Set<String> DIMENSIONS = Set.of("TYPE", "TIME", "REGION", "LEVEL", "ORG", "LOSS");
 
     private final EventStatService statService;
 
@@ -73,7 +73,7 @@ public class VisualAnalysisService {
         String dimension = StringUtils.hasText(request.getDimension())
                 ? request.getDimension().strip().toUpperCase(Locale.ROOT) : "TYPE";
         if (!DIMENSIONS.contains(dimension)) {
-            throw new ServiceException("分析维度应为事件类型、地域、事件等级、责任单位或损失等级");
+            throw new ServiceException("分析维度应为事件类型、时间、地域、事件等级、责任单位或损失等级");
         }
 
         EventStatQuery current = query(currentFrom, currentTo);
@@ -82,6 +82,7 @@ public class VisualAnalysisService {
         List<EventStatGroupVO> baselineTypes = statService.groupBy(groupQuery(baseline, "TYPE"));
         List<EventStatRegionVO> currentRegions = statService.regionRisk(current);
         List<EventStatRegionVO> baselineRegions = statService.regionRisk(baseline);
+        List<EventStatGroupVO> currentHours = statService.groupBy(groupQuery(current, "HOUR"));
 
         AnalysisResultVO result = new AnalysisResultVO();
         result.setMetrics(statService.compare(current, baseline));
@@ -90,12 +91,18 @@ public class VisualAnalysisService {
                 statService.groupBy(groupQuery(baseline, dimension))));
         result.setStructure(structure(currentTypes, baselineTypes));
         result.setRegionTrend(regionTrend(currentRegions, baselineRegions));
-        fillTrend(result, currentTo);
+        result.setSpatialDiffusion(spatialDiffusion(currentRegions, baselineRegions));
+        fillTrend(result, currentFrom, currentTo);
+        result.setShortTermForecast(shortTermForecast(result.getTrend(), currentTypes, currentRegions, currentHours));
         result.setConclusions(conclusions(currentTypes, baselineTypes, currentRegions));
         return result;
     }
 
     private void fillTrend(AnalysisResultVO result, LocalDateTime currentTo) {
+        fillTrend(result, currentTo.minusMonths(TrendAnalyzer.SEASONAL_MIN_MONTHS - 1), currentTo);
+    }
+
+    private void fillTrend(AnalysisResultVO result, LocalDateTime currentFrom, LocalDateTime currentTo) {
         YearMonth endMonth = YearMonth.from(currentTo);
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
         YearMonth todayMonth = YearMonth.from(today);
@@ -108,7 +115,12 @@ public class VisualAnalysisService {
                     ? todayMonth.minusMonths(1) : todayMonth;
             trimmed = true;
         }
-        YearMonth startMonth = endMonth.minusMonths(TrendAnalyzer.SEASONAL_MIN_MONTHS - 1);
+        YearMonth minStart = endMonth.minusMonths(59);
+        YearMonth requestedStart = YearMonth.from(currentFrom);
+        YearMonth defaultStart = endMonth.minusMonths(TrendAnalyzer.SEASONAL_MIN_MONTHS - 1);
+        YearMonth startMonth = requestedStart.isBefore(defaultStart)
+                ? (requestedStart.isBefore(minStart) ? minStart : requestedStart)
+                : defaultStart;
         EventStatQuery trendQuery = query(startMonth.atDay(1).atStartOfDay(),
                 endMonth.atEndOfMonth().atTime(23, 59, 59));
         trendQuery.setGranularity("MONTH");
@@ -170,8 +182,8 @@ public class VisualAnalysisService {
         result.setRegression(regression == null ? null : regressionSummary(regression, values.size()));
         boolean seasonal = TrendAnalyzer.seasonalEligible(months, values);
         String method = seasonal
-                ? "一次指数平滑（α=0.3），叠加同月季节因子"
-                : "一次指数平滑（α=0.3）";
+                ? "阻尼 Holt 线性指数平滑（α=0.3, β=0.15, φ=0.85），叠加同月季节因子"
+                : "阻尼 Holt 线性指数平滑（α=0.3, β=0.15, φ=0.85）";
         if (regression != null) {
             method = method + "；叠加最小二乘线性回归趋势线";
         }
@@ -220,25 +232,111 @@ public class VisualAnalysisService {
             return byCurrent != 0 ? byCurrent : left.compareTo(right);
         });
         List<AnalysisResultVO.GroupCompare> rows = new ArrayList<>();
-        for (String group : groups) {
-            if (rows.size() >= MAX_GROUPS) {
-                break;
-            }
-            AnalysisResultVO.GroupCompare row = new AnalysisResultVO.GroupCompare();
+        long otherNow = 0L;
+        long otherBase = 0L;
+        for (int i = 0; i < groups.size(); i++) {
+            String group = groups.get(i);
             long now = currentCounts.getOrDefault(group, 0L);
             long base = baselineCounts.getOrDefault(group, 0L);
-            row.setGroup(group);
+            if (i >= MAX_GROUPS) {
+                otherNow += now;
+                otherBase += base;
+                continue;
+            }
+            rows.add(buildGroupCompareRow(group, now, base));
+        }
+        if (otherNow > 0 || otherBase > 0) {
+            rows.add(buildGroupCompareRow("其他", otherNow, otherBase));
+        }
+        return rows;
+    }
+
+    private AnalysisResultVO.GroupCompare buildGroupCompareRow(String group, long now, long base) {
+        AnalysisResultVO.GroupCompare row = new AnalysisResultVO.GroupCompare();
+        row.setGroup(group);
+        row.setCurrentCount(now);
+        row.setBaselineCount(base);
+        row.setDiff(now - base);
+        if (base == 0) {
+            row.setNewAdded(now > 0);
+        } else {
+            row.setChangeRate(BigDecimal.valueOf(now - base).multiply(BigDecimal.valueOf(100))
+                    .divide(BigDecimal.valueOf(base), 1, RoundingMode.HALF_UP));
+        }
+        return row;
+    }
+
+    private Map<String, Object> shortTermForecast(List<AnalysisResultVO.TrendPoint> trend,
+                                                  List<EventStatGroupVO> currentTypes,
+                                                  List<EventStatRegionVO> currentRegions,
+                                                  List<EventStatGroupVO> currentHours) {
+        Map<String, Object> forecast = new LinkedHashMap<>();
+        double totalNext = trend == null ? 0.0 : trend.stream()
+                .filter(p -> p.getForecast() != null)
+                .mapToDouble(AnalysisResultVO.TrendPoint::getForecast).sum();
+        forecast.put("forecastNext3MonthsTotal", round(totalNext));
+        forecast.put("topTypes", currentTypes == null ? List.of() : currentTypes.stream()
+                .sorted((a, b) -> Long.compare(b.getEventCount() == null ? 0 : b.getEventCount(),
+                        a.getEventCount() == null ? 0 : a.getEventCount()))
+                .limit(3).map(EventStatGroupVO::getGroup).toList());
+        forecast.put("topRegions", currentRegions == null ? List.of() : currentRegions.stream()
+                .sorted((a, b) -> Long.compare(b.getEventCount() == null ? 0 : b.getEventCount(),
+                        a.getEventCount() == null ? 0 : a.getEventCount()))
+                .limit(3).map(EventStatRegionVO::getRegion).toList());
+        forecast.put("peakHours", currentHours == null ? List.of() : currentHours.stream()
+                .sorted((a, b) -> Long.compare(b.getEventCount() == null ? 0 : b.getEventCount(),
+                        a.getEventCount() == null ? 0 : a.getEventCount()))
+                .limit(3).map(EventStatGroupVO::getGroup).toList());
+        return forecast;
+    }
+
+    private List<AnalysisResultVO.SpatialDiffusion> spatialDiffusion(List<EventStatRegionVO> current,
+                                                                     List<EventStatRegionVO> baseline) {
+        Map<String, Long> curMap = new LinkedHashMap<>();
+        Map<String, Long> baseMap = new LinkedHashMap<>();
+        long curTotal = 0L;
+        long baseTotal = 0L;
+        for (EventStatRegionVO r : current) {
+            long c = r.getEventCount() == null ? 0L : r.getEventCount();
+            curMap.put(r.getRegion(), c);
+            curTotal += c;
+        }
+        for (EventStatRegionVO r : baseline) {
+            long c = r.getEventCount() == null ? 0L : r.getEventCount();
+            baseMap.put(r.getRegion(), c);
+            baseTotal += c;
+        }
+        List<String> regions = new ArrayList<>(union(curMap.keySet(), baseMap.keySet()));
+        List<AnalysisResultVO.SpatialDiffusion> rows = new ArrayList<>();
+        for (String region : regions) {
+            long now = curMap.getOrDefault(region, 0L);
+            long base = baseMap.getOrDefault(region, 0L);
+            BigDecimal nowShare = percent(now, curTotal);
+            BigDecimal baseShare = percent(base, baseTotal);
+            BigDecimal diff = nowShare.subtract(baseShare).setScale(1, RoundingMode.HALF_UP);
+            AnalysisResultVO.SpatialDiffusion row = new AnalysisResultVO.SpatialDiffusion();
+            row.setRegion(region);
             row.setCurrentCount(now);
             row.setBaselineCount(base);
-            row.setDiff(now - base);
-            if (base == 0) {
-                row.setNewAdded(now > 0);
+            row.setCurrentShare(nowShare);
+            row.setBaselineShare(baseShare);
+            row.setShareChange(diff);
+            if (base == 0 && now > 0) {
+                row.setStatus("新增波及");
+                row.setAdvice("纳入重点监测路段并预置应急力量");
+            } else if (diff.compareTo(BigDecimal.valueOf(5)) >= 0) {
+                row.setStatus("扩散上升");
+                row.setAdvice("加强高频时段视频巡查与就近物资备勤");
+            } else if (diff.compareTo(BigDecimal.valueOf(-5)) <= 0) {
+                row.setStatus("回落收敛");
+                row.setAdvice("维持常态化值守监测");
             } else {
-                row.setChangeRate(BigDecimal.valueOf(now - base).multiply(BigDecimal.valueOf(100))
-                        .divide(BigDecimal.valueOf(base), 1, RoundingMode.HALF_UP));
+                row.setStatus("基本稳定");
+                row.setAdvice("保持既有勤务部署");
             }
             rows.add(row);
         }
+        rows.sort((a, b) -> b.getShareChange().compareTo(a.getShareChange()));
         return rows;
     }
 

@@ -290,8 +290,33 @@ public class ResourceLedgerController {
 
     @GetMapping("/experts/export")
     @PreAuthorize("hasAuthority('resource:expert:export')")
-    public ResponseEntity<byte[]> exportExperts() {
-        return csv("expert-directory.csv", ledgerService.expertDirectoryCsv());
+    public ResponseEntity<byte[]> exportExperts(@RequestParam(defaultValue = "CSV") String format) {
+        String fmt = format == null ? "CSV" : format.strip().toUpperCase(java.util.Locale.ROOT);
+        byte[] bytes = ledgerService.exportExpertsByFormat(fmt);
+        if ("EXCEL".equals(fmt) || "XLSX".equals(fmt)) {
+            return ResponseEntity.ok()
+                    .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
+                            "attachment; filename=\"expert-directory.xlsx\"")
+                    .contentType(org.springframework.http.MediaType.parseMediaType(
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                    .body(bytes);
+        }
+        if ("WORD".equals(fmt) || "DOCX".equals(fmt)) {
+            return ResponseEntity.ok()
+                    .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
+                            "attachment; filename=\"expert-directory.docx\"")
+                    .contentType(org.springframework.http.MediaType.parseMediaType(
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+                    .body(bytes);
+        }
+        if ("PDF".equals(fmt)) {
+            return ResponseEntity.ok()
+                    .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
+                            "attachment; filename=\"expert-directory.pdf\"")
+                    .contentType(org.springframework.http.MediaType.APPLICATION_PDF)
+                    .body(bytes);
+        }
+        return csv("expert-directory.csv", new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
     }
 
     // ------------------------------------------------------------------ 运力

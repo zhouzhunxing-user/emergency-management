@@ -64,7 +64,10 @@ public class EvalReportApprovalCallback implements ApprovalLifecycleCallback {
         return switch (t) {
             case "EVAL_SYSTEM" -> "应急体系评估报告";
             case "EVAL_CAPABILITY" -> "应急能力评估报告";
+            case "EVAL_TEAM" -> "应急队伍评估报告";
             case "EVAL_RESOURCE" -> "应急资源评估报告";
+            case "EVAL_EQUIPMENT" -> "应急装备评估报告";
+            case "EVAL_TECH" -> "应急技术评估报告";
             case "EVAL_PLAN" -> "应急预案评估报告";
             case "EVAL_EFFECT" -> "应急处置效果评估报告";
             case "EVAL_LOSS" -> "灾害损失评估报告";

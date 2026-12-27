@@ -81,13 +81,20 @@ public class ReportService {
     private final BizScope bizScope;
     private final ObjectMapper objectMapper;
     private final BizNoGenerator bizNoGenerator;
-    /** 报告类型白名单：与 V151 迁移脚本注释中的枚举保持一致。 */
-    private static final Set<String> REPORT_TYPES = Set.of("EVAL_SYSTEM", "EVAL_CAPABILITY", "EVAL_RESOURCE",
-            "EVAL_PLAN", "EVAL_EFFECT", "EVAL_LOSS", "EXTERNAL");
+    /** 报告类型白名单：含体系、综合能力、4类能力专项、预案、效果、损失、过程再现与外部上传。 */
+    private static final Set<String> REPORT_TYPES = Set.of("EVAL_SYSTEM", "EVAL_CAPABILITY",
+            "EVAL_TEAM", "EVAL_RESOURCE", "EVAL_EQUIPMENT", "EVAL_TECH",
+            "EVAL_PLAN", "EVAL_EFFECT", "EVAL_LOSS", "EVAL_REPLAY", "EXTERNAL");
+    private static final Set<String> CAPABILITY_SPECIALTY_TYPES = Set.of(
+            "EVAL_TEAM", "EVAL_RESOURCE", "EVAL_EQUIPMENT", "EVAL_TECH");
 
     private final ApprovalPort approvalPort;
     private final NoticeService noticeService;
     private final CommonTemplateService templateService;
+
+    /** 电子签章端口（可选注入，兼容历史单测构造函数） */
+    @Autowired(required = false)
+    private com.jtzn.emergency.integration.port.EsignPort esignPort;
 
     /** 统一审批引擎（可选注入，兼容历史单测构造函数） */
     @Autowired(required = false)
@@ -182,7 +189,7 @@ public class ReportService {
         if (!REPORTABLE.contains(task.getStatus())) {
             throw new ServiceException("评估任务尚未确认，无法重同步报告");
         }
-        ReportDraftBuilder.Draft draft = draftBuilder.forTask(task);
+        ReportDraftBuilder.Draft draft = draftBuilder.forTask(task, report.getReportType());
         applyDraft(report, draft, "按最新评估结果重同步草稿");
         if ("CONFIRMED".equals(task.getStatus())) {
             taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
@@ -324,8 +331,8 @@ public class ReportService {
                 return existing.getReportId();
             }
         }
-        // 生成前锁机构行，防并发双生与报告号撞号
-        if (orgMapper.lockDutyConfiguration(task.getOrgId()) == null) {
+        // 依赖发号器保证唯一，不再借用值班配置行锁
+        if (orgMapper.selectById(task.getOrgId()) == null) {
             throw new ServiceException("评估任务归属机构不存在");
         }
         List<EvalReplayNode> nodes = nodeMapper.selectList(new LambdaQueryWrapper<EvalReplayNode>()
@@ -366,6 +373,14 @@ public class ReportService {
                     .eq(EvalReplay::getEventId, task.getEventId()).last("LIMIT 1"));
             existed = replay != null && replay.getReportId() != null;
             reportId = createForReplay(task.getTaskId());
+        } else if ("CAPABILITY".equals(task.getEvalType()) && CAPABILITY_SPECIALTY_TYPES.contains(type)) {
+            Report existing = reportMapper.selectOne(new LambdaQueryWrapper<Report>()
+                    .eq(Report::getRelatedType, "EVAL_TASK")
+                    .eq(Report::getRelatedId, task.getTaskId())
+                    .eq(Report::getReportType, type)
+                    .last("LIMIT 1"));
+            existed = existing != null;
+            reportId = createForCapabilitySpecialty(task.getTaskId(), type);
         } else {
             if (!expected.equals(type)) {
                 throw new ServiceException("报告类型与评估任务不一致");
@@ -377,6 +392,46 @@ public class ReportService {
             applyOverrides(reportId, request.getTitle(), request.getSummary());
         }
         return reportId;
+    }
+
+    /**
+     * 基于已确认的能力评估任务生成队伍/资源/装备/技术四类专项报告草稿。
+     *
+     * @param taskId        能力评估任务ID
+     * @param specialtyType 专项报告类型编码
+     * @return 报告ID
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Long createForCapabilitySpecialty(Long taskId, String specialtyType) {
+        if (!CAPABILITY_SPECIALTY_TYPES.contains(specialtyType)) {
+            throw new ServiceException("不支持的能力专项报告类型");
+        }
+        EvalTask task = taskMapper.selectById(taskId);
+        if (task == null || !"CAPABILITY".equals(task.getEvalType())) {
+            throw new ServiceException("关联的能力评估任务不存在");
+        }
+        bizScope.assertReadable(task.getOrgId());
+        rejectHistory(task);
+        if (!REPORTABLE.contains(task.getStatus())) {
+            throw new ServiceException("请先确认能力评估结果再生成专项报告");
+        }
+        requireLocalOrg(task.getOrgId(), "只能为本机构的评估任务生成专项报告");
+        Report existing = reportMapper.selectOne(new LambdaQueryWrapper<Report>()
+                .eq(Report::getRelatedType, "EVAL_TASK")
+                .eq(Report::getRelatedId, taskId)
+                .eq(Report::getReportType, specialtyType)
+                .last("LIMIT 1"));
+        if (existing != null) {
+            if ("DRAFT".equals(existing.getStatus())) {
+                resyncDraft(existing.getReportId());
+            }
+            return existing.getReportId();
+        }
+        ReportDraftBuilder.Draft draft = draftBuilder.forTask(task, specialtyType);
+        Report report = newReport(task.getOrgId(), draft, "EVAL_TASK", taskId, task.getPeriod());
+        reportMapper.insert(report);
+        insertVersion(report, 1, "系统根据能力评估任务生成专项报告");
+        return report.getReportId();
     }
 
     /**
@@ -412,8 +467,28 @@ public class ReportService {
         wrapper.orderByDesc(Report::getUpdateTime).orderByDesc(Report::getReportId);
         wrapper.last("LIMIT " + (pageNum - 1) * pageSize + "," + pageSize);
         List<Report> records = total == 0 ? List.of() : reportMapper.selectList(wrapper);
-        records.forEach(this::decorateOrg);
+        decorateOrgBatch(records);
         return new PageResult<>(records, total);
+    }
+
+    private void decorateOrgBatch(List<Report> records) {
+        if (records == null || records.isEmpty()) {
+            return;
+        }
+        List<Long> orgIds = records.stream().map(Report::getOrgId)
+                .filter(Objects::nonNull).distinct().toList();
+        java.util.Map<Long, String> orgNames = new java.util.HashMap<>();
+        if (!orgIds.isEmpty()) {
+            List<com.jtzn.emergency.system.entity.SysOrg> orgs = orgMapper.selectBatchIds(orgIds);
+            if (orgs != null) {
+                orgs.forEach(org -> orgNames.put(org.getOrgId(), org.getOrgName()));
+            }
+        }
+        for (Report record : records) {
+            if (record.getOrgId() != null) {
+                record.setOrgName(orgNames.getOrDefault(record.getOrgId(), ""));
+            }
+        }
     }
 
     /**
@@ -644,6 +719,13 @@ public class ReportService {
         if (writeLegacyLog) {
             writeReportApproval(report, "APPROVE", fromStatus, "CONFIRMED", note);
         }
+        if (esignPort != null) {
+            try {
+                esignPort.sign("REPORT:" + report.getReportNo(), operatorId);
+            } catch (RuntimeException ex) {
+                log.warn("评估报告电子签章留痕失败：reportId={}", reportId, ex);
+            }
+        }
         if (archiveNow) {
             archive(reportId);
         }
@@ -828,9 +910,8 @@ public class ReportService {
         if (file == null || file.isEmpty()) {
             throw new ServiceException("请选择报告文件");
         }
-        Long orgId = bizScope.currentOrgId();
-        // 生成报告号前锁机构行，防并发上传撞号
-        if (orgMapper.lockDutyConfiguration(orgId) == null) {
+        long orgId = bizScope.currentOrgId();
+        if (orgMapper.selectById(orgId) == null) {
             throw new ServiceException("当前机构不存在");
         }
         Report report = new Report();
@@ -851,6 +932,36 @@ public class ReportService {
         report.setFileAttachmentId(attachmentId);
         reportMapper.updateById(report);
         return report.getReportId();
+    }
+
+    /**
+     * 替换外部上传草稿报告的原件文件，并递增版本留痕。
+     *
+     * @param reportId 报告ID
+     * @param file     新文件
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void replaceExternalFile(Long reportId, MultipartFile file) {
+        Report report = requireEditable(reportId);
+        if (!"UPLOADED".equals(report.getSource())) {
+            throw new ServiceException("仅外部上传的报告支持替换原件");
+        }
+        if (!"DRAFT".equals(report.getStatus())) {
+            throw new ServiceException("只有草稿状态的外部报告可以替换原件");
+        }
+        if (file == null || file.isEmpty()) {
+            throw new ServiceException("请选择要上传的新报告文件");
+        }
+        Long attachmentId = attachmentService.upload("REPORT", reportId, "报告文件", file);
+        int nextVersion = (report.getVersionNo() == null ? 1 : report.getVersionNo()) + 1;
+        reportMapper.update(null, new LambdaUpdateWrapper<Report>()
+                .eq(Report::getReportId, reportId)
+                .eq(Report::getStatus, "DRAFT")
+                .set(Report::getFileAttachmentId, attachmentId)
+                .set(Report::getVersionNo, nextVersion));
+        report.setFileAttachmentId(attachmentId);
+        report.setVersionNo(nextVersion);
+        insertVersion(report, nextVersion, "替换外部报告原件：" + (file.getOriginalFilename() == null ? "" : file.getOriginalFilename()));
     }
 
     /**

@@ -46,6 +46,16 @@ public class ReportDraftBuilder {
     private static final Map<String, String> REPORT_TYPE = Map.of(
             "SYSTEM", "EVAL_SYSTEM", "CAPABILITY", "EVAL_CAPABILITY", "PLAN", "EVAL_PLAN",
             "EFFECT", "EVAL_EFFECT", "LOSS", "EVAL_LOSS");
+    private static final Map<String, String> CAPABILITY_SPECIALTY_TITLES = Map.of(
+            "EVAL_TEAM", "应急队伍评估报告",
+            "EVAL_RESOURCE", "应急资源评估报告",
+            "EVAL_EQUIPMENT", "应急装备评估报告",
+            "EVAL_TECH", "应急技术评估报告");
+    private static final Map<String, List<String>> CAPABILITY_SPECIALTY_KEYWORDS = Map.of(
+            "EVAL_TEAM", List.of("队伍", "力量", "人员"),
+            "EVAL_RESOURCE", List.of("资源", "物资"),
+            "EVAL_EQUIPMENT", List.of("装备", "设备"),
+            "EVAL_TECH", List.of("技术", "通信", "指挥"));
     private static final Map<String, String> TEMPLATE_CODE = Map.of(
             "SYSTEM", "REPORT_EVAL_SYSTEM", "CAPABILITY", "REPORT_EVAL_CAPABILITY",
             "PLAN", "REPORT_EVAL_PLAN", "EFFECT", "REPORT_EVAL_EFFECT", "LOSS", "REPORT_EVAL_LOSS");
@@ -79,14 +89,29 @@ public class ReportDraftBuilder {
     }
 
     /**
-     * 评估任务报告草稿。
+     * 评估任务报告草稿（兼容综合报告与能力评估 4 类专项报告）。
      *
-     * @param task 任务
+     * @param task                任务
      * @return 草稿内容
      */
     public Draft forTask(EvalTask task) {
+        return forTask(task, null);
+    }
+
+    /**
+     * 按指定报告类型生成评估任务报告草稿；能力评估支持队伍/资源/装备/技术四类专项。
+     *
+     * @param task                任务
+     * @param requestedReportType 请求的报告类型，为空或非专项时按任务默认类型生成
+     * @return 草稿内容
+     */
+    public Draft forTask(EvalTask task, String requestedReportType) {
+        String specialty = "CAPABILITY".equals(task.getEvalType())
+                && requestedReportType != null
+                && CAPABILITY_SPECIALTY_TITLES.containsKey(requestedReportType)
+                ? requestedReportType : null;
         List<Map<String, Object>> tables = new ArrayList<>();
-        Map<String, Object> scores = scoreTable(task);
+        Map<String, Object> scores = scoreTable(task, specialty);
         if (!((List<?>) scores.get("rows")).isEmpty()) {
             tables.add(scores);
         }
@@ -108,8 +133,12 @@ public class ReportDraftBuilder {
         content.put("problems", splitLines(task.getProblems()));
         content.put("suggestions", splitLines(task.getSuggestions()));
         content.put("tables", tables);
-        return new Draft(reportTypeOf(task.getEvalType()), titleOf(task),
-                summaryOf(task), toJson(content), toJson(statuses), task.getPeriod());
+        String reportType = specialty != null ? specialty : reportTypeOf(task.getEvalType());
+        String title = specialty != null
+                ? CAPABILITY_SPECIALTY_TITLES.get(specialty) + " · " + safe(task.getObjectName())
+                + (StringUtils.hasText(task.getPeriod()) ? "（" + task.getPeriod() + "）" : "")
+                : titleOf(task);
+        return new Draft(reportType, title, summaryOf(task), toJson(content), toJson(statuses), task.getPeriod());
     }
 
     /**
@@ -167,12 +196,14 @@ public class ReportDraftBuilder {
     }
 
     // ------------------------------------------------------------------ 表格
-    private Map<String, Object> scoreTable(EvalTask task) {
+    private Map<String, Object> scoreTable(EvalTask task, String specialty) {
         List<EvalIndicator> all = task.getIndicatorSystemId() == null ? List.of()
                 : indicatorMapper.selectList(new LambdaQueryWrapper<EvalIndicator>()
                 .eq(EvalIndicator::getSystemId, task.getIndicatorSystemId())
                 .orderByAsc(EvalIndicator::getLevel)
                 .orderByAsc(EvalIndicator::getSortOrder));
+        List<String> keywords = specialty == null ? List.of()
+                : CAPABILITY_SPECIALTY_KEYWORDS.getOrDefault(specialty, List.of());
         Map<Long, String> dimensions = all.stream().filter(item -> Integer.valueOf(1).equals(item.getLevel()))
                 .collect(Collectors.toMap(EvalIndicator::getIndicatorId, EvalIndicator::getIndicatorName,
                         (a, b) -> a, HashMap::new));
@@ -180,7 +211,7 @@ public class ReportDraftBuilder {
                         .eq(EvalScore::getTaskId, task.getTaskId())).stream()
                 .collect(Collectors.toMap(EvalScore::getIndicatorId, item -> item, (a, b) -> a, HashMap::new));
         Map<String, Object> table = new LinkedHashMap<>();
-        table.put("title", "指标评分");
+        table.put("title", specialty == null ? "指标评分" : CAPABILITY_SPECIALTY_TITLES.get(specialty) + "指标明细");
         boolean effect = "EFFECT".equals(task.getEvalType());
         table.put("headers", effect
                 ? List.of("维度", "指标", "权重", "预判或目标", "实际", "差异", "得分", "说明")
@@ -190,9 +221,17 @@ public class ReportDraftBuilder {
             if (!Integer.valueOf(2).equals(indicator.getLevel())) {
                 continue;
             }
+            String dimName = dimensions.getOrDefault(indicator.getParentId(), "");
+            if (!keywords.isEmpty()) {
+                String combined = dimName + " " + safe(indicator.getIndicatorName());
+                boolean hit = keywords.stream().anyMatch(combined::contains);
+                if (!hit) {
+                    continue;
+                }
+            }
             EvalScore score = scores.get(indicator.getIndicatorId());
             List<String> row = new ArrayList<>();
-            row.add(dimensions.getOrDefault(indicator.getParentId(), ""));
+            row.add(dimName);
             row.add(safe(indicator.getIndicatorName()));
             row.add(indicator.getWeight() == null ? "" : indicator.getWeight().toPlainString());
             if (effect) {

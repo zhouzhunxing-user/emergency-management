@@ -50,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 应急预案：新增、修订、审核、发布、废止、版本、批量生成与匹配。
@@ -100,6 +101,11 @@ public class PlanDocService {
     }
 
     public List<PlanDoc> list(String keyword, String category, String eventType, String level, String status) {
+        return list(keyword, category, eventType, level, status, false);
+    }
+
+    public List<PlanDoc> list(String keyword, String category, String eventType, String level,
+                              String status, Boolean reviewDueOnly) {
         String key = keyword == null ? "" : keyword.strip();
         List<PlanDoc> list = planMapper.selectList(new LambdaQueryWrapper<PlanDoc>()
                 .in(PlanDoc::getOrgId, support.readableOrgIds())
@@ -107,12 +113,20 @@ public class PlanDocService {
                 .eq(StringUtils.hasText(eventType), PlanDoc::getEventType, eventType)
                 .eq(StringUtils.hasText(status), PlanDoc::getStatus, status)
                 .orderByDesc(PlanDoc::getUpdateTime));
-        return list.stream().filter(item -> key.isEmpty() || contains(item.getPlanName(), key)
+        LocalDate dueThreshold = LocalDate.now(BUSINESS_ZONE).plusDays(30);
+        List<PlanDoc> filtered = list.stream().filter(item -> key.isEmpty() || contains(item.getPlanName(), key)
                         || contains(item.getPlanCode(), key) || contains(item.getRoads(), key)
                         || contains(item.getKeywords(), key))
                 .filter(item -> !StringUtils.hasText(level) || support.split(item.getLevels()).contains(level))
-                .peek(item -> item.setOrgName(support.orgName(item.getOrgId())))
+                .filter(item -> !Boolean.TRUE.equals(reviewDueOnly)
+                        || ("PUBLISHED".equals(item.getStatus()) && item.getReviewDueDate() != null
+                        && !item.getReviewDueDate().isAfter(dueThreshold)))
                 .toList();
+        Map<Long, String> orgNames = support.orgNames(filtered.stream()
+                .map(PlanDoc::getOrgId).filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new)));
+        filtered.forEach(item -> item.setOrgName(orgNames.get(item.getOrgId())));
+        return filtered;
     }
 
     public PlanDoc detail(Long id) {
@@ -720,6 +734,13 @@ public class PlanDocService {
         String planName = StringUtils.hasText(request.getPlanName()) ? request.getPlanName().strip()
                 : template.getTemplateName().replace("模板", "预案");
         Map<String, String> vars = buildTemplateVars(template, planName, roads, direction, region);
+        if (request.getVariableValues() != null && !request.getVariableValues().isEmpty()) {
+            request.getVariableValues().forEach((k, v) -> {
+                if (StringUtils.hasText(k) && v != null) {
+                    vars.put(k.strip(), v.strip());
+                }
+            });
+        }
 
         PlanDoc doc = new PlanDoc();
         doc.setPlanName(applyVars(planName, vars));
@@ -849,7 +870,65 @@ public class PlanDocService {
         boolean filtered = StringUtils.hasText(category) || StringUtils.hasText(level)
                 || StringUtils.hasText(impact) || StringUtils.hasText(impactScope)
                 || StringUtils.hasText(road) || StringUtils.hasText(region) || StringUtils.hasText(keyword);
-        return matchForEvent(probe, support.readableOrgIds(), filtered);
+        List<Map<String, Object>> results = new ArrayList<>(matchForEvent(probe, support.readableOrgIds(), filtered));
+        results.forEach(item -> item.putIfAbsent("sourceType", "PLAN"));
+        // 联合检索本机构已发布模板库，满足 6.2.3.5 预案库+模板库联合匹配
+        List<PlanTemplate> templates = templateMapper.selectList(new LambdaQueryWrapper<PlanTemplate>()
+                .eq(PlanTemplate::getOrgId, support.currentOrgId())
+                .eq(PlanTemplate::getStatus, "PUBLISHED")
+                .eq(StringUtils.hasText(category), PlanTemplate::getEventType, category));
+        if (templates != null) {
+            for (PlanTemplate tpl : templates) {
+                int score = 0;
+                if (StringUtils.hasText(category) && Objects.equals(tpl.getEventType(), category)) {
+                    score += 35;
+                }
+                if (StringUtils.hasText(level) && support.split(tpl.getLevels()).contains(level)) {
+                    score += 20;
+                }
+                if (StringUtils.hasText(impact) && support.split(tpl.getImpacts()).contains(impact)) {
+                    score += 10;
+                }
+                if (StringUtils.hasText(road) && contains(tpl.getRoads(), road)) {
+                    score += 10;
+                }
+                if (StringUtils.hasText(region) && contains(tpl.getRegion(), region)) {
+                    score += 5;
+                }
+                if (StringUtils.hasText(keyword)
+                        && (contains(tpl.getTemplateName(), keyword) || contains(tpl.getKeywords(), keyword)
+                        || contains(tpl.getDescription(), keyword))) {
+                    score += 15;
+                }
+                if (filtered && score == 0) {
+                    continue;
+                }
+                PlanDoc pseudo = new PlanDoc();
+                pseudo.setPlanId(tpl.getTemplateId());
+                pseudo.setPlanCode(tpl.getTemplateCode());
+                pseudo.setPlanName(tpl.getTemplateName());
+                pseudo.setCategory(tpl.getCategory());
+                pseudo.setEventType(tpl.getEventType());
+                pseudo.setLevels(tpl.getLevels());
+                pseudo.setRoads(tpl.getRoads());
+                pseudo.setRegion(tpl.getRegion());
+                pseudo.setVersion(tpl.getVersion());
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("sourceType", "TEMPLATE");
+                row.put("templateId", tpl.getTemplateId());
+                row.put("plan", pseudo);
+                row.put("score", Math.min(100, score));
+                results.add(row);
+            }
+        }
+        results.sort((a, b) -> {
+            int typeCmp = Boolean.compare("TEMPLATE".equals(a.get("sourceType")), "TEMPLATE".equals(b.get("sourceType")));
+            if (typeCmp != 0) {
+                return typeCmp;
+            }
+            return Integer.compare((int) b.get("score"), (int) a.get("score"));
+        });
+        return results;
     }
 
     /**

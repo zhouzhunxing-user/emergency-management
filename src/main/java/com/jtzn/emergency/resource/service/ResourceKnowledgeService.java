@@ -81,6 +81,8 @@ public class ResourceKnowledgeService {
 
     @Autowired(required = false)
     private ApprovalEngineService approvalEngineService;
+    @Autowired(required = false)
+    private com.jtzn.emergency.integration.port.KnowledgeSharePort knowledgeSharePort;
 
     // ------------------------------------------------------------------ 文献
 
@@ -506,7 +508,64 @@ public class ResourceKnowledgeService {
      * @param direction OUTBOUND-我发出的 / INBOUND-我收到的 / ALL-两者并集
      * @return 共享记录列表
      */
+    /**
+     * 通过行业知识共享端口拉取并幂等同步至本机构知识库（同名文献自动跳过）。
+     *
+     * @return 同步结果（imported / skipped / total）
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> syncIndustryDocs() {
+        support.assertLocalWrite();
+        if (knowledgeSharePort == null) {
+            throw new ServiceException("行业知识共享通道暂不可用");
+        }
+        List<Map<String, Object>> rows = knowledgeSharePort.pull(
+                "HIGHWAY_EMG_STD", java.time.LocalDate.now(BUSINESS_ZONE).minusYears(1),
+                java.time.LocalDate.now(BUSINESS_ZONE));
+        Long orgId = support.currentOrgId();
+        Set<String> existingTitles = docMapper.selectList(new LambdaQueryWrapper<KnowledgeDoc>()
+                        .eq(KnowledgeDoc::getOrgId, orgId))
+                .stream().map(KnowledgeDoc::getTitle).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        int imported = 0;
+        int skipped = 0;
+        for (Map<String, Object> row : rows) {
+            String title = row.get("title") == null ? "" : String.valueOf(row.get("title")).strip();
+            if (!StringUtils.hasText(title) || existingTitles.contains(title)) {
+                skipped++;
+                continue;
+            }
+            KnowledgeDoc doc = new KnowledgeDoc();
+            doc.setOrgId(orgId);
+            doc.setTitle(title);
+            doc.setCategory(row.get("category") == null ? "预案规范" : String.valueOf(row.get("category")));
+            doc.setTags(row.get("tags") == null ? "" : String.valueOf(row.get("tags")));
+            doc.setSummary(row.get("summary") == null ? "" : String.valueOf(row.get("summary")));
+            doc.setContent(row.get("content") == null ? "" : String.valueOf(row.get("content")));
+            doc.setDocStatus("PUBLISHED");
+            doc.setShared(0);
+            doc.setVersion("v1.0");
+            doc.setReviewer(support.userName());
+            doc.setReviewNote("行业标准知识库同步入库");
+            doc.setPublishTime(LocalDateTime.now(BUSINESS_ZONE));
+            doc.setDownloads(0);
+            docMapper.insert(doc);
+            appendVersion(doc, "行业知识同步入库", "PUBLISHED");
+            existingTitles.add(title);
+            imported++;
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("total", rows.size());
+        result.put("imported", imported);
+        result.put("skipped", skipped);
+        return result;
+    }
+
     public List<ResourceShareRecord> listShareRecords(String direction) {
+        return listShareRecords(direction, null, null);
+    }
+
+    public List<ResourceShareRecord> listShareRecords(String direction, String keyword, String status) {
         Set<Long> readable = support.readableOrgIds();
         String dir = direction == null ? "" : direction.strip().toUpperCase();
         LambdaQueryWrapper<ResourceShareRecord> wrapper = new LambdaQueryWrapper<>();
@@ -517,6 +576,9 @@ public class ResourceKnowledgeService {
         } else {
             wrapper.and(w -> w.in(ResourceShareRecord::getOrgId, readable)
                     .or().in(ResourceShareRecord::getTargetOrgId, readable));
+        }
+        if (StringUtils.hasText(status)) {
+            wrapper.eq(ResourceShareRecord::getRecordStatus, status.strip());
         }
         wrapper.orderByDesc(ResourceShareRecord::getCreateTime);
         List<ResourceShareRecord> records = shareRecordMapper.selectList(wrapper);
@@ -533,7 +595,11 @@ public class ResourceKnowledgeService {
                 }
             }
         }
-        return records;
+        String kw = keyword == null ? "" : keyword.strip();
+        return kw.isEmpty() ? records : records.stream()
+                .filter(r -> contains(r.getOrgName(), kw) || contains(r.getTarget(), kw)
+                        || contains(r.getScope(), kw) || contains(r.getChannel(), kw))
+                .toList();
     }
 
     /**

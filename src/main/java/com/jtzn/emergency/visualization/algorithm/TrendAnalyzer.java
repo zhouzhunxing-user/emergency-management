@@ -36,11 +36,12 @@ public final class TrendAnalyzer {
     }
 
     /**
-     * 一次指数平滑预测：数据不少于 24 个月时叠加同月季节因子。
+     * 阻尼 Holt 双参数线性指数平滑预测：数据不少于 24 个月且跨 2 年时叠加同月季节因子。
+     * 解决短期样本不足 24 个月时预测退化为水平直线的问题。
      *
      * @param months  月份标识，格式 yyyy-MM
      * @param values  按月的事件数
-     * @param alpha   平滑系数
+     * @param alpha   水平平滑系数
      * @param periods 预测月数
      * @return 每个预测月的值
      */
@@ -52,22 +53,31 @@ public final class TrendAnalyzer {
             }
             return result;
         }
-        double level = values.get(0);
+        double level = values.get(0) == null ? 0.0 : values.get(0);
+        double trend = values.size() >= 2
+                ? ((values.get(1) == null ? 0.0 : values.get(1)) - level)
+                : 0.0;
+        double beta = 0.15;
+        double phi = 0.85;
         for (int index = 1; index < values.size(); index++) {
-            double value = values.get(index) == null ? 0 : values.get(index);
-            level = alpha * value + (1 - alpha) * level;
+            double value = values.get(index) == null ? 0.0 : values.get(index);
+            double prevLevel = level;
+            level = alpha * value + (1 - alpha) * (prevLevel + phi * trend);
+            trend = beta * (level - prevLevel) + (1 - beta) * phi * trend;
         }
         // 仅当真实跨度足够长且非零观测横跨至少 2 个年份时才启用季节因子
         Map<Integer, Double> factors = seasonalEligible(months, values)
                 ? seasonalFactors(months, values) : Collections.emptyMap();
         YearMonth last = lastMonth(months);
+        double dampSum = 0.0;
         for (int step = 1; step <= periods; step++) {
-            double forecast = level;
+            dampSum += Math.pow(phi, step);
+            double forecast = level + dampSum * trend;
             if (last != null) {
                 int month = last.plusMonths(step).getMonthValue();
                 forecast *= factors.getOrDefault(month, 1.0);
             }
-            result.add(Math.max(0, forecast));
+            result.add(Double.isFinite(forecast) ? Math.max(0, forecast) : 0.0);
         }
         return result;
     }

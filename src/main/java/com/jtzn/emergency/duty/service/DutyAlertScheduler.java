@@ -595,6 +595,19 @@ public class DutyAlertScheduler {
                 continue;
             }
             long certCount = ((Number) rows.get(0).get("certCount")).longValue();
+            List<Map<String, Object>> details = jdbc.queryForList(
+                    "SELECT s.staff_name staffName, c.cert_name certName, c.expire_date expireDate"
+                            + " FROM emg_resource_staff_cert c"
+                            + " INNER JOIN emg_resource_rescue_staff s"
+                            + " ON s.staff_id=c.staff_id AND s.deleted=0"
+                            + " WHERE c.org_id=:orgId AND c.deleted=0 AND c.expire_date IS NOT NULL"
+                            + " AND c.expire_date <= :limit ORDER BY c.expire_date ASC LIMIT 5",
+                    new MapSqlParameterSource("orgId", rowOrgId)
+                            .addValue("limit", today.plusDays(days)));
+            String detailText = details.stream()
+                    .map(d -> String.valueOf(d.get("staffName")) + "·" + d.get("certName")
+                            + "（到期 " + d.get("expireDate") + "）")
+                    .collect(java.util.stream.Collectors.joining("；"));
             Map<String, String> vars = new LinkedHashMap<>();
             vars.put("orgName", orgName(rowOrgId));
             vars.put("count", String.valueOf(certCount));
@@ -602,6 +615,9 @@ public class DutyAlertScheduler {
             vars.put("warnDays", String.valueOf(days));
             String title = templateService.title(rowOrgId, SCENE_RESOURCE_CERT, vars);
             String content = templateService.content(rowOrgId, SCENE_RESOURCE_CERT, vars);
+            String baseContent = content == null
+                    ? "最近到期日期 " + rows.get(0).get("nearest") + "，请及时安排续期或补充人员" : content;
+            String finalContent = detailText.isEmpty() ? baseContent : baseContent + "。明细：" + detailText;
             dutyNoticeService.push(NoticeMessage.builder()
                     .sceneCode(SCENE_RESOURCE_CERT)
                     .orgId(rowOrgId)
@@ -609,8 +625,7 @@ public class DutyAlertScheduler {
                     .bizId(rowOrgId)
                     .bizPath("/resource/ledger?tab=staff&subTab=person&certState=WARN")
                     .title(title == null ? "应急人员资质到期提醒：" + certCount + " 人" : title)
-                    .content(content == null
-                            ? "最近到期日期 " + rows.get(0).get("nearest") + "，请及时安排续期或补充人员" : content)
+                    .content(finalContent)
                     .dedupKey("RESOURCE_CERT_EXPIRING:" + rowOrgId + ":" + today)
                     .receiverIds(new ArrayList<>(receivers))
                     .build());

@@ -487,7 +487,9 @@ public class PlanTemplateService {
         Map<String, String> vars = support.vars("orgName", support.orgName(template.getOrgId()),
                 "templateName", template.getTemplateName(),
                 "templateCode", template.getTemplateCode(),
-                "version", template.getVersion());
+                "version", template.getVersion(),
+                "effectiveDate", template.getEffectiveDate() == null ? LocalDate.now(BUSINESS_ZONE).toString()
+                        : template.getEffectiveDate().toString());
         String dedup = "PLAN_TEMPLATE_PUBLISHED:%d:%s:%d".formatted(template.getTemplateId(),
                 template.getVersion(), System.currentTimeMillis());
         for (Long userId : receivers) {
@@ -608,9 +610,12 @@ public class PlanTemplateService {
                 .eq(PlanTemplate::getStatus, "PUBLISHED")
                 .eq(StringUtils.hasText(eventType), PlanTemplate::getEventType, eventType)
                 .orderByDesc(PlanTemplate::getUsageCount));
+        Map<Long, String> orgNames = support.orgNames(rows.stream()
+                .map(PlanTemplate::getOrgId).filter(Objects::nonNull)
+                .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new)));
         return rows.stream()
                 .peek(item -> {
-                    item.setOrgName(support.orgName(item.getOrgId()));
+                    item.setOrgName(orgNames.get(item.getOrgId()));
                     item.setShared(false);
                 })
                 .sorted((a, b) -> {

@@ -2556,11 +2556,11 @@ public class PlanEventService {
     }
 
     private String nextEventNo() {
-        // P-14：取含已删记录的最大主键递增，避免删除事件后重号
-        Long maxId = eventMapper.selectMaxId();
-        long next = (maxId == null ? 0L : maxId) + 1;
-        return "EV-" + LocalDate.now(BUSINESS_ZONE).format(DateTimeFormatter.BASIC_ISO_DATE)
-                + "-" + String.format("%03d", next);
+        String no = support.nextNo("EV");
+        return StringUtils.hasText(no)
+                ? no
+                : "EV-" + LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai"))
+                        .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
     }
 
     private void publishClosed(PlanEvent event) {

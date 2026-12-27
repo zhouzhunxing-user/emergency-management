@@ -659,12 +659,12 @@ public class ResourceMaterialService {
                         .eq(ResourceStockMove::getMoveType, "OUT")
                         .eq(ResourceStockMove::getStatus, "ACCEPTED")
                         .ge(ResourceStockMove::getMoveTime, monthStart))
-                .forEach(item -> usage.merge(item.getMaterialId(), item.getQuantity(), BigDecimal::add));
+                .forEach(item -> usage.merge(item.getMaterialId(), BigDecimal.ONE, BigDecimal::add));
         transferMapper.selectList(new LambdaQueryWrapper<ResourceTransfer>()
                         .in(ResourceTransfer::getOrgId, orgIds)
                         .in(ResourceTransfer::getStatus, List.of("OUTBOUND", "SIGNED", "RETURNED"))
                         .ge(ResourceTransfer::getOutTime, monthStart))
-                .forEach(item -> usage.merge(item.getMaterialId(), item.getQuantity(), BigDecimal::add));
+                .forEach(item -> usage.merge(item.getMaterialId(), BigDecimal.ONE, BigDecimal::add));
         return usage;
     }
 
@@ -1853,9 +1853,14 @@ public class ResourceMaterialService {
         Map<Long, String> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<ResourceWarehouse>()
                         .in(ResourceWarehouse::getOrgId, orgIds)).stream()
                 .collect(Collectors.toMap(ResourceWarehouse::getWarehouseId, ResourceWarehouse::getWarehouseName, (a, b) -> a));
+        Map<Long, List<ResourceStockCheckItem>> itemsByCheck = list.isEmpty()
+                ? Map.of()
+                : checkItemMapper.selectList(new LambdaQueryWrapper<ResourceStockCheckItem>()
+                        .in(ResourceStockCheckItem::getCheckId,
+                                list.stream().map(ResourceStockCheck::getCheckId).toList())).stream()
+                        .collect(Collectors.groupingBy(ResourceStockCheckItem::getCheckId));
         return list.stream().map(item -> {
-            List<ResourceStockCheckItem> items = checkItemMapper.selectList(new LambdaQueryWrapper<ResourceStockCheckItem>()
-                    .eq(ResourceStockCheckItem::getCheckId, item.getCheckId()));
+            List<ResourceStockCheckItem> items = itemsByCheck.getOrDefault(item.getCheckId(), List.of());
             long diffCount = items.stream().filter(row -> row.getDiffQty().compareTo(ZERO) != 0).count();
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("checkId", item.getCheckId());

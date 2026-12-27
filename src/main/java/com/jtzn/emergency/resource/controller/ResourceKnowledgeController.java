@@ -104,6 +104,12 @@ public class ResourceKnowledgeController {
         return ApiResult.ok();
     }
 
+    @PostMapping("/docs/sync-industry")
+    @PreAuthorize("hasAuthority('resource:knowledge:create')")
+    public ApiResult<Map<String, Object>> syncIndustryDocs() {
+        return ApiResult.ok(knowledgeService.syncIndustryDocs());
+    }
+
     @PostMapping("/docs/{id}/download")
     @PreAuthorize("hasAuthority('resource:knowledge:list')")
     public ApiResult<Void> download(@PathVariable Long id) {
@@ -180,8 +186,10 @@ public class ResourceKnowledgeController {
     @PreAuthorize("hasAnyAuthority('resource:share:view', 'resource:share:export', 'resource:share:rule', "
             + "'resource:knowledge:list')")
     public ApiResult<List<ResourceShareRecord>> shareRecords(
-            @RequestParam(required = false) String direction) {
-        return ApiResult.ok(knowledgeService.listShareRecords(direction));
+            @RequestParam(required = false) String direction,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String status) {
+        return ApiResult.ok(knowledgeService.listShareRecords(direction, keyword, status));
     }
 
     /**

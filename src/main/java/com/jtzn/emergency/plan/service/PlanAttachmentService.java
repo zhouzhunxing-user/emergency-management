@@ -163,6 +163,44 @@ public class PlanAttachmentService {
                 .body(new InputStreamResource(inputStream));
     }
 
+    /**
+     * 在线预览附件（图片、PDF、视频、文本），按安全白名单返回 inline 响应头。
+     */
+    public ResponseEntity<Resource> preview(Long attachmentId) {
+        PlanAttachment attachment = attachmentMapper.selectById(attachmentId);
+        if (attachment == null) {
+            throw new ServiceException("附件不存在");
+        }
+        assertReadableBiz(attachment.getBizType(), attachment.getBizId());
+        String name = attachment.getFileName() == null ? "" : attachment.getFileName().toLowerCase(java.util.Locale.ROOT);
+        org.springframework.http.MediaType mediaType;
+        if (name.endsWith(".png")) {
+            mediaType = org.springframework.http.MediaType.IMAGE_PNG;
+        } else if (name.endsWith(".jpg") || name.endsWith(".jpeg")) {
+            mediaType = org.springframework.http.MediaType.IMAGE_JPEG;
+        } else if (name.endsWith(".gif")) {
+            mediaType = org.springframework.http.MediaType.IMAGE_GIF;
+        } else if (name.endsWith(".webp")) {
+            mediaType = org.springframework.http.MediaType.parseMediaType("image/webp");
+        } else if (name.endsWith(".pdf")) {
+            mediaType = org.springframework.http.MediaType.APPLICATION_PDF;
+        } else if (name.endsWith(".mp4")) {
+            mediaType = org.springframework.http.MediaType.parseMediaType("video/mp4");
+        } else if (name.endsWith(".webm")) {
+            mediaType = org.springframework.http.MediaType.parseMediaType("video/webm");
+        } else if (name.endsWith(".txt") || name.endsWith(".csv") || name.endsWith(".json") || name.endsWith(".log")) {
+            mediaType = org.springframework.http.MediaType.parseMediaType("text/plain;charset=UTF-8");
+        } else {
+            return download(attachmentId);
+        }
+        InputStream inputStream = fileStorageService.openStream("plan-attachments/" + attachment.getStoredName());
+        return ResponseEntity.ok()
+                .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION, "inline")
+                .header("X-Content-Type-Options", "nosniff")
+                .contentType(mediaType)
+                .body(new InputStreamResource(inputStream));
+    }
+
     private void assertReadableBiz(String bizType, Long bizId) {
         if (!TYPES.contains(bizType)) {
             throw new ServiceException("附件业务类型不支持");

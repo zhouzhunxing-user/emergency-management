@@ -26,4 +26,12 @@ public class StatReportRequest {
     private String dimension;
     /** 统计指标，至少一项；为空时使用默认七项 */
     private List<String> metrics;
+    /** 可选地域筛选 */
+    private String region;
+    /** 可选事件类型筛选 */
+    private String category;
+    /** 可选事件等级筛选 */
+    private String level;
+    /** 导出格式：EXCEL（默认）/ WORD / PDF */
+    private String format;
 }

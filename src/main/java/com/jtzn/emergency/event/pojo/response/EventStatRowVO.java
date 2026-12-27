@@ -38,4 +38,8 @@ public class EventStatRowVO {
     private Integer isHistory;
     /** 处置结果登记状态 */
     private String outcomeStatus;
+    /** 经度 */
+    private BigDecimal longitude;
+    /** 纬度 */
+    private BigDecimal latitude;
 }

@@ -192,4 +192,31 @@ public class EvalLossController {
     public ApiResult<List<EvalRewardLog>> rewardLogs(@PathVariable Long id) {
         return ApiResult.ok(lossService.rewardLogs(id));
     }
+
+    /** 全局奖惩评估档案查询 */
+    @GetMapping("/rewards/archive")
+    @PreAuthorize(EvalPermissions.READ_ALL)
+    public ApiResult<List<Map<String, Object>>> rewardArchive(
+            @RequestParam(required = false) String kind,
+            @RequestParam(required = false) String targetType,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String keyword) {
+        return ApiResult.ok(lossService.rewardArchive(kind, targetType, status, keyword));
+    }
+
+    /** 全局奖惩评估档案导出 CSV */
+    @GetMapping("/rewards/archive/export")
+    @PreAuthorize(EvalPermissions.READ_ALL)
+    public org.springframework.http.ResponseEntity<byte[]> exportRewardArchive(
+            @RequestParam(required = false) String kind,
+            @RequestParam(required = false) String targetType,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String keyword) {
+        byte[] bytes = lossService.exportRewardArchiveCsv(kind, targetType, status, keyword);
+        return org.springframework.http.ResponseEntity.ok()
+                .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"reward-archive.csv\"")
+                .contentType(org.springframework.http.MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                .body(bytes);
+    }
 }

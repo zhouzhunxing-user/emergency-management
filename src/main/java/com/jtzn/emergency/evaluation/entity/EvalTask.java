@@ -81,4 +81,6 @@ public class EvalTask extends BaseEntity {
     private LocalDateTime eventClosedAt;
     @TableField(exist = false)
     private String relatedLossStatus;
+    @TableField(exist = false)
+    private Long replayReportId;
 }

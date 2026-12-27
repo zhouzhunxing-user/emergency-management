@@ -16,4 +16,6 @@ public class VisualStatOptionsVO {
     private List<String> levels;
     /** 区域，来自区域坐标表 */
     private List<String> regions;
+    /** 路线列表，供查询统计筛选 */
+    private List<String> roads;
 }

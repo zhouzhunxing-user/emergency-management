@@ -22,16 +22,21 @@ import com.jtzn.emergency.plan.mapper.PlanDisposalMapper;
 import com.jtzn.emergency.plan.mapper.PlanDrillMapper;
 import com.jtzn.emergency.plan.mapper.PlanEventMapper;
 import com.jtzn.emergency.resource.entity.RescueStaff;
+import com.jtzn.emergency.resource.entity.RescueTeam;
+import com.jtzn.emergency.resource.entity.ResourceCategory;
 import com.jtzn.emergency.resource.entity.ResourceMaterial;
 import com.jtzn.emergency.resource.entity.ResourceTransfer;
 import com.jtzn.emergency.resource.entity.StaffCert;
 import com.jtzn.emergency.resource.entity.TransportVehicle;
 import com.jtzn.emergency.resource.mapper.RescueStaffMapper;
+import com.jtzn.emergency.resource.mapper.RescueTeamMapper;
+import com.jtzn.emergency.resource.mapper.ResourceCategoryMapper;
 import com.jtzn.emergency.resource.mapper.ResourceMaterialMapper;
 import com.jtzn.emergency.resource.mapper.ResourceTransferMapper;
 import com.jtzn.emergency.resource.mapper.StaffCertMapper;
 import com.jtzn.emergency.resource.mapper.TransportVehicleMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -76,6 +81,11 @@ public class EvalMetricsService {
     private final PlanDisposalMapper disposalMapper;
     private final EvalSettingMapper settingMapper;
     private final ObjectMapper objectMapper;
+
+    @Autowired(required = false)
+    private RescueTeamMapper teamMapper;
+    @Autowired(required = false)
+    private ResourceCategoryMapper categoryMapper;
 
     /**
      * 值守到位率。
@@ -196,9 +206,13 @@ public class EvalMetricsService {
         long staff = staffMapper.selectCount(new LambdaQueryWrapper<RescueStaff>()
                 .eq(RescueStaff::getOrgId, context.orgId())
                 .eq(RescueStaff::getAuditStatus, "APPROVED"));
+        long teams = teamMapper == null ? 0 : teamMapper.selectCount(new LambdaQueryWrapper<RescueTeam>()
+                .eq(RescueTeam::getOrgId, context.orgId())
+                .eq(RescueTeam::getAuditStatus, "APPROVED"));
         BigDecimal rate = BigDecimal.valueOf(staff).multiply(HUNDRED)
                 .divide(BigDecimal.valueOf(standard), 1, RoundingMode.HALF_UP).min(HUNDRED);
-        return new CalcResult("在职 " + staff + " 人，标准 " + standard + " 人，充足率 " + text(rate) + "%",
+        String teamText = teamMapper == null ? "" : "已审队伍 " + teams + " 支，";
+        return new CalcResult(teamText + "在职 " + staff + " 人，标准 " + standard + " 人，充足率 " + text(rate) + "%",
                 rate, true);
     }
 
@@ -284,18 +298,58 @@ public class EvalMetricsService {
      * @return 取数结果
      */
     public CalcResult equipmentIntactRate(EvalCalculatorContext context) {
+        List<ResourceMaterial> materials = materialMapper.selectList(new LambdaQueryWrapper<ResourceMaterial>()
+                .eq(ResourceMaterial::getOrgId, context.orgId())
+                .eq(ResourceMaterial::getStatus, 1));
+        if (materials != null && !materials.isEmpty()) {
+            Set<Long> equipmentCategoryIds = Set.of();
+            if (categoryMapper != null) {
+                List<ResourceCategory> categories = categoryMapper.selectList(new LambdaQueryWrapper<ResourceCategory>()
+                        .in(ResourceCategory::getOrgId, List.of(0L, context.orgId())));
+                if (categories != null) {
+                    equipmentCategoryIds = categories.stream()
+                            .filter(cat -> isEquipmentKeyword(cat.getCategoryName()))
+                            .map(ResourceCategory::getCategoryId)
+                            .collect(Collectors.toSet());
+                }
+            }
+            Set<Long> catIds = equipmentCategoryIds;
+            List<ResourceMaterial> equipments = materials.stream()
+                    .filter(item -> (item.getCategoryId() != null && catIds.contains(item.getCategoryId()))
+                            || isEquipmentKeyword(item.getMaterialName()))
+                    .toList();
+            if (!equipments.isEmpty()) {
+                long available = equipments.stream()
+                        .filter(item -> item.getQuantity() != null
+                                && (item.getWarnThreshold() == null
+                                || item.getQuantity().compareTo(item.getWarnThreshold()) > 0))
+                        .count();
+                BigDecimal rate = percent(available, equipments.size());
+                return new CalcResult("装备物资可用 " + available + "/" + equipments.size()
+                        + " 项，完好率 " + text(rate) + "%", rate, true);
+            }
+        }
         List<TransportVehicle> rows = vehicleMapper.selectList(new LambdaQueryWrapper<TransportVehicle>()
                 .eq(TransportVehicle::getOrgId, context.orgId())
                 .eq(TransportVehicle::getAuditStatus, "APPROVED"));
         if (rows.isEmpty()) {
-            return CalcResult.noData("暂无已审核车辆台账");
+            return CalcResult.noData("暂无应急装备物资或已审核车辆台账");
         }
-        // 在用出勤车辆属完好；维修/停用属不完好
+        // 回退口径：无独立装备物资时按已审核应急车辆在用/待命完好占比计算
         long intact = rows.stream()
                 .filter(item -> Set.of("AVAILABLE", "IN_USE").contains(item.getVehicleStatus())).count();
         BigDecimal rate = percent(intact, rows.size());
-        return new CalcResult("完好 " + intact + "/" + rows.size() + " 台，完好率 " + text(rate) + "%",
+        return new CalcResult("应急车辆完好 " + intact + "/" + rows.size() + " 台，完好率 " + text(rate) + "%",
                 rate, true);
+    }
+
+    private boolean isEquipmentKeyword(String text) {
+        if (!StringUtils.hasText(text)) {
+            return false;
+        }
+        return text.contains("装备") || text.contains("设备") || text.contains("照明")
+                || text.contains("破拆") || text.contains("抽水") || text.contains("发电")
+                || text.contains("通信");
     }
 
     /**

@@ -92,6 +92,39 @@ public class StatReportService {
     }
 
     /**
+     * 按请求格式导出统计报表（EXCEL / WORD / PDF）。
+     */
+    public byte[] exportByFormat(StatReportRequest request) {
+        String format = request != null && StringUtils.hasText(request.getFormat())
+                ? request.getFormat().strip().toUpperCase(Locale.ROOT) : "EXCEL";
+        if ("EXCEL".equals(format) || "XLSX".equals(format)) {
+            return export(request);
+        }
+        Built built = build(request);
+        StatReportPreviewVO preview = built.preview();
+        List<List<String>> allRows = new ArrayList<>(preview.getRows());
+        allRows.add(preview.getTotalRow());
+        String subtitle = preview.getPeriod()
+                + (StringUtils.hasText(preview.getOrgName()) ? " · " + preview.getOrgName() : "")
+                + (StringUtils.hasText(preview.getCompiledAt()) ? " · 编制时间 " + preview.getCompiledAt() : "");
+        if ("WORD".equals(format) || "DOCX".equals(format)) {
+            try (com.jtzn.emergency.common.export.WordWriter writer = new com.jtzn.emergency.common.export.WordWriter()) {
+                writer.start(preview.getTitle()).paragraph(subtitle);
+                writer.table(preview.getHeaders(), allRows);
+                return writer.toBytes();
+            }
+        }
+        if ("PDF".equals(format)) {
+            try (com.jtzn.emergency.common.export.PdfWriter writer = new com.jtzn.emergency.common.export.PdfWriter()) {
+                writer.start(preview.getTitle()).paragraph(subtitle);
+                writer.table(preview.getHeaders(), allRows);
+                return writer.toBytes();
+            }
+        }
+        return export(request);
+    }
+
+    /**
      * 报表构建结果：预览内容与导出所需的原始数值。
      *
      * @param preview 预览内容
@@ -153,6 +186,15 @@ public class StatReportService {
             }
         }
         List<String> metrics = resolveMetrics(request.getMetrics());
+        if (StringUtils.hasText(request.getRegion())) {
+            query.setRegion(request.getRegion().strip());
+        }
+        if (StringUtils.hasText(request.getCategory())) {
+            query.setCategory(request.getCategory().strip());
+        }
+        if (StringUtils.hasText(request.getLevel())) {
+            query.setLevel(request.getLevel().strip());
+        }
         query.setGroupBy(dimension);
         if ("TIME".equals(dimension)) {
             query.setGranularity("MONTH");

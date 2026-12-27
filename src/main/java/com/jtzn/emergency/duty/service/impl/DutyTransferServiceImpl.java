@@ -88,6 +88,9 @@ public class DutyTransferServiceImpl implements DutyTransferService {
     @Autowired(required = false)
     private OperationLogRecorder operationLogRecorder;
 
+    @Autowired(required = false)
+    private com.jtzn.emergency.common.approval.ApprovalEngineService approvalEngineService;
+
     @Override
     public PageResult<DutyTransferTask> list(String status, String keyword, boolean mine, int page, int size) {
         if (keyword != null && keyword.length() > 100) throw new ServiceException("关键词不能超过100字");
@@ -168,6 +171,7 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         taskMapper.insert(task);
         append(task, "CREATE", "已创建并提交审批", null, task.getStatus());
         writeTransferApproval(task, "CREATE", null, task.getStatus(), null);
+        startApprovalEngine(task);
         notifyTransferFlow(task, "已提交审批，等待审批", "PENDING_APPROVAL",
                 noticeService.receiversByPermission(task.getOrgId(), APPROVE), true);
         // 无论来电转入还是直接新建，全部自动同步到「信息记录」总账本
@@ -307,6 +311,18 @@ public class DutyTransferServiceImpl implements DutyTransferService {
                 ? request.remark().strip() : defaultActionRemark(logAction, next, task);
         append(task, logAction, actionRemark, status, next);
         writeTransferApproval(task, logAction, status, next, actionRemark);
+        if (approvalEngineService != null) {
+            try {
+                if ("RESUBMIT".equals(logAction)) {
+                    startApprovalEngine(task);
+                } else if ("PENDING_APPROVAL".equals(status)
+                        && Set.of("APPROVE", "RETURN", "CANCEL").contains(logAction)) {
+                    approvalEngineService.cancelByBiz("DUTY_TRANSFER", taskId, actionRemark);
+                }
+            } catch (RuntimeException ex) {
+                log.warn("转接咨诉同步统一审批实例失败：taskId={}, action={}", taskId, logAction, ex);
+            }
+        }
         syncTransferRecord(task, logAction, next, actionRemark);
         if ("RESUBMIT".equals(logAction)) {
             recordService.syncContentFromExternalSource(task.getOrgId(), task.getRecordId(),
@@ -315,6 +331,51 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         }
         notifyTransferByAction(task, logAction, next, actionRemark);
         return detail(taskId);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void onApprovalDecision(Long orgId, Long taskId, String decision, Long operatorId, String remark) {
+        if (taskId == null || !StringUtils.hasText(decision)) {
+            return;
+        }
+        DutyTransferTask task = taskMapper.selectById(taskId);
+        if (task == null || (orgId != null && !Objects.equals(task.getOrgId(), orgId))
+                || !"PENDING_APPROVAL".equals(task.getStatus())) {
+            return;
+        }
+        String status = task.getStatus();
+        String logAction = decision.strip().toUpperCase();
+        String next;
+        switch (logAction) {
+            case "APPROVE" -> {
+                next = "ASSIGNED";
+                task.setApprovalOpinion(StringUtils.hasText(remark) ? remark.strip() : "审批通过");
+            }
+            case "RETURN" -> {
+                next = "RETURNED";
+                task.setApprovalOpinion(StringUtils.hasText(remark) ? remark.strip() : "审批退回");
+            }
+            case "CANCEL" -> next = "CANCELLED";
+            default -> {
+                return;
+            }
+        }
+        int expectedVersion = task.getVersion() == null ? 0 : task.getVersion();
+        task.setStatus(next);
+        task.setVersion(expectedVersion + 1);
+        boolean updated = taskMapper.update(task, new LambdaUpdateWrapper<DutyTransferTask>()
+                .eq(DutyTransferTask::getTaskId, taskId)
+                .eq(DutyTransferTask::getOrgId, task.getOrgId())
+                .eq(DutyTransferTask::getVersion, expectedVersion)) > 0;
+        if (!updated) {
+            throw new ServiceException("任务已被其他用户更新，请刷新后重试");
+        }
+        String actionRemark = StringUtils.hasText(remark)
+                ? remark.strip() : defaultActionRemark(logAction, next, task);
+        append(task, logAction, actionRemark, status, next);
+        syncTransferRecord(task, logAction, next, actionRemark);
+        notifyTransferByAction(task, logAction, next, actionRemark);
     }
 
     /** 转接咨诉全生命周期状态与承办人实时同步回信息记录总账本。 */
@@ -366,6 +427,26 @@ public class DutyTransferServiceImpl implements DutyTransferService {
      * @param to      动作后状态
      * @param remark  意见/说明
      */
+    private void startApprovalEngine(DutyTransferTask task) {
+        if (approvalEngineService == null || task == null || task.getTaskId() == null) {
+            return;
+        }
+        try {
+            approvalEngineService.startInstance(com.jtzn.emergency.common.approval.ApprovalStartCommand.builder()
+                    .orgId(task.getOrgId())
+                    .bizType("DUTY_TRANSFER")
+                    .bizId(task.getTaskId())
+                    .bizNo(task.getTaskNo())
+                    .bizTitle(task.getTitle())
+                    .routePath("/duty/communications?tab=TRANSFER")
+                    .applicantId(userId())
+                    .applicantName(bizScope.userName())
+                    .build());
+        } catch (RuntimeException ex) {
+            log.warn("转接咨诉启动统一审批实例失败：taskId={}", task.getTaskId(), ex);
+        }
+    }
+
     private void writeTransferApproval(DutyTransferTask task, String action, String from, String to, String remark) {
         ApprovalCommand cmd = ApprovalCommand.builder()
                 .orgId(task.getOrgId())
@@ -541,6 +622,9 @@ public class DutyTransferServiceImpl implements DutyTransferService {
         }
         logMapper.delete(new LambdaQueryWrapper<DutyTransferLog>()
                 .eq(DutyTransferLog::getTaskId, taskId));
+        if (approvalEngineService != null) {
+            approvalEngineService.cancelByBiz("DUTY_TRANSFER", taskId, "删除转接任务");
+        }
         taskMapper.deleteById(taskId);
         if (operationLogRecorder != null) {
             operationLogRecorder.record("通信受理", "删除", "转接任务", String.valueOf(taskId),
