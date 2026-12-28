@@ -108,7 +108,10 @@ public class EvalReplayService {
         result.put("task", task);
         result.put("event", event);
         result.put("replay", replay);
-        result.put("nodes", replay == null ? List.of() : nodesOf(replay.getReplayId()));
+        // 尚未落库时直接返回实时提取的全流程节点，确保点开即见完整时间轴
+        result.put("nodes", replay == null
+                ? (event == null ? List.of() : extractNodes(task.getEventId(), task.getOrgId()))
+                : nodesOf(replay.getReplayId()));
         boolean locked = hasLockedTask(task.getEventId());
         result.put("editable", editable(task) && !locked);
         // 供前端提示锁定原因
@@ -130,17 +133,13 @@ public class EvalReplayService {
     }
 
     /**
-     * 统一写前校验：同事件任一任务已确认/出报告/归档即锁定，再现已确认必须先重新打开。
+     * 统一写前校验：仅受父评估任务锁定控制（同事件任一任务已确认/出报告/归档即锁定）。
      *
      * @param eventId 事件ID
      */
     private void assertReplayMutable(Long eventId) {
         if (hasLockedTask(eventId)) {
             throw new ServiceException("同事件已有已确认或归档的评估任务，共享过程再现已锁定，请先撤回对应任务");
-        }
-        EvalReplay existing = findByEvent(eventId);
-        if (existing != null && "CONFIRMED".equals(existing.getStatus())) {
-            throw new ServiceException("过程再现已确认，如需重新提取请先点击「重新打开」");
         }
     }
 
@@ -199,7 +198,7 @@ public class EvalReplayService {
                 .set(EvalReplay::getExtractedBy, bizScope.userId())
                 // 显式置空：重新提取后不能再保留上一次的确认时间
                 .set(EvalReplay::getConfirmedAt, null));
-        syncTaskStatus(task.getEventId(), "NONE");
+        syncTaskStatus(task.getEventId(), extracted.isEmpty() ? "NONE" : "REPLAYED");
         return detail(taskId);
     }
 
@@ -220,9 +219,6 @@ public class EvalReplayService {
             throw new ServiceException("同事件已有已确认或归档的评估任务，共享过程再现已锁定，请先撤回对应任务");
         }
         EvalReplay replay = findByEvent(task.getEventId());
-        if (replay != null && "CONFIRMED".equals(replay.getStatus())) {
-            throw new ServiceException("过程再现已确认，请先重新打开后再新增节点");
-        }
         if (replay == null) {
             replay = new EvalReplay();
             replay.setEventId(task.getEventId());
@@ -646,9 +642,6 @@ public class EvalReplayService {
                 .ne(EvalTask::getStatus, "CANCELLED"));
         if (tasks.stream().noneMatch(task -> "DRAFT".equals(task.getStatus()))) {
             throw new ServiceException("评估任务已确认，不能修改过程再现");
-        }
-        if ("CONFIRMED".equals(replay.getStatus())) {
-            throw new ServiceException("过程再现已确认，请先重新打开后再编辑");
         }
     }
 

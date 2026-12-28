@@ -312,8 +312,8 @@ public class ReportService {
         requireLocalOrg(task.getOrgId(), "只能为本机构的事件生成再现报告");
         EvalReplay replay = replayMapper.selectOne(new LambdaQueryWrapper<EvalReplay>()
                 .eq(EvalReplay::getEventId, task.getEventId()).last("LIMIT 1"));
-        if (replay == null || !"CONFIRMED".equals(replay.getStatus())) {
-            throw new ServiceException("请先完成事件过程再现");
+        if (replay == null) {
+            throw new ServiceException("暂无事件过程再现节点，请先同步事件流程");
         }
         if (replay.getReportId() != null) {
             Report existing = reportMapper.selectById(replay.getReportId());

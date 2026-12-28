@@ -148,6 +148,7 @@ public class EvalTaskService {
                 .eq(EvalTask::getIsHistory, 0)
                 .eq(StringUtils.hasText(request.evalType()), EvalTask::getEvalType, request.evalType())
                 .eq(StringUtils.hasText(request.status()), EvalTask::getStatus, request.status())
+                .ne(!StringUtils.hasText(request.status()), EvalTask::getStatus, "CANCELLED")
                 .eq(period != null, EvalTask::getPeriod, period)
                 .eq(StringUtils.hasText(request.replayStatus()), EvalTask::getReplayStatus, request.replayStatus())
                 .like(StringUtils.hasText(request.objectName()), EvalTask::getObjectName, request.objectName())
@@ -174,7 +175,7 @@ public class EvalTaskService {
                 .eq(EvalTask::getIsHistory, 0)
                 .eq(normalized != null, EvalTask::getPeriod, normalized));
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("total", rows.size());
+        result.put("total", rows.stream().filter(item -> !"CANCELLED".equals(item.getStatus())).count());
         result.put("draft", rows.stream().filter(item -> "DRAFT".equals(item.getStatus())).count());
         result.put("confirmed", rows.stream().filter(item -> "CONFIRMED".equals(item.getStatus())).count());
         result.put("reported", rows.stream().filter(item -> "REPORTED".equals(item.getStatus())).count());
@@ -537,16 +538,76 @@ public class EvalTaskService {
      * @return 事件
      */
     public List<PlanEvent> planEvents(Long planId) {
+        return planEvents(planId, null);
+    }
+
+    /**
+     * 预案关联的处置事件：传评估期间时按半开区间 [start, end+1) 过滤发生时间，
+     * 与预案自动算分指标口径一致，并排除历史导入与作废事件。
+     *
+     * @param planId 预案ID
+     * @param period 评估期间（可空）
+     * @return 事件列表
+     */
+    public List<PlanEvent> planEvents(Long planId, String period) {
         PlanDoc plan = planDocMapper.selectById(planId);
         if (plan == null) {
             throw new ServiceException("预案不存在");
         }
         bizScope.assertReadable(plan.getOrgId());
+        LocalDateTime[] bounds = periodBounds(period);
         return eventMapper.selectList(new LambdaQueryWrapper<PlanEvent>()
                 .in(PlanEvent::getOrgId, bizScope.readableOrgIds())
                 .eq(PlanEvent::getLinkedPlanId, planId)
+                .eq(PlanEvent::getIsHistory, 0)
+                .ne(PlanEvent::getStatus, "CANCELED")
+                .ge(bounds != null, PlanEvent::getOccurredAt, bounds == null ? null : bounds[0])
+                .lt(bounds != null, PlanEvent::getOccurredAt, bounds == null ? null : bounds[1])
                 .orderByDesc(PlanEvent::getOccurredAt)
                 .last("LIMIT 50"));
+    }
+
+    /**
+     * 将评估期间文案解析为半开时间区间 [start, endExclusive)，
+     * 支持年度、半年、季度口径；无法识别或为空时返回 null。
+     */
+    private LocalDateTime[] periodBounds(String period) {
+        String normalized = normalizePeriod(period);
+        if (normalized == null) {
+            return null;
+        }
+        java.util.regex.Matcher yearMatcher = java.util.regex.Pattern.compile("^(\\d{4})").matcher(normalized);
+        if (!yearMatcher.find()) {
+            return null;
+        }
+        int year = Integer.parseInt(yearMatcher.group(1));
+        LocalDate start;
+        LocalDate end;
+        if (normalized.equals(year + "年度")) {
+            start = LocalDate.of(year, 1, 1);
+            end = LocalDate.of(year, 12, 31);
+        } else if (normalized.equals(year + "年上半年")) {
+            start = LocalDate.of(year, 1, 1);
+            end = LocalDate.of(year, 6, 30);
+        } else if (normalized.equals(year + "年下半年")) {
+            start = LocalDate.of(year, 7, 1);
+            end = LocalDate.of(year, 12, 31);
+        } else if (normalized.equals(year + "年第一季度")) {
+            start = LocalDate.of(year, 1, 1);
+            end = LocalDate.of(year, 3, 31);
+        } else if (normalized.equals(year + "年第二季度")) {
+            start = LocalDate.of(year, 4, 1);
+            end = LocalDate.of(year, 6, 30);
+        } else if (normalized.equals(year + "年第三季度")) {
+            start = LocalDate.of(year, 7, 1);
+            end = LocalDate.of(year, 9, 30);
+        } else if (normalized.equals(year + "年第四季度")) {
+            start = LocalDate.of(year, 10, 1);
+            end = LocalDate.of(year, 12, 31);
+        } else {
+            return null;
+        }
+        return new LocalDateTime[]{start.atStartOfDay(), end.plusDays(1).atStartOfDay()};
     }
 
     // ------------------------------------------------------------------ 创建
@@ -1114,15 +1175,6 @@ public class EvalTaskService {
         if (!"LOSS".equals(task.getEvalType()) && !StringUtils.hasText(task.getConclusion())) {
             throw new ServiceException("请填写评估结论后再确认");
         }
-        // 灾害损失评估必须先完成成本与损失核定，否则结论没有依据
-        if ("LOSS".equals(task.getEvalType())) {
-            if (!"CONFIRMED".equals(task.getCostStatus())) {
-                throw new ServiceException("请先完成处置成本核定后再确认评估结果");
-            }
-            if (!"CONFIRMED".equals(task.getLossStatus())) {
-                throw new ServiceException("请先完成灾害损失核定后再确认评估结果");
-            }
-        }
         recalculate(task, dimensions, null);
         EvalTask latest = taskMapper.selectById(taskId);
         task.setHarmLevel("PLAN".equals(task.getEvalType())
@@ -1131,6 +1183,12 @@ public class EvalTaskService {
         task.setStatus("CONFIRMED");
         task.setConfirmedBy(bizScope.userId());
         task.setConfirmedAt(LocalDateTime.now(BUSINESS_ZONE));
+        // 整单确认：灾害损失任务同步置位成本与损失已核定，兼容评估总览统计口径
+        boolean isLoss = "LOSS".equals(task.getEvalType());
+        if (isLoss) {
+            task.setCostStatus("CONFIRMED");
+            task.setLossStatus("CONFIRMED");
+        }
         // CAS：并发下已被他人撤回/取消时直接失败，不覆盖他人状态
         int updated = taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
                 .eq(EvalTask::getTaskId, taskId)
@@ -1138,7 +1196,9 @@ public class EvalTaskService {
                 .set(EvalTask::getStatus, "CONFIRMED")
                 .set(EvalTask::getConfirmedBy, task.getConfirmedBy())
                 .set(EvalTask::getConfirmedAt, task.getConfirmedAt())
-                .set(EvalTask::getHarmLevel, task.getHarmLevel()));
+                .set(EvalTask::getHarmLevel, task.getHarmLevel())
+                .set(isLoss, EvalTask::getCostStatus, "CONFIRMED")
+                .set(isLoss, EvalTask::getLossStatus, "CONFIRMED"));
         if (updated == 0) {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }
@@ -1159,12 +1219,28 @@ public class EvalTaskService {
         if (report != null && Set.of("CONFIRMED", "ARCHIVED").contains(report.getStatus())) {
             throw new ServiceException("报告已确认或归档，不能撤回评估结果");
         }
+        boolean isLoss = "LOSS".equals(task.getEvalType());
+        String nextCostStatus = null;
+        String nextLossStatus = null;
+        if (isLoss) {
+            var params = new org.springframework.jdbc.core.namedparam.MapSqlParameterSource("taskId", taskId);
+            Long costCount = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM emg_eval_cost_item WHERE task_id = :taskId AND deleted = 0",
+                    params, Long.class);
+            Long lossCount = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM emg_eval_loss_item WHERE task_id = :taskId AND deleted = 0",
+                    params, Long.class);
+            nextCostStatus = costCount != null && costCount > 0 ? "PENDING" : "NONE";
+            nextLossStatus = lossCount != null && lossCount > 0 ? "PENDING" : "NONE";
+        }
         int updated = taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
                 .eq(EvalTask::getTaskId, taskId)
                 .in(EvalTask::getStatus, Set.of("CONFIRMED", "REPORTED"))
                 .set(EvalTask::getStatus, "DRAFT")
                 .set(EvalTask::getConfirmedBy, null)
-                .set(EvalTask::getConfirmedAt, null));
+                .set(EvalTask::getConfirmedAt, null)
+                .set(isLoss, EvalTask::getCostStatus, nextCostStatus)
+                .set(isLoss, EvalTask::getLossStatus, nextLossStatus));
         if (updated == 0) {
             throw new ServiceException("单据状态已变更，请刷新后重试");
         }
@@ -1222,7 +1298,11 @@ public class EvalTaskService {
     public void delete(Long taskId) {
         EvalTask task = requireLocalTask(taskId);
         if (!Set.of("DRAFT", "CANCELLED").contains(task.getStatus())) {
-            throw new ServiceException("只有草稿或已取消的评估任务可以删除");
+            throw new ServiceException("只有草稿状态的评估任务可以直接删除，已确认任务请先撤回确认");
+        }
+        if ("LOSS".equals(task.getEvalType())
+                && ("CONFIRMED".equals(task.getCostStatus()) || "CONFIRMED".equals(task.getLossStatus()))) {
+            throw new ServiceException("处置成本或灾害损失已核定，请先撤销核定后再删除");
         }
         assertNoActiveChildRecords(taskId, "删除");
         Report linkedReport = task.getReportId() == null ? null : reportMapper.selectById(task.getReportId());

@@ -803,18 +803,13 @@ public class DashboardServiceImpl implements DashboardService {
             }
         }
 
-        // 逾期跳转降级：有总览菜单走总览筛选页，否则退到首条可办理任务的详情页，二者皆无则不推
+        // 逾期跳转：统一退到首条可办理任务的详情页，无可达子页菜单则不推
         if (!overdue.isEmpty()) {
-            if (authorities.contains("emg:evaluation:overview:list")) {
-                addTodo(vo, "eval-overdue", "评估任务已逾期", overdue.size() + " 条草稿任务超过截止时间",
-                        overdue.size(), "/evaluation/overview?overdue=1");
-            } else {
-                List<EvalTask> reachable = overdue.stream().filter(menuAllowed).toList();
-                if (!reachable.isEmpty()) {
-                    addTodo(vo, "eval-overdue", "评估任务已逾期",
-                            reachable.size() + " 条草稿任务超过截止时间", reachable.size(),
-                            link.apply(reachable.get(0)));
-                }
+            List<EvalTask> reachable = overdue.stream().filter(menuAllowed).toList();
+            if (!reachable.isEmpty()) {
+                addTodo(vo, "eval-overdue", "评估任务已逾期",
+                        reachable.size() + " 条草稿任务超过截止时间", reachable.size(),
+                        link.apply(reachable.get(0)));
             }
         }
         replay.stream().findFirst().ifPresent(task ->

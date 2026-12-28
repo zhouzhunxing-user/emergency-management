@@ -110,7 +110,7 @@ public class EvalTaskController {
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasAuthority('eval:task:confirm')")
+    @PreAuthorize(EvalPermissions.DELETE_TASK)
     public ApiResult<Void> delete(@PathVariable Long id) {
         taskService.delete(id);
         return ApiResult.ok();
@@ -146,8 +146,10 @@ public class EvalTaskController {
 
     @GetMapping("/plan-events")
     @PreAuthorize(EvalPermissions.READ_ALL)
-    public ApiResult<List<com.jtzn.emergency.plan.entity.PlanEvent>> planEvents(@RequestParam Long planId) {
-        return ApiResult.ok(taskService.planEvents(planId));
+    public ApiResult<List<com.jtzn.emergency.plan.entity.PlanEvent>> planEvents(
+            @RequestParam Long planId,
+            @RequestParam(required = false) String period) {
+        return ApiResult.ok(taskService.planEvents(planId, period));
     }
 
     @PostMapping("/{id}/improvements")

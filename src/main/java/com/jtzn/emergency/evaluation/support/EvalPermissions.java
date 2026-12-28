@@ -17,6 +17,9 @@ public final class EvalPermissions {
     /** 评分与结论保存权限：体系/能力/预案评估、成本编辑、损失编辑任一即可 */
     public static final String WRITE_SCORE = "hasAnyAuthority('eval:task:score', 'eval:cost:edit', 'eval:loss:edit')";
 
+    /** 删除草稿评估任务权限：有评分/成本/损失编辑权或任务确认权任一即可（业务层仅放行草稿/历史已取消状态且受本机构隔离） */
+    public static final String DELETE_TASK = "hasAnyAuthority('eval:task:score', 'eval:cost:edit', 'eval:loss:edit', 'eval:task:confirm')";
+
     /**
      * 评估任务分页：额外放行仅配报告生成权的角色，便于其拉取可选评估任务列表。
      */
