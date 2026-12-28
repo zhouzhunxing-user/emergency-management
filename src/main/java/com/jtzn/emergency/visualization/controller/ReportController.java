@@ -90,7 +90,7 @@ public class ReportController {
     }
 
     @PostMapping("/{id}/confirm")
-    @PreAuthorize("hasAuthority('visual:report:confirm')")
+    @PreAuthorize("hasAnyAuthority('visual:report:confirm', 'visual:report:archive')")
     public ApiResult<Void> confirm(@PathVariable Long id, @RequestBody(required = false) ConfirmReportRequest request) {
         reportService.confirm(id, request == null ? null : request.getNote(),
                 request != null && Boolean.TRUE.equals(request.getArchiveNow()));
@@ -98,7 +98,7 @@ public class ReportController {
     }
 
     @PostMapping("/{id}/revoke")
-    @PreAuthorize("hasAnyAuthority('visual:report:confirm', 'visual:report:edit', 'eval:report:generate')")
+    @PreAuthorize("hasAnyAuthority('visual:report:confirm', 'visual:report:archive', 'visual:report:edit', 'eval:report:generate')")
     public ApiResult<Void> revoke(@PathVariable Long id) {
         reportService.revoke(id);
         return ApiResult.ok();

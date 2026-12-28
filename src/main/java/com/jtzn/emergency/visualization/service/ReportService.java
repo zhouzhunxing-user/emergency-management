@@ -210,9 +210,6 @@ public class ReportService {
         if (replay == null || !Objects.equals(replay.getReportId(), report.getReportId())) {
             throw new ServiceException("关联的事件过程再现不存在或已解绑");
         }
-        if (!"CONFIRMED".equals(replay.getStatus())) {
-            throw new ServiceException("事件过程再现尚未确认，无法重同步报告");
-        }
         EvalTask task = latestTaskOfEvent(replay.getEventId());
         if (task == null) {
             throw new ServiceException("事件缺少评估任务，无法重同步再现报告");
@@ -624,15 +621,20 @@ public class ReportService {
 
     @Transactional(rollbackFor = Exception.class)
     public void confirm(Long reportId, String note, boolean archiveNow) {
-        if (archiveNow && !SecurityUtils.hasAuthority("visual:report:archive")) {
-            throw new AccessDeniedException("缺少报告归档权限，无法在确认时直接归档");
-        }
         Report report = requireEditable(reportId);
         String currentStatus = report.getStatus();
+        if ("CONFIRMED".equals(currentStatus) && archiveNow) {
+            archive(reportId);
+            return;
+        }
         if (!"DRAFT".equals(currentStatus) && !"PENDING".equals(currentStatus)) {
-            throw new ServiceException("只有草稿或待审批报告可以审核确认");
+            throw new ServiceException("只有草稿、待审批或已确认报告可以确认归档");
         }
         String trimmedNote = StringUtils.hasText(note) ? note.strip() : "同意";
+        if (archiveNow && "DRAFT".equals(currentStatus)) {
+            applyReportConfirmed(report, currentStatus, bizScope.userId(), trimmedNote, true, true);
+            return;
+        }
         if (approvalEngineService != null) {
             ApprovalInstance inst;
             if ("DRAFT".equals(currentStatus)) {
@@ -665,7 +667,10 @@ public class ReportService {
                 return;
             }
             if (archiveNow && inst != null && ApprovalEngineService.STATUS_APPROVED.equals(inst.getStatus())) {
-                archive(reportId);
+                Report latest = reportMapper.selectById(reportId);
+                if (latest != null && "CONFIRMED".equals(latest.getStatus())) {
+                    archive(reportId);
+                }
             }
             return;
         }
@@ -687,7 +692,7 @@ public class ReportService {
         if ("APPROVE".equals(decision)) {
             Long opId = operatorId != null ? operatorId : bizScope.userId();
             String finalNote = StringUtils.hasText(remark) ? remark.strip() : "审批通过";
-            applyReportConfirmed(report, "PENDING", opId, finalNote, false, false);
+            applyReportConfirmed(report, "PENDING", opId, finalNote, true, false);
         } else if ("REJECT".equals(decision) || "WITHDRAW".equals(decision)) {
             int updated = reportMapper.update(null, new LambdaUpdateWrapper<Report>()
                     .eq(Report::getReportId, reportId)
@@ -734,7 +739,7 @@ public class ReportService {
     }
 
     /**
-     * 撤回待审批或已确认状态，回到草稿。
+     * 撤回待审批、已确认或已归档状态，回到草稿。
      *
      * @param reportId 报告ID
      */
@@ -742,11 +747,13 @@ public class ReportService {
     public void revoke(Long reportId) {
         Report report = requireEditable(reportId);
         String currentStatus = report.getStatus();
-        if (!"CONFIRMED".equals(currentStatus) && !"PENDING".equals(currentStatus)) {
-            throw new ServiceException("只有待审批或已确认的报告可以撤回");
+        if (!"CONFIRMED".equals(currentStatus) && !"PENDING".equals(currentStatus) && !"ARCHIVED".equals(currentStatus)) {
+            throw new ServiceException("只有待审批、已确认或已归档的报告可以撤回");
         }
-        if ("CONFIRMED".equals(currentStatus) && !SecurityUtils.hasAuthority("visual:report:confirm")) {
-            throw new AccessDeniedException("缺少报告确认权限，无法撤回已确认报告");
+        if (("CONFIRMED".equals(currentStatus) || "ARCHIVED".equals(currentStatus))
+                && !SecurityUtils.hasAuthority("visual:report:confirm")
+                && !SecurityUtils.hasAuthority("visual:report:archive")) {
+            throw new AccessDeniedException("缺少报告确认或归档权限，无法撤回该报告");
         }
         int updated = reportMapper.update(null, new LambdaUpdateWrapper<Report>()
                 .eq(Report::getReportId, reportId)
@@ -754,9 +761,17 @@ public class ReportService {
                 .set(Report::getStatus, "DRAFT")
                 .set(Report::getConfirmedBy, null)
                 .set(Report::getConfirmedAt, null)
-                .set(Report::getConfirmNote, null));
+                .set(Report::getConfirmNote, null)
+                .set(Report::getArchivedBy, null)
+                .set(Report::getArchivedAt, null));
         if (updated == 0) {
             throw new ServiceException("单据状态已变更，请刷新后重试");
+        }
+        if ("ARCHIVED".equals(currentStatus) && "EVAL_TASK".equals(report.getRelatedType()) && report.getRelatedId() != null) {
+            taskMapper.update(null, new LambdaUpdateWrapper<EvalTask>()
+                    .eq(EvalTask::getTaskId, report.getRelatedId())
+                    .eq(EvalTask::getStatus, "ARCHIVED")
+                    .set(EvalTask::getStatus, "REPORTED"));
         }
         if ("PENDING".equals(currentStatus) && approvalEngineService != null
                 && approvalEngineService.hasPendingInstance("EVAL_REPORT", reportId)) {
@@ -764,8 +779,10 @@ public class ReportService {
         } else {
             writeReportApproval(report, "WITHDRAW", currentStatus, "DRAFT", null);
         }
-        notifyReportFlow(report, "PENDING".equals(currentStatus) ? "已撤回审批，退回草稿" : "已撤回确认，退回草稿",
-                "DRAFT", reportEditors(report), false);
+        String msg = "PENDING".equals(currentStatus) ? "已撤回审批，退回草稿"
+                : "ARCHIVED".equals(currentStatus) ? "已撤回归档，退回草稿"
+                : "已撤回确认，退回草稿";
+        notifyReportFlow(report, msg, "DRAFT", reportEditors(report), false);
     }
 
     /**

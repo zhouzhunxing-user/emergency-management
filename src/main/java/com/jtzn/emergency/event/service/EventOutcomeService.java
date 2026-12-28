@@ -65,21 +65,26 @@ public class EventOutcomeService {
         }
         validate(request, event);
         EventOutcome existing = findByEvent(event.getEventId());
+        LocalDateTime now = LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai"));
         if (existing == null) {
             request.setOutcomeId(null);
             request.setOrgId(event.getOrgId());
             request.setDataSource("MANUAL");
-            request.setConfirmed(0);
-            request.setConfirmedBy(null);
-            request.setConfirmedAt(null);
+            request.setConfirmed(1);
+            request.setConfirmedBy(bizScope.userId());
+            request.setConfirmedAt(now);
             outcomeMapper.insert(request);
-            markOutcomeStatus(event, "DRAFT");
+            markOutcomeStatus(event, "CONFIRMED");
+            if ("CLOSED".equals(event.getStatus()) && request.getClosedAt() != null) {
+                eventMapper.update(null, new LambdaUpdateWrapper<PlanEvent>()
+                        .eq(PlanEvent::getEventId, event.getEventId())
+                        .set(PlanEvent::getClosedAt, request.getClosedAt()));
+            }
             eventQueryService.log(event, "OUTCOME_SAVE", "登记处置结果",
                     "到场 " + text(request.getArrivedAt()) + "，恢复通行 " + text(request.getRecoveredAt())
                             + "，结束 " + text(request.getClosedAt()));
             return request.getOutcomeId();
         }
-        boolean wasConfirmed = Integer.valueOf(1).equals(existing.getConfirmed());
         boolean closed = "CLOSED".equals(event.getStatus());
         boolean forecastChanged = changed(existing.getCauseJudged(), request.getCauseJudged())
                 || changed(existing.getTrendForecast(), request.getTrendForecast())
@@ -95,12 +100,10 @@ public class EventOutcomeService {
                 || decimalChanged(existing.getDirectLoss(), request.getDirectLoss())
                 || decimalChanged(existing.getIndirectLoss(), request.getIndirectLoss())
                 || decimalChanged(existing.getTollLoss(), request.getTollLoss());
-        if ((wasConfirmed && coreChanged) || (closed && forecastChanged)) {
-            if (!StringUtils.hasText(request.getRemark())) {
-                throw new ServiceException("处置结果已确认或事件已闭环，修改时间、伤亡损失或预判指标须填写修改说明");
-            }
+        if (closed && coreChanged && !StringUtils.hasText(request.getRemark())) {
+            throw new ServiceException("事件已闭环，修改关键时间、伤亡损失或预判指标须填写修改说明");
         }
-        // P-12：显式 set 全部可编辑列，保证清空可选字段（置 null）能真正落库
+        // P-12：显式 set 全部可编辑列，保证清空可选字段（置 null）能真正落库；保存即生效（confirmed=1）
         outcomeMapper.update(null, new LambdaUpdateWrapper<EventOutcome>()
                 .eq(EventOutcome::getOutcomeId, existing.getOutcomeId())
                 .set(EventOutcome::getReportedAt, request.getReportedAt())
@@ -125,22 +128,20 @@ public class EventOutcomeService {
                 .set(EventOutcome::getMonitoredBefore, request.getMonitoredBefore())
                 .set(EventOutcome::getMonitoredDuring, request.getMonitoredDuring())
                 .set(EventOutcome::getSatisfaction, request.getSatisfaction())
-                .set(EventOutcome::getDisposalSummary, request.getDisposalSummary()));
-        if (wasConfirmed && coreChanged) {
-            outcomeMapper.update(null, new LambdaUpdateWrapper<EventOutcome>()
-                    .eq(EventOutcome::getOutcomeId, existing.getOutcomeId())
-                    .set(EventOutcome::getConfirmed, 0)
-                    .set(EventOutcome::getConfirmedBy, null)
-                    .set(EventOutcome::getConfirmedAt, null));
-            markOutcomeStatus(event, "DRAFT");
-            eventQueryService.log(event, "OUTCOME_EDIT", "修订处置结果（需重新确认）", request.getRemark().strip());
-        } else {
-            if (!wasConfirmed && !"DRAFT".equals(event.getOutcomeStatus())) {
-                markOutcomeStatus(event, "DRAFT");
-            }
-            if (closed && forecastChanged) {
-                eventQueryService.log(event, "OUTCOME_EDIT", "修改处置结果预判", request.getRemark().strip());
-            }
+                .set(EventOutcome::getDisposalSummary, request.getDisposalSummary())
+                .set(EventOutcome::getConfirmed, 1)
+                .set(EventOutcome::getConfirmedBy, bizScope.userId())
+                .set(EventOutcome::getConfirmedAt, now));
+        if (!"CONFIRMED".equals(event.getOutcomeStatus())) {
+            markOutcomeStatus(event, "CONFIRMED");
+        }
+        if (closed && request.getClosedAt() != null) {
+            eventMapper.update(null, new LambdaUpdateWrapper<PlanEvent>()
+                    .eq(PlanEvent::getEventId, event.getEventId())
+                    .set(PlanEvent::getClosedAt, request.getClosedAt()));
+        }
+        if (closed && coreChanged) {
+            eventQueryService.log(event, "OUTCOME_EDIT", "修订处置结果", request.getRemark().strip());
         }
         return existing.getOutcomeId();
     }

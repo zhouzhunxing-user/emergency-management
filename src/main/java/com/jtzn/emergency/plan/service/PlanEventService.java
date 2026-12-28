@@ -1269,7 +1269,7 @@ public class PlanEventService {
     }
 
     /**
-     * 逻辑删除已作废（误报）事件；未作废或已产生实际物资流转/案例模板沉淀的事件禁止删除。
+     * 逻辑删除未推送（待生成/已生成方案）或已作废（误报）事件；已产生实际物资流转/案例模板沉淀/有效评估的事件禁止删除。
      *
      * @param eventId 事件ID
      */
@@ -1277,8 +1277,8 @@ public class PlanEventService {
     public void delete(Long eventId) {
         support.assertLocalWrite();
         PlanEvent event = requireLocal(eventId);
-        if (!"CANCELED".equals(event.getStatus())) {
-            throw new ServiceException("仅已作废的事件可删除");
+        if (!Set.of("PENDING", "GENERATED", "CANCELED").contains(event.getStatus())) {
+            throw new ServiceException("仅待生成、已生成方案或已作废的事件可直接删除");
         }
         long acceptedMoves = moveMapper.selectCount(new LambdaQueryWrapper<
                         com.jtzn.emergency.resource.entity.ResourceStockMove>()
@@ -1308,6 +1308,11 @@ public class PlanEventService {
                 Long.class);
         if (activeEvals != null && activeEvals > 0) {
             throw new ServiceException("该事件已关联有效评估任务，不能删除");
+        }
+        if (!"CANCELED".equals(event.getStatus())) {
+            cancelResourceDocsForEvent(event);
+            resourceLedgerService.releaseStaffForEvent(eventId, "CANCELLED");
+            syncDutyRecords(event, false);
         }
         List<PlanDisposal> disposals = disposalMapper.selectList(new LambdaQueryWrapper<PlanDisposal>()
                 .eq(PlanDisposal::getEventId, eventId));
